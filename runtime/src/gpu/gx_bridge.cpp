@@ -519,6 +519,17 @@ namespace
         char arg0[] = "projectm";
         char* argv[] = { arg0, nullptr };
         aurora_initialize(1, argv, &cfg);
+        // Crisp title-bar/taskbar icons: let Windows pick the matching size from the exe's .ico
+        // (SDL only has the single 128 px RGBA image and scales it down).
+        if (HWND hwnd = FindWindowA(nullptr, "Project M"))
+        {
+            HINSTANCE inst = GetModuleHandleA(nullptr);
+            auto load = [&](int cx, int cy) { return (HICON)LoadImageA(inst, MAKEINTRESOURCEA(1), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR); };
+            if (HICON big = load(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON)))
+                SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)big);
+            if (HICON small = load(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)))
+                SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)small);
+        }
         aurora_update();
         aurora_begin_frame();
         if (std::getenv("PM_GX_BLOCKING"))
