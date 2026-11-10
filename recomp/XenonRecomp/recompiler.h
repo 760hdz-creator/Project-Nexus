@@ -11,12 +11,28 @@ struct RecompilerLocalVariables
     bool cr[8]{};
     bool r[32]{};
     bool f[32]{};
+    bool ps1[32]{};
     bool v[128]{};
     bool env{};
     bool temp{};
     bool vTemp{};
     bool ea{};
 };
+
+// Broadway (Wii) encodings the Xenon disassembler does not know or decodes as VMX.
+inline bool IsBroadwayOnly(uint32_t raw)
+{
+    uint32_t op = raw >> 26;
+    if (op == 4 || op == 56 || op == 57 || op == 60 || op == 61)
+        return true;
+    if (op == 31)
+    {
+        uint32_t xo = (raw >> 1) & 1023;
+        uint32_t spr = ((raw >> 16) & 31) | (((raw >> 11) & 31) << 5);
+        return (xo == 467 || xo == 339) && spr != 1 && spr != 8 && spr != 9;
+    }
+    return false;
+}
 
 enum class CSRState
 {

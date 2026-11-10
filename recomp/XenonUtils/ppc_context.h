@@ -5,6 +5,7 @@
 #error "ppc_config.h must be included before ppc_context.h"
 #endif
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <csetjmp>
@@ -557,7 +558,64 @@ struct alignas(0x40) PPCContext
     PPCVRegister v126;
     PPCVRegister v127;
 #endif
+
+    // Broadway (Wii): second paired-single slot of each FPR (ps0 is fN.f64) and the 8 GQRs.
+    double ps1[32];
+    uint32_t gqr[8];
 };
+
+// Broadway quantized loads/stores (psq_l / psq_st). GQR: LD_SCALE[29:24] LD_TYPE[18:16] ST_SCALE[13:8] ST_TYPE[2:0].
+// Types: 0 = f32, 4 = u8, 5 = u16, 6 = s8, 7 = s16. Scale is a signed 6-bit power of two.
+inline uint32_t ppc_psq_size(uint32_t type)
+{
+    return (type == 4 || type == 6) ? 1 : (type == 5 || type == 7) ? 2 : 4;
+}
+
+inline double ppc_psq_read(uint8_t* base, uint32_t ea, uint32_t type, float m)
+{
+    switch (type)
+    {
+    case 4: return float(PPC_LOAD_U8(ea)) * m;
+    case 5: return float(PPC_LOAD_U16(ea)) * m;
+    case 6: return float(int8_t(PPC_LOAD_U8(ea))) * m;
+    case 7: return float(int16_t(PPC_LOAD_U16(ea))) * m;
+    default: { uint32_t u = PPC_LOAD_U32(ea); float f; memcpy(&f, &u, 4); return f; }
+    }
+}
+
+inline void ppc_psq_load(uint8_t* base, uint32_t ea, uint32_t gqr, uint32_t w, double& ps0, double& ps1)
+{
+    uint32_t type = (gqr >> 16) & 7;
+    int32_t scale = int32_t(((gqr >> 24) & 0x3F) << 26) >> 26;
+    float m = ldexpf(1.0f, -scale);
+    double v0 = ppc_psq_read(base, ea, type, m);
+    double v1 = w ? 1.0 : ppc_psq_read(base, ea + ppc_psq_size(type), type, m);
+    ps0 = v0;
+    ps1 = v1;
+}
+
+inline void ppc_psq_write(uint8_t* base, uint32_t ea, uint32_t type, float m, double v)
+{
+    float x = float(v) * m;
+    switch (type)
+    {
+    case 4: PPC_STORE_U8(ea, uint8_t(std::clamp(x, 0.0f, 255.0f))); break;
+    case 5: PPC_STORE_U16(ea, uint16_t(std::clamp(x, 0.0f, 65535.0f))); break;
+    case 6: PPC_STORE_U8(ea, uint8_t(int8_t(std::clamp(x, -128.0f, 127.0f)))); break;
+    case 7: PPC_STORE_U16(ea, uint16_t(int16_t(std::clamp(x, -32768.0f, 32767.0f)))); break;
+    default: { float f = float(v); uint32_t u; memcpy(&u, &f, 4); PPC_STORE_U32(ea, u); break; }
+    }
+}
+
+inline void ppc_psq_store(uint8_t* base, uint32_t ea, uint32_t gqr, uint32_t w, double ps0, double ps1)
+{
+    uint32_t type = gqr & 7;
+    int32_t scale = int32_t(((gqr >> 8) & 0x3F) << 26) >> 26;
+    float m = ldexpf(1.0f, scale);
+    ppc_psq_write(base, ea, type, m, ps0);
+    if (!w)
+        ppc_psq_write(base, ea + ppc_psq_size(type), type, m, ps1);
+}
 
 inline uint8_t VectorMaskL[] =
 {

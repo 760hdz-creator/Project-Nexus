@@ -174,9 +174,10 @@ void Recompiler::Analyse()
         image.symbols.emplace(fmt::format("sub_{:X}", address), address, size, Symbol_Function);
     }
 
-    auto& pdata = *image.Find(".pdata");
-    size_t count = pdata.size / sizeof(IMAGE_CE_RUNTIME_FUNCTION);
-    auto* pf = (IMAGE_CE_RUNTIME_FUNCTION*)pdata.data;
+    // Broadway images (pre-linked ELF) have no .pdata; functions come from the decomp symbol list.
+    auto* pdataSection = image.Find(".pdata");
+    size_t count = pdataSection ? pdataSection->size / sizeof(IMAGE_CE_RUNTIME_FUNCTION) : 0;
+    auto* pf = pdataSection ? (IMAGE_CE_RUNTIME_FUNCTION*)pdataSection->data : nullptr;
     for (size_t i = 0; i < count; i++)
     {
         auto fn = pf[i];
@@ -209,6 +210,9 @@ void Recompiler::Analyse()
             if (PPC_OP(insn) == PPC_OP_B && PPC_BL(insn))
             {
                 size_t address = base + (data - section.data) + PPC_BI(insn);
+                auto farIt = config.farBranches.find(uint32_t(base + (data - section.data)));
+                if (farIt != config.farBranches.end())
+                    address = farIt->second;
 
                 if (address >= section.base && address < section.base + section.size && image.symbols.find(address) == image.symbols.end())
                 {
@@ -263,7 +267,8 @@ bool Recompiler::Recompile(
     RecompilerLocalVariables& localVariables,
     CSRState& csrState)
 {
-    println("\t// {} {}", insn.opcode->name, insn.op_str);
+    if (insn.opcode != nullptr && !IsBroadwayOnly(ByteSwap(*data)))
+        println("\t// {} {}", insn.opcode->name, insn.op_str);
 
     // TODO: we could cache these formats in an array
     auto r = [&](size_t index)
@@ -532,6 +537,11 @@ bool Recompiler::Recompile(
 
     if (midAsmHook != config.midAsmHooks.end() && !midAsmHook->second.afterInstruction)
         printMidAsmHook();
+
+#include "broadway.inl"
+
+    if (insn.opcode == nullptr)
+        return false;
 
     int id = insn.opcode->id;
 
@@ -1406,6 +1416,8 @@ bool Recompiler::Recompile(
     {
         const uint64_t mask = ComputeMask(insn.operands[3] + 32, insn.operands[4] + 32);
         println("\t{}.u64 = (__builtin_rotateleft32({}.u32, {}) & 0x{:X}) | ({}.u64 & 0x{:X});", r(insn.operands[0]), r(insn.operands[1]), insn.operands[2], mask, r(insn.operands[0]), ~mask);
+        if (strchr(insn.opcode->name, '.'))
+            println("\t{}.compare<int32_t>({}.s32, 0, {});", cr(0), r(insn.operands[0]), xer());
         break;
     }
 
@@ -2384,6 +2396,72 @@ bool Recompiler::Recompile(
         println("\tif ({}.so) return;", cr(insn.operands[0]));
         break;
 
+    // ---- Broadway/32-bit ops the Xenon titles never needed ----
+    case PPC_INST_CRCLR:
+    case PPC_INST_CRSET:
+    {
+        static constexpr const char* crBits[] = { "lt", "gt", "eq", "so" };
+        println("\t{}.{} = {};", cr(insn.operands[0] / 4), crBits[insn.operands[0] % 4], id == PPC_INST_CRSET ? 1 : 0);
+        break;
+    }
+
+    case PPC_INST_FCMPO:
+        printSetFlushMode(false);
+        println("\t{}.compare({}.f64, {}.f64);", cr(insn.operands[0]), f(insn.operands[1]), f(insn.operands[2]));
+        break;
+
+    case PPC_INST_LMW:
+        for (size_t i = insn.operands[0]; i < 32; i++)
+        {
+            print("\t{}.u64 = PPC_LOAD_U32(", r(i));
+            if (insn.operands[2] != 0)
+                print("{}.u32 + ", r(insn.operands[2]));
+            println("{});", int32_t(insn.operands[1]) + int32_t((i - insn.operands[0]) * 4));
+        }
+        break;
+
+    case PPC_INST_STMW:
+        for (size_t i = insn.operands[0]; i < 32; i++)
+        {
+            print("\tPPC_STORE_U32(");
+            if (insn.operands[2] != 0)
+                print("{}.u32 + ", r(insn.operands[2]));
+            println("{}, {}.u32);", int32_t(insn.operands[1]) + int32_t((i - insn.operands[0]) * 4), r(i));
+        }
+        break;
+
+    case PPC_INST_RLWNM:
+        println("\t{}.u64 = __builtin_rotateleft32({}.u32, {}.u8 & 0x1F) & 0x{:X};", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]), ComputeMask(insn.operands[3] + 32, insn.operands[4] + 32));
+        if (strchr(insn.opcode->name, '.'))
+            println("\t{}.compare<int32_t>({}.s32, 0, {});", cr(0), r(insn.operands[0]), xer());
+        break;
+
+    case PPC_INST_MFXER:
+        println("\t{}.u64 = (uint32_t({}.so) << 31) | (uint32_t({}.ov) << 30) | (uint32_t({}.ca) << 29);", r(insn.operands[0]), xer(), xer(), xer());
+        break;
+
+    case PPC_INST_MFCTR:
+        println("\t{}.u64 = {}.u64;", r(insn.operands[0]), ctr());
+        break;
+
+    case PPC_INST_ISYNC:
+    case PPC_INST_ICBI:
+    case PPC_INST_DCBI:
+    case PPC_INST_MTFSB1:
+    case PPC_INST_MTMSR:
+    case PPC_INST_MTSR:
+        // no op (cache / supervisor state; OS code that relies on it is HLE'd)
+        break;
+
+    case PPC_INST_MFSR:
+        println("\t{}.u64 = 0;", r(insn.operands[0]));
+        break;
+
+    case PPC_INST_RFI:
+    case PPC_INST_SC:
+        println("\t__builtin_debugtrap(); // {} (supervisor; must be HLE'd)", insn.opcode->name);
+        break;
+
     case PPC_INST_CROR:
     case PPC_INST_CRORC:
     {
@@ -2650,9 +2728,33 @@ bool Recompiler::Recompile(
     }
 #endif
 
+    // Broadway: single-precision results and single loads fill both paired-single slots (ps1 = ps0).
+    switch (id)
+    {
+    case PPC_INST_LFS: case PPC_INST_LFSU: case PPC_INST_LFSX: case PPC_INST_LFSUX:
+    case PPC_INST_FADDS: case PPC_INST_FSUBS: case PPC_INST_FMULS: case PPC_INST_FDIVS:
+    case PPC_INST_FMADDS: case PPC_INST_FMSUBS: case PPC_INST_FNMADDS: case PPC_INST_FNMSUBS:
+    case PPC_INST_FRES: case PPC_INST_FRSP: case PPC_INST_FSQRTS:
+    {
+        size_t d = insn.operands[0];
+        if ((config.nonArgumentRegistersAsLocalVariables && d == 0) || (config.nonVolatileRegistersAsLocalVariables && d >= 14))
+        {
+            localVariables.ps1[d] = true;
+            println("\tps1_{} = {}.f64;", d, f(d));
+        }
+        else
+        {
+            println("\tctx.ps1[{}] = {}.f64;", d, f(d));
+        }
+        break;
+    }
+    default:
+        break;
+    }
+
     if (midAsmHook != config.midAsmHooks.end() && midAsmHook->second.afterInstruction)
         printMidAsmHook();
-    
+
     return true;
 }
 
@@ -2788,7 +2890,23 @@ bool Recompiler::Recompile(const Function& fn)
 
         ppc::Disassemble(data, 4, base, insn);
 
-        if (insn.opcode == nullptr)
+        // REL24 branch whose pre-linked target is out of range: real target comes from the side table.
+        if (insn.opcode != nullptr && (insn.opcode->id == PPC_INST_B || insn.opcode->id == PPC_INST_BL))
+        {
+            auto farIt = config.farBranches.find(base);
+            if (farIt != config.farBranches.end())
+                insn.operands[0] = farIt->second;
+        }
+
+        if (IsBroadwayOnly(ByteSwap(*data)))
+        {
+            if (!Recompile(fn, base, insn, data, switchTable, localVariables, csrState))
+            {
+                fmt::println("Unrecognized Broadway instruction {:08X} at 0x{:X}", ByteSwap(*data), base);
+                allRecompiled = false;
+            }
+        }
+        else if (insn.opcode == nullptr)
         {
             println("\t// {}", insn.op_str);
 #if 1
@@ -2849,6 +2967,12 @@ bool Recompiler::Recompile(const Function& fn)
     {
         if (localVariables.f[i])
             println("\tPPCRegister f{}{{}};", i);
+    }
+
+    for (size_t i = 0; i < 32; i++)
+    {
+        if (localVariables.ps1[i])
+            println("\tdouble ps1_{}{{}};", i);
     }
 
     for (size_t i = 0; i < 128; i++)

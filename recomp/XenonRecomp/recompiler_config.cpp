@@ -37,15 +37,44 @@ void RecompilerConfig::Load(const std::string_view& configFilePath)
         saveVmx64Address = main["savevmx_64_address"].value_or(0u);
         longJmpAddress = main["longjmp_address"].value_or(0u);
         setJmpAddress = main["setjmp_address"].value_or(0u);
+        broadway = main["broadway"].value_or(false);
 
-        if (restGpr14Address == 0) fmt::println("ERROR: __restgprlr_14 address is unspecified");
-        if (saveGpr14Address == 0) fmt::println("ERROR: __savegprlr_14 address is unspecified");
-        if (restFpr14Address == 0) fmt::println("ERROR: __restfpr_14 address is unspecified");
-        if (saveFpr14Address == 0) fmt::println("ERROR: __savefpr_14 address is unspecified");
-        if (restVmx14Address == 0) fmt::println("ERROR: __restvmx_14 address is unspecified");
-        if (saveVmx14Address == 0) fmt::println("ERROR: __savevmx_14 address is unspecified");
-        if (restVmx64Address == 0) fmt::println("ERROR: __restvmx_64 address is unspecified");
-        if (saveVmx64Address == 0) fmt::println("ERROR: __savevmx_64 address is unspecified");
+        // Broadway: big generated lists live in their own files (written by tools/prelink.py).
+        std::string functionsFile = main["functions_file_path"].value_or<std::string>("");
+        if (!functionsFile.empty())
+        {
+            toml::table funcToml = toml::parse_file(directoryPath + functionsFile)
+#if !TOML_EXCEPTIONS
+                .table()
+#endif
+                ;
+            if (auto arr = funcToml["functions"].as_array())
+            {
+                for (auto& func : *arr)
+                {
+                    auto& t = *func.as_table();
+                    functions.emplace(*t["address"].value<uint32_t>(), *t["size"].value<uint32_t>());
+                }
+            }
+        }
+
+        std::string farFile = main["far_branch_file_path"].value_or<std::string>("");
+        if (!farFile.empty())
+        {
+            std::ifstream in(directoryPath + farFile, std::ios::binary);
+            uint32_t pair[2];
+            while (in.read(reinterpret_cast<char*>(pair), sizeof(pair)))
+                farBranches.emplace(ByteSwap(pair[0]), ByteSwap(pair[1]));
+        }
+
+        if (!broadway && restGpr14Address == 0) fmt::println("ERROR: __restgprlr_14 address is unspecified");
+        if (!broadway && saveGpr14Address == 0) fmt::println("ERROR: __savegprlr_14 address is unspecified");
+        if (!broadway && restFpr14Address == 0) fmt::println("ERROR: __restfpr_14 address is unspecified");
+        if (!broadway && saveFpr14Address == 0) fmt::println("ERROR: __savefpr_14 address is unspecified");
+        if (!broadway && restVmx14Address == 0) fmt::println("ERROR: __restvmx_14 address is unspecified");
+        if (!broadway && saveVmx14Address == 0) fmt::println("ERROR: __savevmx_14 address is unspecified");
+        if (!broadway && restVmx64Address == 0) fmt::println("ERROR: __restvmx_64 address is unspecified");
+        if (!broadway && saveVmx64Address == 0) fmt::println("ERROR: __savevmx_64 address is unspecified");
 
         if (auto functionsArray = main["functions"].as_array())
         {

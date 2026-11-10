@@ -52,6 +52,8 @@ struct RecompilerConfig
     std::unordered_map<uint32_t, uint32_t> functions;
     std::unordered_map<uint32_t, uint32_t> invalidInstructions;
     std::unordered_map<uint32_t, RecompilerMidAsmHook> midAsmHooks;
+    bool broadway = false; // Wii target: no VMX save/restore helpers, paired singles enabled
+    std::unordered_map<uint32_t, uint32_t> farBranches; // b/bl address -> target (pre-linked REL24 out of range)
 
     void Load(const std::string_view& configFilePath);
 };
