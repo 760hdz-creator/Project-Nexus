@@ -1,0 +1,316 @@
+// Uniprocessor guest scheduler. The guest's own OSThread structures and run queue (decomp
+// OSThread.c) stay authoritative; SelectThread is ported here and its context switch becomes a
+// fiber switch. Interrupt sources are polled from the idle loop with Reschedule raised, exactly
+// where the real OS would take them (interrupt handlers never switch threads directly).
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <thread>
+#include <unordered_map>
+#include "ppc_recomp_shared.h"
+#include "brawl_symbols.h"
+#include "scheduler.h"
+#include "guest_call.h"
+#include "memory.h"
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+using mem::Read32;
+using mem::Write32;
+
+// Guest globals (decomp RSBE01_02 symbols.txt / OSHardware.h)
+constexpr uint32_t OS_CURRENT_CONTEXT = 0x800000D4, OS_CURRENT_CONTEXT_PHYS = 0x800000C0, OS_CURRENT_THREAD = 0x800000E4;
+constexpr uint32_t G_RUN_QUEUE = 0x804DD870, G_IDLE_CONTEXT = 0x804DD970;
+constexpr uint32_t G_RESCHEDULE = 0x805A06F0, G_RUN_QUEUE_HINT = 0x805A06F4, G_RUN_QUEUE_BITS = 0x805A06F8;
+// OSThread fields
+constexpr uint32_t T_STATE = 0x2C8, T_PRIORITY = 0x2D0, T_QUEUE = 0x2DC, T_NEXT = 0x2E0, T_PREV = 0x2E4;
+constexpr uint16_t STATE_READY = 1, STATE_RUNNING = 2;
+// OSContext fields
+constexpr uint32_t C_GPR = 0x0, C_LR = 0x84, C_SRR0 = 0x198, C_SRR1 = 0x19C, C_GQR = 0x1A4;
+// Our own guest scratch area (top of the module-home region, below the irq stack).
+constexpr uint32_t G_RETRACE_QUEUE = 0x82FE0000, G_EXC_CONTEXT = 0x82FE0100;
+
+namespace
+{
+    struct GuestThread
+    {
+        uint32_t thread = 0;
+        void* fiber = nullptr;
+        PPCContext* ctx = nullptr;
+        uint32_t sleepCaller = 0; // lr at the last OSSleepThread (diagnostics)
+    };
+
+    std::unordered_map<uint32_t, GuestThread*> threads;
+    GuestThread* running = nullptr;
+    void* mainFiber = nullptr;
+
+    std::deque<std::function<void()>> deferred;
+    using clock = std::chrono::steady_clock;
+    clock::time_point nextRetrace;
+    bool decArmed = false;
+    clock::time_point decDeadline;
+    constexpr auto RETRACE_PERIOD = std::chrono::nanoseconds(16683350); // 59.94 Hz
+    bool logSched = std::getenv("PM_SCHED_LOG") != nullptr;
+
+    uint16_t Read16(uint32_t a) { return mem::Read16(a); }
+    void Write16(uint32_t a, uint16_t v) { mem::Write16(a, v); }
+
+    void SetRun(uint32_t t)
+    {
+        int32_t prio = int32_t(Read32(t + T_PRIORITY));
+        uint32_t queue = G_RUN_QUEUE + prio * 8;
+        Write32(t + T_QUEUE, queue);
+        uint32_t tail = Read32(queue + 4);
+        if (tail == 0) Write32(queue, t);
+        else Write32(tail + T_NEXT, t);
+        Write32(t + T_PREV, tail);
+        Write32(t + T_NEXT, 0);
+        Write32(queue + 4, t);
+        Write32(G_RUN_QUEUE_BITS, Read32(G_RUN_QUEUE_BITS) | (1u << (31 - prio)));
+        Write32(G_RUN_QUEUE_HINT, 1);
+    }
+
+    void CALLBACK ThreadEntry(void* param);
+
+    GuestThread* FiberFor(uint32_t t)
+    {
+        auto it = threads.find(t);
+        if (it != threads.end())
+            return it->second;
+        auto* g = new GuestThread();
+        g->thread = t;
+        g->ctx = new PPCContext{};
+        g->fiber = CreateFiber(256 * 1024, ThreadEntry, g);
+        threads[t] = g;
+        return g;
+    }
+
+    // First run of a guest thread: registers from the OSContext that OSCreateThread built.
+    void CALLBACK ThreadEntry(void* param)
+    {
+        auto* g = (GuestThread*)param;
+        PPCContext& c = *g->ctx;
+        c = {};
+        c.fpscr.csr = c.fpscr.getcsr();
+        uint32_t t = g->thread;
+        PPCRegister* gpr[32] = { &c.r0, &c.r1, &c.r2, &c.r3, &c.r4, &c.r5, &c.r6, &c.r7, &c.r8, &c.r9, &c.r10,
+            &c.r11, &c.r12, &c.r13, &c.r14, &c.r15, &c.r16, &c.r17, &c.r18, &c.r19, &c.r20, &c.r21, &c.r22,
+            &c.r23, &c.r24, &c.r25, &c.r26, &c.r27, &c.r28, &c.r29, &c.r30, &c.r31 };
+        for (int i = 0; i < 32; i++)
+            gpr[i]->u64 = Read32(t + C_GPR + i * 4);
+        for (int i = 0; i < 8; i++)
+            c.gqr[i] = Read32(t + C_GQR + i * 4);
+        c.msr = Read32(t + C_SRR1);
+        uint32_t entry = Read32(t + C_SRR0);
+        uint32_t exitFn = Read32(t + C_LR);
+        c.lr = exitFn;
+        (PPC_LOOKUP_FUNC(mem::base, entry))(c, mem::base);
+        if (exitFn)
+            (PPC_LOOKUP_FUNC(mem::base, exitFn))(c, mem::base); // OSExitThread(result): never returns
+        for (;;)
+            SwitchToFiber(mainFiber);
+    }
+
+    void SwitchTo(uint32_t t)
+    {
+        GuestThread* g = FiberFor(t);
+        if (g == running)
+            return;
+        running = g;
+        g_currentCtx = g->ctx;
+        SwitchToFiber(g->fiber);
+    }
+
+    void RunRetrace();
+}
+
+namespace sched
+{
+    uint32_t RetraceQueue() { return G_RETRACE_QUEUE; }
+
+    // Guest thread list (OS active queue 0x800000DC, linked by nextActive 0x2FC) for the watchdog.
+    void DumpThreads()
+    {
+        uint32_t cur = Read32(OS_CURRENT_THREAD);
+        std::fprintf(stderr, "guest threads (current %08X, RunQueueBits %08X, Reschedule %d):\n", cur, Read32(G_RUN_QUEUE_BITS), int32_t(Read32(G_RESCHEDULE)));
+        for (uint32_t t = Read32(0x800000DC), n = 0; t && n < 64; t = Read32(t + 0x2FC), n++)
+        {
+            auto it = threads.find(t);
+            std::fprintf(stderr, "  %08X state=%u prio=%d suspend=%d queue=%08X entry=%08X lr=%08llX sleptFrom=%08X\n", t, Read16(t + T_STATE),
+                int32_t(Read32(t + T_PRIORITY)), int32_t(Read32(t + 0x2CC)), Read32(t + T_QUEUE), Read32(t + C_SRR0),
+                it != threads.end() && it->second->ctx ? (unsigned long long)it->second->ctx->lr : 0ull,
+                it != threads.end() ? it->second->sleepCaller : 0u);
+        }
+    }
+
+    void InitMainThread()
+    {
+        mainFiber = ConvertThreadToFiber(nullptr);
+        // The main guest thread (DefaultThread) is registered on the first SelectThread call.
+        running = new GuestThread();
+        running->fiber = mainFiber;
+        running->ctx = g_currentCtx;
+        Write32(G_RETRACE_QUEUE, 0);
+        Write32(G_RETRACE_QUEUE + 4, 0);
+        nextRetrace = clock::now() + RETRACE_PERIOD;
+    }
+
+    void Defer(std::function<void()> fn) { deferred.push_back(std::move(fn)); }
+
+    void SetDecrementer(uint32_t ticks)
+    {
+        // Timebase 60.75 MHz; the decrementer counts at the same rate.
+        decArmed = int32_t(ticks) >= 0;
+        if (logSched) std::printf("[sched] mtdec %d\n", int32_t(ticks));
+        decDeadline = clock::now() + std::chrono::nanoseconds(uint64_t(ticks) * 1000000000ull / 60750000ull);
+    }
+
+    void Pump(bool block)
+    {
+        for (;;)
+        {
+            Write32(G_RESCHEDULE, Read32(G_RESCHEDULE) + 1);
+            auto now = clock::now();
+            if (now >= nextRetrace)
+            {
+                nextRetrace += RETRACE_PERIOD;
+                if (nextRetrace < now)
+                    nextRetrace = now + RETRACE_PERIOD; // fell behind (load, debugger): no burst
+                RunRetrace();
+            }
+            if (decArmed && now >= decDeadline)
+            {
+                decArmed = false;
+                if (logSched) std::printf("[sched] decrementer fires\n");
+                // DecrementerExceptionCallback(__OSException exception, OSContext* context)
+                GuestCall(HLE_ADDR(DecrementerExceptionCallback), { 8, G_EXC_CONTEXT });
+            }
+            while (!deferred.empty())
+            {
+                auto fn = std::move(deferred.front());
+                deferred.pop_front();
+                fn();
+            }
+            Write32(G_RESCHEDULE, Read32(G_RESCHEDULE) - 1);
+
+            if (!block || Read32(G_RUN_QUEUE_BITS) != 0)
+                return;
+            auto wake = nextRetrace;
+            if (decArmed && decDeadline < wake)
+                wake = decDeadline;
+            std::this_thread::sleep_until(wake);
+        }
+    }
+}
+
+// ---- VI retrace (vi.cpp owns the callbacks) ----
+namespace vi
+{
+    extern uint32_t retraceCount, preCallback, postCallback;
+}
+
+namespace
+{
+    void RunRetrace()
+    {
+        vi::retraceCount++;
+        GuestCall(vi::preCallback, { vi::retraceCount });
+        GuestCall(vi::postCallback, { vi::retraceCount });
+        GuestCall(HLE_ADDR(OSWakeupThread), { G_RETRACE_QUEUE });
+    }
+}
+
+// ---- HLE: the scheduler core (decomp OSThread.c SelectThread / __OSReschedule) ----
+HLE(SelectThread)
+{
+    uint32_t yield = ctx.r3.u32;
+    ctx.r3.u64 = 0;
+    if (int32_t(Read32(G_RESCHEDULE)) > 0)
+        return;
+    uint32_t cur = Read32(OS_CURRENT_THREAD);
+    if (Read32(OS_CURRENT_CONTEXT) != cur) // in an interrupt / idle context
+        return;
+
+    if (cur != 0)
+    {
+        if (running->thread == 0)
+        {
+            running->thread = cur; // adopt the main fiber as DefaultThread
+            threads[cur] = running;
+        }
+        if (Read16(cur + T_STATE) == STATE_RUNNING)
+        {
+            if (!yield)
+            {
+                uint32_t bits = Read32(G_RUN_QUEUE_BITS);
+                int32_t prio = bits ? __builtin_clz(bits) : 32;
+                if (int32_t(Read32(cur + T_PRIORITY)) <= prio)
+                    return;
+            }
+            Write16(cur + T_STATE, STATE_READY);
+            SetRun(cur);
+        }
+    }
+
+    while (Read32(G_RUN_QUEUE_BITS) == 0)
+    {
+        Write32(OS_CURRENT_THREAD, 0);
+        Write32(OS_CURRENT_CONTEXT, G_IDLE_CONTEXT);
+        sched::Pump(true);
+    }
+
+    Write32(G_RUN_QUEUE_HINT, 0);
+    uint32_t bits = Read32(G_RUN_QUEUE_BITS);
+    int32_t prio = __builtin_clz(bits);
+    uint32_t queue = G_RUN_QUEUE + prio * 8;
+    uint32_t head = Read32(queue);
+    uint32_t next = Read32(head + T_NEXT);
+    if (next == 0) Write32(queue + 4, 0);
+    else Write32(next + T_PREV, 0);
+    Write32(queue, next);
+    if (next == 0)
+        Write32(G_RUN_QUEUE_BITS, bits & ~(1u << (31 - prio)));
+    Write32(head + T_QUEUE, 0);
+    Write16(head + T_STATE, STATE_RUNNING);
+
+    // __OSSwitchThread: OSSetCurrentThread + OSSetCurrentContext + OSLoadContext
+    Write32(OS_CURRENT_THREAD, head);
+    Write32(OS_CURRENT_CONTEXT, head);
+    Write32(OS_CURRENT_CONTEXT_PHYS, head & 0x3FFFFFFF);
+    if (logSched) std::printf("[sched] select cur=%08X -> %08X (yield=%u)\n", cur, head, yield);
+    SwitchTo(head);
+}
+
+// Interrupt/exception exit paths end in OSLoadContext; the interrupted code simply continues.
+HLE(OSLoadContext) {}
+
+HLE(PPCMtdec) { sched::SetDecrementer(ctx.r3.u32); }
+
+HLE_DECLARE_ORIG(OSCreateThread);
+
+// OSCreateThread may reuse an OSThread whose fiber already ran: give it a fresh fiber.
+HLE(OSCreateThread)
+{
+    uint32_t t = ctx.r3.u32;
+    auto it = threads.find(t);
+    if (it != threads.end() && it->second != running)
+    {
+        if (it->second->fiber != mainFiber)
+            DeleteFiber(it->second->fiber);
+        delete it->second->ctx;
+        delete it->second;
+        threads.erase(it);
+    }
+    HLE_ORIG(OSCreateThread)(ctx, base);
+}
+
+HLE_DECLARE_ORIG(OSSleepThread);
+
+HLE(OSSleepThread)
+{
+    if (running)
+        running->sleepCaller = uint32_t(ctx.lr);
+    HLE_ORIG(OSSleepThread)(ctx, base);
+}

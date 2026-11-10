@@ -12,3 +12,9 @@ extern "C" void PpcWgpipeWrite32(uint32_t v)
     g_gxFifo.push_back(uint8_t(v >> 24)); g_gxFifo.push_back(uint8_t(v >> 16));
     g_gxFifo.push_back(uint8_t(v >> 8)); g_gxFifo.push_back(uint8_t(v));
 }
+
+// TEMP (until the Aurora bridge consumes the FIFO): GPU work completes instantly.
+#include "ppc_recomp_shared.h"
+#include "brawl_symbols.h"
+HLE(GXDrawDone) {}
+HLE(GXPixModeSync) {}

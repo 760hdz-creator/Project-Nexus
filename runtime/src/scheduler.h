@@ -1,0 +1,14 @@
+#pragma once
+#include <cstdint>
+#include <functional>
+
+// Guest threads as host fibers on one host thread (docs/design_runtime.md).
+namespace sched
+{
+    void InitMainThread();                    // call once on the host main thread before __start
+    void Pump(bool block);                     // run due interrupt sources (VI retrace, alarms, deferred callbacks)
+    void Defer(std::function<void()> fn);      // run at the next interrupt point (IOS/DVD async replies)
+    void SetDecrementer(uint32_t ticks);       // PPCMtdec: fire the decrementer exception after `ticks` timebase ticks
+    uint32_t RetraceQueue();                   // guest OSThreadQueue woken on every VI retrace
+    void DumpThreads();                        // watchdog diagnostics
+}

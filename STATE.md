@@ -16,12 +16,15 @@
   - Recompiler: sc = no-op; WGPIPE stores (base reg from lis 0xCC01) -> PPC_MM_STORE_* -> PpcWgpipeWrite8/16/32 (2466 sites). mftb TBU/TBL 32-bit.
   - Run: `PM_WATCHDOG=<s>` samples host stack. Exit 3 = crash (prints guest addr + generated line), 4 = watchdog.
   - Fix in ppc_context.h pending: storeFromGuest uses stale csr; runtime seeds ctx.fpscr.csr = getcsr() per context (zero csr unmasks host FP exceptions -> 0xC000008F).
+- 2026-11-09 GAME LOOP RUNS (no graphics/audio/input yet): fiber scheduler (`runtime/src/scheduler.cpp`: SelectThread port over guest RunQueue, fiber per OSThread, idle Pump: VI retrace 59.94 Hz, decrementer alarms via PPCMtdec, deferred IOS/DVD callbacks), IOS HLE (`hle/ios.cpp`: /dev/fs+NAND files -> <root>/nand, /dev/es, /dev/stm with pending eventhook), DVD HLE (`hle/dvd.cpp`: DVDReadAbsAsyncPrio from Disc/DATA/files via FST, word offsets), WPAD/KPAD no-controller stubs, AI/DSP stubs. 8 guest threads; main loop waits on retrace queue.
+  - Diagnostics env: PM_WATCHDOG=<s> (host stacks + guest thread dump with sleptFrom), PM_SCHED_LOG, PM_IOS_LOG, PM_DVD_LOG. `HLE_ORIG(name)` + `HLE_DECLARE_ORIG(name)` call the original body.
+  - TEMP: GXDrawDone/GXPixModeSync return immediately (hle/gx_fifo.cpp) until the GX bridge exists.
 ## Notes for runtime
 - GQRs are per-thread ctx: new thread ctx must zero gqr[] and set GQR2-5 like OSInitFastCast (GQR0 must be 0 or psq_st prologues corrupt).
 - Locked cache: mtspr 922/923 (DMA_U/L) ignored, dcbz_l targets 0xE0000000. Check LCLoadBlocks/LCStoreBlocks callers; may need memcpy on DMA_L + 0xE0000000 mapped.
 - ps ops skip HW 25-bit rounding of frC (possible tiny float diffs).
 ## Next (ranked)
-1. Threads as fibers: HLE SelectThread (port decomp OSThread.c logic over guest RunQueue) + OSLoadContext switch = fiber switch; new thread fiber starts at OSContext srr0 with gpr1/gpr3, return -> OSExitThread. Idle loop runs interrupt sources (VI retrace time, alarms via __OSSetTimer/decrementer callback, IOS replies). VIWaitForRetrace should block only the caller.
-2. IOS HLE at IOS_Open/Close/Read/Write/Seek/Ioctl/Ioctlv (+Async: reply via deferred callback queue): /dev/fs (ISFS -> host folder), /dev/es, /dev/stm/*, others -> ENOENT.
-3. DVD HLE (DVDOpen/DVDFastOpen/DVDReadPrio/DVDReadAsyncPrio from Disc/DATA/files via FST), then GX -> Aurora, AX, WPAD/PAD.
-4. Project+ native integration (GCT pre-patch, C2 inserts as functions, pf/ redirect). Confirm P+ Brawl revision first.
+1. GX bridge (design decided): guest GX SDK runs unmodified. WGPIPE sink emulates the CPU FIFO (write bytes at the GXFifoObj write ptr in guest RAM, update PI_FIFO_WPTR 0xCC003014 so GXEndDisplayList works; track GXSetCPUFifo/GXSetGPFifo). When CPU==GP FIFO, feed bytes to upstream Aurora `aurora::gx::fifo::process(data,n,bigEndian=true)` (external/aurora, encounter/aurora f77492f). Patch Aurora: CP array base 0xA0-0xAF (phys -> guest ptr), BP tex image3 (phys>>5 -> guest ptr + decode/cache), EFB copy to XFB/texture. PE finish (BP 0x45) / token (BP 0x47/0x48) -> deferred call of guest interrupt handler (table 0x80003040). GXCallDisplayList HLE -> process guest DL bytes. Window + present on XFB copy / VI. Ref: external/ref-brawlrecompiled gx_fifo.cpp (read only).
+2. Audio: DSP-level AX HLE (mix voice PBs per AX frame, SDL3 out, fire __AXOutAiCallback/__AXDSPDoneCallback).
+3. Input: SDL3 -> PAD (GC) + WPAD/KPAD (remote/classic).
+4. Project+ native integration (GCT pre-patch, C2 inserts as functions, pf/ SD redirect via /dev/sdio). Confirm P+ Brawl revision first.

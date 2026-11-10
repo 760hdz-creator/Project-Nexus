@@ -7,6 +7,7 @@
 #include "memory.h"
 #include "loader.h"
 #include "guest_call.h"
+#include "scheduler.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -14,6 +15,7 @@
 #pragma comment(lib, "dbghelp.lib")
 
 static PPCContext g_mainCtx;
+std::filesystem::path g_root;
 
 // Host fault -> recompiled function + generated source line (its comment is the PPC instruction).
 static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
@@ -94,6 +96,7 @@ static void StartWatchdog(HANDLE mainThread)
             ResumeThread(args->first);
             Sleep(500);
         }
+        sched::DumpThreads();
         std::fflush(stderr);
         TerminateProcess(GetCurrentProcess(), 4);
         return 0;
@@ -119,6 +122,7 @@ int main(int argc, char** argv)
     AddVectoredExceptionHandler(1, CrashHandler);
 
     auto root = argc > 1 ? std::filesystem::path(argv[1]) : FindRoot(argv[0]);
+    g_root = root;
     std::printf("Project M runtime, root %s\n", root.string().c_str());
 
     const uint32_t tableSize = uint32_t(PPC_CODE_SIZE * 2);
@@ -144,6 +148,7 @@ int main(int argc, char** argv)
     g_mainCtx = {};
     g_mainCtx.fpscr.csr = g_mainCtx.fpscr.getcsr(); // keep host FP exceptions masked (zero csr unmasks all)
     g_currentCtx = &g_mainCtx;
+    sched::InitMainThread();
     std::printf("jumping to __start %08X\n", entry);
     std::fflush(stdout);
     _xstart(g_mainCtx, mem::base);

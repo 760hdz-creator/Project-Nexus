@@ -1,10 +1,9 @@
 // Video Interface: 60 Hz retrace from the host clock, retrace callbacks, frame buffer tracking.
 // Real output goes through GX/Aurora; VI registers are never touched.
-#include <chrono>
-#include <thread>
 #include "ppc_recomp_shared.h"
 #include "brawl_symbols.h"
 #include "../guest_call.h"
+#include "../scheduler.h"
 #include "../memory.h"
 
 namespace vi
@@ -15,25 +14,13 @@ namespace vi
     bool black = true;
 }
 
-static void WaitNextRetrace()
-{
-    using clock = std::chrono::steady_clock;
-    static auto next = clock::now();
-    constexpr auto period = std::chrono::nanoseconds(16683350); // 59.94 Hz NTSC
-    next += period;
-    auto now = clock::now();
-    if (next < now - period * 4)
-        next = now; // fell far behind (debugger, load): don't burst
-    else
-        std::this_thread::sleep_until(next);
-}
+HLE_DECLARE_ORIG(OSSleepThread);
 
+// Block only the calling guest thread until the next retrace (scheduler wakes the queue).
 HLE(VIWaitForRetrace)
 {
-    WaitNextRetrace();
-    vi::retraceCount++;
-    GuestCall(vi::preCallback, { vi::retraceCount });
-    GuestCall(vi::postCallback, { vi::retraceCount });
+    ctx.r3.u64 = sched::RetraceQueue();
+    HLE_ORIG(OSSleepThread)(ctx, base);
 }
 
 HLE(VISetPreRetraceCallback) { uint32_t old = vi::preCallback; vi::preCallback = ctx.r3.u32; ctx.r3.u64 = old; }
