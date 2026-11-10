@@ -1,0 +1,95 @@
+# Project M — Super Smash Bros. Brawl static recompilation + Project+
+
+A native static recompilation of **Super Smash Bros. Brawl** (Wii, USA `RSBE01` Rev 2), with the
+**Project+ v3.2.1** mod built in. Wii (Broadway PowerPC) code is translated ahead of time to C++
+by our own recompiler and runs on a host runtime. Targets: Windows first, then Linux and mobile
+(Android/iOS, ARM64).
+
+No game data is in this repository. You need your own legally dumped disc (and the Project+ files)
+to build or run anything.
+
+## Status (2026-11-10)
+
+| Area | State |
+|---|---|
+| Recompiler (Broadway: paired singles, `psq_l/st` + GQR quantization, MWCC jump tables, pre-linked RELs) | Done. Acceptance clean: 92.6k vanilla functions, 115k Project+ |
+| Runtime: boot, OS/threads (fibers), IOS/NAND, DVD, VI, REL linking | Done |
+| Graphics: GX FIFO → [Aurora](https://github.com/encounter/aurora) (WebGPU/Dawn) | Menus, CSS, stage select and full matches render at ~60 fps, 1280×720 |
+| Audio: AX command list run host-side → waveOut | Done (music + SFX) |
+| Input: GameCube pads via SDL3 (gamepads + keyboard), XInput fallback | Done (Wii Remote/Classic not yet) |
+| **Vanilla Brawl** | **Playable matches**: Smashville, Yoshi's Island, Lylat Cruise, Corneria verified |
+| **Project+ v3.2.1** | **Boots to the P+ Character Select Screen** (full P+ roster). Entering a match is next |
+
+### Vanilla Brawl: matches running natively
+![Vanilla Brawl matches](docs/screenshots/vanilla_matches.png)
+
+### Project+ v3.2.1: Character Select Screen
+![Project+ CSS](docs/screenshots/pplus_css.png)
+
+## How Project+ works here
+
+P+ is a Gecko code list (`RSBE01.GCT` + `BOOST.GCT`) plus replacement files and RELs. Patching
+code at runtime does not reach recompiled code, so the codes are split into a static part and a
+runtime part:
+
+- **Host Gecko engine** (`runtime/src/hle/gecko.cpp`) runs the code lists in guest RAM at their
+  console addresses (`0x80566528`, `0x80550010`). It runs as the guest codehandler at `0x800018A8`
+  and at the Hooktype VBI/AX slots. It applies data writes, ifs, gecko registers, pointers and
+  gotos with real codehandler semantics.
+- **Static code patches**: `PM_GECKO_RECORD` records every code patch the engine sees.
+  `tools/prelink.py --gecko` then:
+  - bakes the code writes into the image;
+  - turns each C2 insert into a splice that the recompiler inlines at its site
+    (`EmitSplice`, `EmitSpliceRaw`);
+  - turns P+'s custom code into functions (`CODE @` regions, embedded snippets, custom
+    function slots);
+  - splits functions where P+ jumps into the middle of game code.
+- **Fixed modules**: the 7 shared menu/game modules P+ patches are pre-linked at their console
+  heap addresses (`--fixed`), so P+'s absolute addresses hit the code that runs.
+- **Syringe**: P+'s plugin loader (`sy_core.rel`, from P+ `common2.pac`) is pre-linked with
+  `--extra`. Plugins are not loaded yet.
+- **SD card**: the Revolution VF FAT layer (`FAFopen`/`FAFstat`/`FAFread`…) is served from the
+  P+ SD folder (`runtime/src/hle/sd.cpp`). P+'s own FilePatchCode, sound-bank streaming and
+  MultiGCT therefore run as on console.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `recomp/` | Recompiler (XenonRecomp fork + Broadway backend `XenonRecomp/broadway.inl`, C2 splicing) |
+| `runtime/` | Host runtime: memory map, loader, scheduler, HLE (`src/hle/`), GX bridge (`src/gpu/`), audio |
+| `tools/` | `prelink.py` (DOL+REL → pre-linked ELF), `relfuncs.py` (function discovery for symbol-less RELs), `gct.py`, `brawl_arc.py`, build scripts |
+| `config/` | Recompiler configs (`brawl_config.toml`, `pplus_config.toml`) |
+| `docs/` | Design docs (`design_runtime.md`, `design_projectplus.md`), recompile logs |
+| `STATE.md` | Detailed progress log and next steps |
+
+## Building (Windows)
+
+Requirements: VS 2022 Build Tools, LLVM (clang-cl), CMake, Ninja, Python 3.
+
+1. Extract the disc's DATA partition to `Disc/DATA` (e.g. `wit`). Get the decomp symbols into
+   `external/brawl-decomp` (config `RSBE01_02`).
+2. Vanilla:
+   ```
+   python -I tools/prelink.py Disc/DATA external/brawl-decomp/config/RSBE01_02 assets/brawl.elf
+   tools\build_recomp.bat
+   recomp\build\XenonRecomp\XenonRecomp.exe config\brawl_config.toml recomp\XenonUtils\ppc_context.h
+   tools\build_runtime.bat
+   ```
+3. Project+: put the P+ v3.2.1 package in `Project+.v3.2.1.Wii/`, extract the Syringe RELs into
+   `Project+.v3.2.1.Wii/extra_rels` (see `tools/prelink_pplus.sh`), then:
+   ```
+   sh tools/prelink_pplus.sh
+   tools\build_runtime_pplus.bat
+   ```
+   Output: `runtime/build_pplus/projectm.exe`.
+
+Controls (keyboard, port 1): WASD stick, numpad C-stick, arrows D-pad, J/K/L/Space = A/B/X/Y,
+I = Z, Q/E = L/R, Enter = Start. Gamepads work through SDL3.
+
+## Credits
+
+The recompiler and runtime were written for this project. References only, no code copied:
+the [Brawl decompilation](https://github.com/doldecomp/brawl) (symbols), BrawlRecompiled (GPLv3,
+read-only reference). Libraries used: XenonRecomp (base of the recompiler fork), Aurora (MIT, GX
+on WebGPU), SDL3. Project+ is by the Project+ team.
