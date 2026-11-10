@@ -25,3 +25,9 @@ Input: `Project+.v3.2.1.Wii/Project+ v3.2.1 (Wii)/` (gitignored). `Project+/RSBE
 4. Recompile with P+ code patches: apply static code writes to images; splice C2 blocks inline at the site (they branch back mid-function); C0 blocks become functions the host engine calls; absolute ba/bla to 0x00xxxxxx alias 0x80xxxxxx (IBAT code).
 5. File replacement: host-side `pf/` redirect in the DVD HLE (incl. files missing from the FST, correct lengths); disable P+'s own file-patch codes.
 6. Later: pf/plugins (Syriinge), pf/injects, codes that are conditional on runtime state and touch code (function-table miss log -> add).
+
+## Step 1 detail: function discovery for symbol-less RELs
+- P+ RELs vs vanilla (same name): 61 modified (most 0.999 word-identical text + appended code; ft_link/koopa/zelda/robot/iceclimber/toonlink/pikmin shifted 0.25-0.5), 64 new. No symbols for any.
+- Discovery (tools/relfuncs.py): entries = prolog/epilog/unresolved + REL24 reloc targets in own text + ADDR32 relocs into text that are not switch-table entries;
+  switch tables found by the bctr pattern (lis/addi/lwzx/mtctr/bctr), length = run of entries inside the same function; end = next start (trim zero padding).
+- Validate on the 126 vanilla RELs against decomp bounds before trusting it on P+ RELs.
