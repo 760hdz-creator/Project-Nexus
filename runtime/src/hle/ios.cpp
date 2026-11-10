@@ -310,3 +310,15 @@ HLE(IOS_IoctlvAsync)
     Reply(ctx.r8.u32, ctx.r9.u32, r);
     ctx.r3.s64 = 0;
 }
+
+// Any IOS request that still reaches the low-level IPC path means an IOS_* wrapper is not HLE'd.
+HLE(__ios_Ipc2)
+{
+    std::fprintf(stderr, "[ios] unhandled IPC request from lr=%08llX (fd/req r3=%08X)\n", (unsigned long long)ctx.lr, ctx.r3.u32);
+    ctx.r3.s64 = -4;
+}
+
+// Unnamed in the decomp: fn_80212730 = IOS_Read(fd, buf, len), fn_80212938 = IOS_Write(fd, buf, len)
+// (request types 3/4, between IOS_ReadAsync/IOS_WriteAsync/IOS_SeekAsync).
+PPC_FUNC(sub_80212730) { int32_t r = Read(ctx.r3.s32, ctx.r4.u32, ctx.r5.u32); Log("read", ctx.r3.s32, ctx.r4.u32, ctx.r5.u32, r); ctx.r3.s64 = r; }
+PPC_FUNC(sub_80212938) { int32_t r = Write(ctx.r3.s32, ctx.r4.u32, ctx.r5.u32); Log("write", ctx.r3.s32, ctx.r4.u32, ctx.r5.u32, r); ctx.r3.s64 = r; }

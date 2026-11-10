@@ -79,11 +79,15 @@ bool SetupLowMemory(const std::filesystem::path& root)
     // 0x80003110 = MEM1 arena end on Wii (OSInit uses it as ArenaHi): keep the FST above it.
     mem::Write32(0x80003118, mem::MEM2_SIZE);
     mem::Write32(0x8000311C, mem::MEM2_SIZE);
-    mem::Write32(0x80003120, 0x93400000);             // MEM2 end (sim)
+    // IOS36 (Brawl's IOS) leaves MEM2 up to 0x93600000: arena ends at 0x935E0000, 128 KB IPC buffer above,
+    // IOS reserved 0x93600000-0x93620000 (Dolphin VersionInfo). Brawl's heap layout (and Project+) depend on it.
+    mem::Write32(0x80003120, 0x93600000);             // MEM2 end
     mem::Write32(0x80003124, 0x90000800);             // usable MEM2 start
-    mem::Write32(0x80003128, 0x933E0000);             // usable MEM2 end
-    mem::Write32(0x80003130, 0x933E0000);             // IOS IPC buffer start
-    mem::Write32(0x80003134, 0x93400000);             // IOS IPC buffer end
+    mem::Write32(0x80003128, 0x935E0000);             // usable MEM2 end (arena hi)
+    mem::Write32(0x80003130, 0x935E0000);             // IOS IPC buffer start
+    mem::Write32(0x80003134, 0x93600000);             // IOS IPC buffer end
+    mem::Write32(0x80003148, 0x93600000);             // IOS reserved lo
+    mem::Write32(0x8000314C, 0x93620000);             // IOS reserved hi
     mem::Write32(0x80003138, 0x00000011);             // Hollywood version
     mem::Write32(0x80003140, 0x00240000);             // IOS36 (Brawl's title IOS)
     mem::Write32(0x80003188, 0x00240000);

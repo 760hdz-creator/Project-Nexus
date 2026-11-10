@@ -285,6 +285,7 @@ struct PPCFPSCRRegister
         
     inline void storeFromGuest(uint32_t value) noexcept
     {
+        csr = getcsr(); // a zero-initialized context would otherwise unmask every host FP exception
         csr &= ~RoundMask;
         csr |= GuestToHost[value & PPC_ROUND_MASK];
         setcsr(csr);
@@ -587,11 +588,26 @@ inline double ppc_psq_read(uint8_t* base, uint32_t ea, uint32_t type, float m)
     }
 }
 
+// 2^-scale for the signed 6-bit GQR scale field (index = raw 6-bit value).
+struct PPCQuantTables
+{
+    float dequant[64], quant[64];
+    PPCQuantTables()
+    {
+        for (int i = 0; i < 64; i++)
+        {
+            int scale = i < 32 ? i : i - 64;
+            dequant[i] = ldexpf(1.0f, -scale);
+            quant[i] = ldexpf(1.0f, scale);
+        }
+    }
+};
+inline const PPCQuantTables g_ppcQuant;
+
 inline void ppc_psq_load(uint8_t* base, uint32_t ea, uint32_t gqr, uint32_t w, double& ps0, double& ps1)
 {
     uint32_t type = (gqr >> 16) & 7;
-    int32_t scale = int32_t(((gqr >> 24) & 0x3F) << 26) >> 26;
-    float m = ldexpf(1.0f, -scale);
+    float m = g_ppcQuant.dequant[(gqr >> 24) & 0x3F];
     double v0 = ppc_psq_read(base, ea, type, m);
     double v1 = w ? 1.0 : ppc_psq_read(base, ea + ppc_psq_size(type), type, m);
     ps0 = v0;
@@ -614,8 +630,7 @@ inline void ppc_psq_write(uint8_t* base, uint32_t ea, uint32_t type, float m, do
 inline void ppc_psq_store(uint8_t* base, uint32_t ea, uint32_t gqr, uint32_t w, double ps0, double ps1)
 {
     uint32_t type = gqr & 7;
-    int32_t scale = int32_t(((gqr >> 8) & 0x3F) << 26) >> 26;
-    float m = ldexpf(1.0f, scale);
+    float m = g_ppcQuant.quant[(gqr >> 8) & 0x3F];
     ppc_psq_write(base, ea, type, m, ps0);
     if (!w)
         ppc_psq_write(base, ea + ppc_psq_size(type), type, m, ps1);
