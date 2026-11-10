@@ -320,6 +320,8 @@ def main():
             return fstarts[i] if i >= 0 and fstarts[i] <= a < fstarts[i] + funcs[fstarts[i]] else None
         gecko_jumps = set()
         funcs.setdefault(0x800018A8, 4)  # codehandler: the runtime defines sub_800018A8 (Gecko engine)
+        for t, size in gecko["c0"].items():
+            funcs.setdefault(t, size)  # C0 "execute" blocks: the runtime engine calls them
         for t, size in gecko["embedded"].items():
             funcs.setdefault(t, size)
         print(f"gecko: {len(gecko['embedded'])} embedded asm snippets")
@@ -658,8 +660,10 @@ def apply_gecko(dol, modules):
     # applies them in list order every run, so the last one stands (P+ 50CC nops 800E2188 after
     # the Code Menu wrote a bl there).
     last04, all04, cond04 = {}, {}, set()
+    later = []  # unconditional 04/06 code writes: (order, address, bytes), order as c2's
     for name in ("RSBE01.GCT", "BOOST.GCT"):
         depth = 0
+        lst, lbase = (0, GECKO_GCT_BASE) if name == "RSBE01.GCT" else (1, GECKO_BOOST_BASE)
         for ct, po, a, v, off, raw in gctmod.codes(gct_dir / name)[0]:
             if 0x20 <= ct <= 0x2E or 0xA0 <= ct <= 0xAE:
                 if a & 1:
@@ -676,6 +680,23 @@ def apply_gecko(dol, modules):
                 else:
                     last04[ad] = v
                     all04.setdefault(ad, set()).add(v)
+                    later.append(((lst, lbase + off), ad, v.to_bytes(4, "big")))
+            elif ct == 0x06 and not po and not depth:
+                later.append(((lst, lbase + off), 0x80000000 | (a & 0x01FFFFFF), bytes(raw[8:8 + v])))
+    # A C2 whose site word a later unconditional 04/06 overwrites is dead on console (the write
+    # replaces the branch every run): no splice, the write's bytes go into the image (P+ ItemEx
+    # supersedes Items.asm hooks at 806AB200/806AB234, BOOST CODE @ 800791F0 a CloneEngine hook).
+    for site in sorted(c2):
+        for order, ad, data in later:
+            if ad < site + 4 and site < ad + len(data) and order > c2[site][0]:
+                del c2[site]
+                for k, b in enumerate(data):
+                    dd, oo = locate(ad + k)
+                    if dd is not None:
+                        dd[oo] = b
+                writes.pop(site, None)
+                print(f"gecko: C2 at {site:08X} overwritten later by a write at {ad:08X}: not spliced")
+                break
     for a, vals in writes.items():
         if len(vals) > 1 and a in last04 and a not in cond04 and all(n == 4 and v in all04[a] for n, v in vals):
             writes[a] = {(4, last04[a])}

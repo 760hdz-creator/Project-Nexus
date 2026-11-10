@@ -28,6 +28,7 @@
 #include <set>
 #include <vector>
 #include "ppc_recomp_shared.h"
+#include "../guest_call.h"
 #include "brawl_symbols.h"
 #include "../memory.h"
 #include <windows.h>
@@ -212,6 +213,10 @@ namespace
             std::printf("gecko: inject code list at %08X\n", g);
             return g + 8;
         }
+        // lavaInjectLoader return stub appended to each inject GCT: lwz r15,0x17F0(r31); li r4,0; blr
+        // -> back into the main list at the address its 4C code stored at 0x800017F0.
+        if (lines == 2 && w(0) == 0x81FF17F0 && w(1) == 0x38800000 && w(2) == 0x4E800020)
+            return mem::Read32(0x800017F0);
         // Hardware-only blocks (icbi/isync, IBAT setup): nothing to do on the host.
         bool hwOnly = true;
         for (uint32_t i = 0; i < lines * 2 && hwOnly; i++)
@@ -220,8 +225,23 @@ namespace
             hwOnly = op == 15 || op == 24 || op == 14 || ins == 0x4E800020 || ins == 0 || ins == 0x4C00012C ||
                      (op == 31 && (xo == 467 || xo == 982 || xo == 54 || xo == 598)); // mtspr icbi dcbst sync
         }
-        if (!hwOnly)
-            LogOnce(3, blk, "C0 block at %08X (%u lines) skipped: needs recompiling", blk, lines);
+        if (hwOnly)
+            return blk + len;
+        // Recompiled (prelink registers RSBE01's C0 blocks as functions): call it like the
+        // codehandler (r15 = block, r4 = length; it continues at r15 + r4), on the guest stack
+        // below the current frame with a copy of the thread context.
+        if (blk >= GCT_BASE && blk < 0x80590000)
+            if (PPCFunc* fn = PPC_LOOKUP_FUNC(mem::base, blk))
+            {
+                PPCContext c = *g_currentCtx;
+                c.r1.u64 = (c.r1.u32 - 0x400) & ~0xFu;
+                c.r15.u64 = blk;
+                c.r4.u64 = len;
+                c.lr = 0;
+                fn(c, mem::base);
+                return c.r15.u32 + c.r4.u32;
+            }
+        LogOnce(3, blk, "C0 block at %08X (%u lines) skipped: needs recompiling", blk, lines);
         return blk + len;
     }
 
@@ -325,6 +345,8 @@ namespace
                 if ((a >> 16) & 1) x += base;
                 if ((a >> 12) & 1) x += gr[a & 0xF];
                 bool add = (a >> 20) & 1;
+                if (op != 0x02 && x < 0x01800000)
+                    x |= 0x80000000; // load/store address without the 0x80 prefix (GCTRealMate ".BA->$80585520" = 44000000 00585520)
                 if (op == 0x00) { uint32_t m = R32(x); reg = add ? reg + m : m; }
                 else if (op == 0x02) reg = add ? reg + x : x;
                 else W32(x, reg);
@@ -484,14 +506,18 @@ namespace gecko
 
 
 // The SD driver (VF) init clears its work area, which starts exactly at the code list's console
-// address. Keep the list (and its run-once flags) across it.
+// address. Keep the list (and its run-once flags) and the data P+ keeps after it (Physics.asm
+// table pointer 80585520, pointers at 80585380) across it: every byte that was set before.
 HLE_DECLARE_ORIG(fn_803E9814);
 HLE(fn_803E9814)
 {
-    std::vector<uint8_t> keep(mem::Host(GCT_BASE), mem::Host(GCT_BASE) + gctSize);
+    constexpr uint32_t KEEP_END = 0x80590000;
+    std::vector<uint8_t> keep(mem::Host(GCT_BASE), mem::Host(KEEP_END));
     HLE_ORIG(fn_803E9814)(ctx, base);
-    if (!keep.empty())
-        memcpy(mem::Host(GCT_BASE), keep.data(), keep.size());
+    uint8_t* p = mem::Host(GCT_BASE);
+    for (size_t i = 0; i < keep.size(); i++)
+        if (keep[i])
+            p[i] = keep[i];
 }
 
 HLE_DECLARE_ORIG(__AXNextFrame);
