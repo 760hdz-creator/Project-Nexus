@@ -1,4 +1,4 @@
-// Project M launcher: pick a game version (Brawl, Project+, REX) and start its runtime build.
+// Project Nexus launcher: pick a game version (Brawl, Project+, REX) and start its runtime build.
 // SDL3 + Dear ImGui (both from the Aurora build). The game's stdout/stderr go to logs/<id>.log;
 // while it runs the launcher hides, and it comes back when the game closes (with the exit code
 // if it crashed). Settings persist in launcher.ini next to the repo root. Background art:
@@ -91,7 +91,6 @@ namespace
     {
         int selected = 0;
         bool fullscreen = false;
-        bool sound = true;
     } settings;
 
     void LoadSettings()
@@ -110,16 +109,13 @@ namespace
                         settings.selected = i;
             if (k == "fullscreen")
                 settings.fullscreen = val == "1";
-            if (k == "sound")
-                settings.sound = val == "1";
         }
     }
 
     void SaveSettings()
     {
         std::ofstream f(root / "launcher.ini");
-        f << "version=" << kVersions[settings.selected].id << "\nfullscreen=" << settings.fullscreen
-          << "\nsound=" << settings.sound << "\n";
+        f << "version=" << kVersions[settings.selected].id << "\nfullscreen=" << settings.fullscreen << "\n";
     }
 
     void SetEnv(const char* name, const char* value) // value nullptr = unset
@@ -150,7 +146,7 @@ namespace
         fs::path exe = ExePath(v);
         SetEnv("PM_WATCHDOG", "0"); // the runtime's default is a 15 s debug timer
         SetEnv("PM_FULLSCREEN", settings.fullscreen ? "1" : nullptr);
-        SetEnv("PM_NO_AUDIO", settings.sound ? nullptr : "1");
+        SetEnv("PM_NO_AUDIO", nullptr); // sound always on
 #ifdef _WIN32
         SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
         HANDLE out = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -328,7 +324,7 @@ int main(int argc, char** argv)
     float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     if (scale <= 0)
         scale = 1;
-    SDL_Window* window = SDL_CreateWindow("Project M", int(1180 * scale), int(720 * scale), SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
+    SDL_Window* window = SDL_CreateWindow("Project Nexus", int(1180 * scale), int(720 * scale), SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
     SDL_Renderer* renderer = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
     if (!renderer)
         return 1;
@@ -453,7 +449,7 @@ int main(int argc, char** argv)
         // Right panel layout.
         const float px0 = posterW + 44 * scale, px1 = W - 44 * scale, pw = px1 - px0;
         float y = 40 * scale;
-        TextShadow(dl, fonts.title, ImVec2(px0, y), IM_COL32(255, 255, 255, 255), "PROJECT M", 2 * scale);
+        TextShadow(dl, fonts.title, ImVec2(px0, y), IM_COL32(255, 255, 255, 255), "PROJECT NEXUS", 2 * scale);
         y += fonts.title->FontSize + 2 * scale;
         dl->AddText(fonts.body, fonts.body->FontSize, ImVec2(px0 + 2 * scale, y), IM_COL32(175, 182, 200, 255), "Brawl, natively recompiled. Choose your game.");
         y += fonts.body->FontSize + 30 * scale;
@@ -524,8 +520,6 @@ int main(int argc, char** argv)
         ImGui::PushFont(fonts.body);
         ImGui::SetCursorScreenPos(ImVec2(px0, barY + 16 * scale));
         ImGui::Checkbox("Fullscreen", &settings.fullscreen);
-        ImGui::SameLine(0, 26 * scale);
-        ImGui::Checkbox("Sound", &settings.sound);
         ImGui::PopFont();
 
         const ImVec2 bs(230 * scale, 60 * scale);
