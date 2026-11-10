@@ -29,7 +29,8 @@ add_test(NAME broadway COMMAND test_broadway)
 
 # Runtime executable
 file(GLOB PM_HLE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/hle/*.cpp")
-add_executable(projectm src/main.cpp src/memory.cpp src/loader.cpp src/timebase.cpp src/guest_call.cpp src/scheduler.cpp ${PM_HLE_SOURCES})
+add_executable(projectm src/main.cpp src/memory.cpp src/loader.cpp src/timebase.cpp src/guest_call.cpp src/scheduler.cpp ${PM_HLE_SOURCES}
+    src/audio/axdsp.cpp src/audio/audio_out_win.cpp)
 target_include_directories(projectm PRIVATE src)
-target_link_libraries(projectm PRIVATE brawl_ppc)
+target_link_libraries(projectm PRIVATE brawl_ppc winmm)
 target_precompile_headers(projectm PRIVATE "${GENERATED}/ppc_recomp_shared.h")

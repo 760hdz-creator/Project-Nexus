@@ -52,6 +52,8 @@ namespace
     bool decArmed = false;
     clock::time_point decDeadline;
     constexpr auto RETRACE_PERIOD = std::chrono::nanoseconds(16683350); // 59.94 Hz
+    constexpr auto AUDIO_PERIOD = std::chrono::microseconds(3000);      // one AX frame: 96 samples @ 32 kHz
+    clock::time_point nextAudio;
     bool logSched = std::getenv("PM_SCHED_LOG") != nullptr;
 
     uint16_t Read16(uint32_t a) { return mem::Read16(a); }
@@ -126,6 +128,8 @@ namespace
     void RunRetrace();
 }
 
+namespace audio { void RunFrame(); } // hle/audio.cpp
+
 namespace sched
 {
     uint32_t RetraceQueue() { return G_RETRACE_QUEUE; }
@@ -155,6 +159,7 @@ namespace sched
         Write32(G_RETRACE_QUEUE, 0);
         Write32(G_RETRACE_QUEUE + 4, 0);
         nextRetrace = clock::now() + RETRACE_PERIOD;
+        nextAudio = clock::now() + AUDIO_PERIOD;
     }
 
     void Defer(std::function<void()> fn) { deferred.push_back(std::move(fn)); }
@@ -191,6 +196,13 @@ namespace sched
                     nextRetrace = now + RETRACE_PERIOD; // fell behind (load, debugger): no burst
                 checked("retrace", [] { RunRetrace(); });
             }
+            if (now >= nextAudio)
+            {
+                nextAudio += AUDIO_PERIOD;
+                if (nextAudio < now - std::chrono::milliseconds(50))
+                    nextAudio = now + AUDIO_PERIOD; // fell far behind: resync instead of bursting
+                checked("audio", [] { audio::RunFrame(); });
+            }
             if (decArmed && now >= decDeadline)
             {
                 decArmed = false;
@@ -208,7 +220,7 @@ namespace sched
 
             if (!block || Read32(G_RUN_QUEUE_BITS) != 0)
                 return;
-            auto wake = nextRetrace;
+            auto wake = (std::min)(nextRetrace, nextAudio);
             if (decArmed && decDeadline < wake)
                 wake = decDeadline;
             std::this_thread::sleep_until(wake);
