@@ -70,7 +70,7 @@ set_source_files_properties(res/projectm.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_C
 # SDL3 + Dear ImGui from the Aurora build; lives next to the vanilla projectm.exe (SDL3.dll is copied there).
 set(IMGUI_SRC "${AURORA_BUILD}/_deps/imgui-src")
 add_executable(launcher WIN32 launcher/launcher.cpp res/projectm.rc)
-target_include_directories(launcher PRIVATE res "${IMGUI_SRC}" "${IMGUI_SRC}/backends" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include")
+target_include_directories(launcher PRIVATE res "${AURORA_BUILD}/_deps/tracy-src/profiler/src" "${IMGUI_SRC}" "${IMGUI_SRC}/backends" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include")
 target_link_libraries(launcher PRIVATE "${AURORA_BUILD}/extern/imgui.lib" "${AURORA_BUILD}/extern/imgui_backends.lib"
     "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/lib/SDL3.lib" "${AURORA_BUILD}/_deps/freetype-build/freetype.lib"
     "${AURORA_BUILD}/_deps/png-build/libpng16.lib" "${AURORA_BUILD}/_deps/zlib-build/zlib.lib")

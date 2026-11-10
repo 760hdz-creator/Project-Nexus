@@ -1,7 +1,8 @@
 // Project M launcher: pick a game version (Brawl, Project+, REX) and start its runtime build.
 // SDL3 + Dear ImGui (both from the Aurora build). The game's stdout/stderr go to logs/<id>.log;
 // while it runs the launcher hides, and it comes back when the game closes (with the exit code
-// if it crashed). Settings persist in launcher.ini next to the repo root.
+// if it crashed). Settings persist in launcher.ini next to the repo root. Background art:
+// runtime/res/launcher_bg.jpg (local, not in git); without it the panel is plain.
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include "imgui.h"
@@ -9,11 +10,22 @@
 #include "imgui_impl_sdlrenderer3.h"
 #include "icon_rgba.h"
 
+#include <algorithm>
+#include <cfloat>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
+
+// stb_image / stb_image_resize (public domain, from Aurora's Tracy dependency): background art.
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
+#include "stb_image.h"
+#define STB_IMAGE_RESIZE_IMPLEMENTATION
+#include "stb_image_resize.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -191,39 +203,111 @@ namespace
         return true;
     }
 
-    void ApplyStyle(float scale)
+
+    // ---- Look --------------------------------------------------------------------------------
+    // Accent per version (card bar, glow, Play button).
+    const ImVec4 kAccent[] = {
+        ImVec4(0.93f, 0.27f, 0.22f, 1), // Brawl: red
+        ImVec4(0.20f, 0.82f, 0.50f, 1), // Project+: green
+        ImVec4(0.90f, 0.20f, 0.45f, 1), // REX: magenta
+    };
+
+    ImU32 Col(const ImVec4& c, float a = 1) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c.x, c.y, c.z, c.w * a)); }
+    ImVec4 Mix(const ImVec4& a, const ImVec4& b, float t) { return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t); }
+    float Approach(float v, float target, float dt, float speed = 12) { return v + (target - v) * (1 - SDL_expf(-speed * dt)); }
+
+    // Background art (runtime/res/launcher_bg.jpg, the user's own image; not in git). Pre-scaled
+    // once to the window height so the GPU never minifies it (no mipmaps in SDL_Renderer).
+    struct Art
     {
-        ImGui::StyleColorsDark();
-        ImGuiStyle& s = ImGui::GetStyle();
-        s.WindowPadding = ImVec2(24, 20);
-        s.FramePadding = ImVec2(12, 7);
-        s.ItemSpacing = ImVec2(10, 10);
-        s.FrameRounding = s.GrabRounding = 6;
-        s.WindowRounding = 0;
-        ImVec4* c = s.Colors;
-        c[ImGuiCol_WindowBg] = ImVec4(0.075f, 0.08f, 0.10f, 1);
-        c[ImGuiCol_Header] = ImVec4(0.16f, 0.30f, 0.55f, 0.85f);
-        c[ImGuiCol_HeaderHovered] = ImVec4(0.18f, 0.24f, 0.36f, 1);
-        c[ImGuiCol_HeaderActive] = ImVec4(0.20f, 0.36f, 0.62f, 1);
-        c[ImGuiCol_Button] = ImVec4(0.18f, 0.40f, 0.78f, 1);
-        c[ImGuiCol_ButtonHovered] = ImVec4(0.24f, 0.48f, 0.88f, 1);
-        c[ImGuiCol_ButtonActive] = ImVec4(0.14f, 0.34f, 0.70f, 1);
-        c[ImGuiCol_FrameBg] = ImVec4(0.14f, 0.15f, 0.19f, 1);
-        c[ImGuiCol_CheckMark] = ImVec4(0.45f, 0.70f, 1.0f, 1);
-        s.ScaleAllSizes(scale);
+        SDL_Texture* tex = nullptr;
+        float aspect = 0.667f; // w / h
+    } art;
+
+    void LoadArt(SDL_Renderer* r, int targetH)
+    {
+        fs::path path;
+        for (fs::path p : { root / "runtime" / "res" / "launcher_bg.jpg", fs::u8path(SDL_GetBasePath() ? SDL_GetBasePath() : ".") / "launcher_bg.jpg" })
+            if (fs::exists(p))
+                path = p;
+        if (path.empty())
+            return;
+        int w, h, n;
+        unsigned char* px = stbi_load(path.string().c_str(), &w, &h, &n, 4);
+        if (!px)
+            return;
+        art.aspect = float(w) / float(h);
+        int th = std::min(h, std::max(targetH, 256)), tw = int(float(th) * art.aspect + 0.5f);
+        std::vector<unsigned char> scaled(size_t(tw) * th * 4);
+        stbir_resize_uint8(px, w, h, 0, scaled.data(), tw, th, 0, 4);
+        stbi_image_free(px);
+        if (SDL_Surface* s = SDL_CreateSurfaceFrom(tw, th, SDL_PIXELFORMAT_RGBA32, scaled.data(), tw * 4))
+        {
+            art.tex = SDL_CreateTextureFromSurface(r, s);
+            SDL_DestroySurface(s);
+            if (art.tex)
+                SDL_SetTextureScaleMode(art.tex, SDL_SCALEMODE_LINEAR);
+        }
     }
 
-    ImFont* LoadFont(float px)
+    struct Fonts
+    {
+        ImFont* body;
+        ImFont* small;
+        ImFont* bold;
+        ImFont* title;
+        ImFont* button;
+    } fonts;
+
+    ImFont* LoadFont(const char* file, float px)
     {
         ImGuiIO& io = ImGui::GetIO();
 #ifdef _WIN32
-        if (fs::exists("C:/Windows/Fonts/segoeui.ttf"))
-            return io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/segoeui.ttf", px);
+        std::string path = std::string("C:/Windows/Fonts/") + file;
+        if (fs::exists(path))
+            return io.Fonts->AddFontFromFileTTF(path.c_str(), px);
 #endif
         ImFontConfig cfg;
         cfg.SizePixels = px;
         return io.Fonts->AddFontDefault(&cfg);
     }
+
+    void ApplyStyle(float scale)
+    {
+        ImGui::StyleColorsDark();
+        ImGuiStyle& s = ImGui::GetStyle();
+        s.WindowPadding = ImVec2(0, 0);
+        s.FramePadding = ImVec2(8, 6);
+        s.ItemSpacing = ImVec2(10, 10);
+        s.FrameRounding = s.GrabRounding = 5;
+        s.WindowBorderSize = 0;
+        ImVec4* c = s.Colors;
+        c[ImGuiCol_WindowBg] = ImVec4(0, 0, 0, 0);
+        c[ImGuiCol_FrameBg] = ImVec4(1, 1, 1, 0.08f);
+        c[ImGuiCol_FrameBgHovered] = ImVec4(1, 1, 1, 0.14f);
+        c[ImGuiCol_FrameBgActive] = ImVec4(1, 1, 1, 0.20f);
+        c[ImGuiCol_CheckMark] = ImVec4(1, 1, 1, 1);
+        c[ImGuiCol_NavHighlight] = ImVec4(1, 1, 1, 0.6f);
+        s.ScaleAllSizes(scale);
+    }
+
+    void TextShadow(ImDrawList* dl, ImFont* f, ImVec2 p, ImU32 col, const char* t, float off)
+    {
+        dl->AddText(f, f->FontSize, ImVec2(p.x + off, p.y + off), IM_COL32(0, 0, 0, 160), t);
+        dl->AddText(f, f->FontSize, p, col, t);
+    }
+
+    // Soft glow: stacked translucent rounded rects.
+    void Glow(ImDrawList* dl, ImVec2 a, ImVec2 b, ImVec4 c, float strength, float radius, float scale)
+    {
+        for (int i = 1; i <= 6; i++)
+        {
+            float g = float(i) * 2.5f * scale;
+            dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), Col(c, strength * 0.22f / float(i)), radius + g, 0, 2.5f * scale);
+        }
+    }
+
+    const char* kStatusLabel[] = { "READY", "NOT BUILT", "MISSING FILES" };
 }
 
 int main(int argc, char** argv)
@@ -244,10 +328,11 @@ int main(int argc, char** argv)
     float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     if (scale <= 0)
         scale = 1;
-    SDL_Window* window = SDL_CreateWindow("Project M", int(640 * scale), int(560 * scale), SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
+    SDL_Window* window = SDL_CreateWindow("Project M", int(1180 * scale), int(720 * scale), SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
     SDL_Renderer* renderer = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
     if (!renderer)
         return 1;
+    SDL_SetWindowMinimumSize(window, int(900 * scale), int(600 * scale));
     SDL_SetRenderVSync(renderer, 1);
     if (SDL_Surface* icon = SDL_CreateSurfaceFrom(int(kIconWidth), int(kIconHeight), SDL_PIXELFORMAT_RGBA32,
             const_cast<uint8_t*>(kIconRGBA), int(kIconWidth * 4)))
@@ -255,6 +340,10 @@ int main(int argc, char** argv)
         SDL_SetWindowIcon(window, icon);
         SDL_DestroySurface(icon);
     }
+    int pxW, pxH;
+    SDL_GetWindowSizeInPixels(window, &pxW, &pxH);
+    LoadArt(renderer, pxH);
+
     std::string status;
     bool statusError = false;
     if (playIndex >= 0)
@@ -274,12 +363,17 @@ int main(int argc, char** argv)
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     ApplyStyle(scale);
-    ImFont* body = LoadFont(18 * scale);
-    ImFont* title = LoadFont(30 * scale);
-    ImFont* cardTitle = LoadFont(22 * scale);
+    fonts.body = LoadFont("segoeui.ttf", 17 * scale);
+    fonts.small = LoadFont("seguisb.ttf", 12.5f * scale);
+    fonts.bold = LoadFont("seguisb.ttf", 23 * scale);
+    fonts.title = LoadFont("seguibl.ttf", 44 * scale);
+    fonts.button = LoadFont("seguibl.ttf", 22 * scale);
     ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
     ImGui_ImplSDLRenderer3_Init(renderer);
 
+    float hoverT[kCount] = {}, selectT[kCount] = {};
+    float fadeIn = 0, playHover = 0;
+    ImVec4 accent = kAccent[settings.selected];
     bool running = true;
     while (running)
     {
@@ -301,6 +395,7 @@ int main(int argc, char** argv)
                 status = std::string(v.name) + " stopped with code " + std::to_string(code) + ". Log: logs/" + v.id + ".log";
                 statusError = true;
             }
+            fadeIn = 0;
             SDL_ShowWindow(window);
             SDL_RaiseWindow(window);
         }
@@ -321,77 +416,163 @@ int main(int argc, char** argv)
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
+        const float dt = std::min(io.DeltaTime, 0.05f);
+        const float time = float(ImGui::GetTime());
+        fadeIn = Approach(fadeIn, 1, dt, 6);
+        accent = Mix(accent, kAccent[settings.selected], 1 - SDL_expf(-8 * dt));
 
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(io.DisplaySize);
-        ImGui::Begin("##launcher", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, fadeIn);
+        ImGui::Begin("##launcher", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground);
+        ImDrawList* bg = ImGui::GetBackgroundDrawList();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float W = io.DisplaySize.x, H = io.DisplaySize.y;
 
-        ImGui::PushFont(title);
-        ImGui::TextUnformatted("Project M");
-        ImGui::PopFont();
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.62f, 0.66f, 0.74f, 1));
-        ImGui::TextUnformatted("Choose a version to play");
-        ImGui::PopStyleColor();
-        ImGui::Spacing();
+        // Backdrop: the art scaled to cover the window, dark and tinted with the accent; the full
+        // poster on the left, fading into the panel.
+        bg->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), IM_COL32(8, 9, 14, 255));
+        float posterW = 0;
+        if (art.tex)
+        {
+            ImTextureID id = (ImTextureID)(intptr_t)art.tex;
+            float coverH = W / art.aspect; // cover: full width, crop height (keep the logo band, ~38% down)
+            float y0 = -(coverH - H) * 0.38f;
+            float drift = SDL_sinf(time * 0.12f) * 10 * scale; // slow parallax drift
+            bg->AddImage(id, ImVec2(-12 * scale + drift, y0 - 12 * scale), ImVec2(W + 12 * scale + drift, y0 + coverH + 12 * scale), ImVec2(0, 0), ImVec2(1, 1), IM_COL32(44, 46, 60, 255));
+            bg->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(W, H), Col(accent, 0.10f), Col(accent, 0.05f), IM_COL32(4, 5, 9, 200), IM_COL32(4, 5, 9, 200));
+            posterW = H * art.aspect;
+            bg->AddImage(id, ImVec2(0, 0), ImVec2(posterW, H));
+            float fade = 140 * scale;
+            bg->AddRectFilledMultiColor(ImVec2(posterW - fade, 0), ImVec2(posterW + 2, H), IM_COL32(8, 9, 14, 0), IM_COL32(8, 9, 14, 235), IM_COL32(8, 9, 14, 235), IM_COL32(8, 9, 14, 0));
+            bg->AddRectFilled(ImVec2(posterW + 1, 0), ImVec2(W, H), IM_COL32(8, 9, 14, 175));
+        }
+        // Accent light line along the top of the panel.
+        bg->AddRectFilledMultiColor(ImVec2(posterW, 0), ImVec2(W, 3 * scale), Col(accent, 0), Col(accent, 0.9f), Col(accent, 0.9f), Col(accent, 0));
+
+        // Right panel layout.
+        const float px0 = posterW + 44 * scale, px1 = W - 44 * scale, pw = px1 - px0;
+        float y = 40 * scale;
+        TextShadow(dl, fonts.title, ImVec2(px0, y), IM_COL32(255, 255, 255, 255), "PROJECT M", 2 * scale);
+        y += fonts.title->FontSize + 2 * scale;
+        dl->AddText(fonts.body, fonts.body->FontSize, ImVec2(px0 + 2 * scale, y), IM_COL32(175, 182, 200, 255), "Brawl, natively recompiled. Choose your game.");
+        y += fonts.body->FontSize + 30 * scale;
 
         bool launchNow = false;
-        const float pad = 14 * scale;
-        const float cardH = cardTitle->FontSize + body->FontSize * 2 + pad * 2 + 6 * scale;
+        const float cardH = 104 * scale, radius = 12 * scale;
         for (int i = 0; i < kCount; i++)
         {
             const Version& v = kVersions[i];
             std::string missing = Missing(v);
+            int state = missing.empty() ? 0 : missing == "Not built yet." ? 1 : 2;
+            ImVec2 a(px0, y), b(px1, y + cardH);
+            ImGui::SetCursorScreenPos(a);
             ImGui::PushID(i);
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            float w = ImGui::GetContentRegionAvail().x;
-            if (ImGui::Selectable("##card", settings.selected == i, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(w, cardH)))
-            {
+            if (ImGui::InvisibleButton("##card", ImVec2(pw, cardH)))
                 settings.selected = i;
-                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && missing.empty())
-                    launchNow = true;
-            }
+            bool hovered = ImGui::IsItemHovered();
+            if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && state == 0)
+                launchNow = true;
             if (ImGui::IsItemFocused())
                 settings.selected = i; // keyboard / gamepad navigation
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            dl->AddRectFilled(p, ImVec2(p.x + 4 * scale, p.y + cardH), missing.empty() ? IM_COL32(80, 160, 255, 255) : IM_COL32(90, 95, 110, 255));
-            float y = p.y + pad;
-            dl->AddText(cardTitle, cardTitle->FontSize, ImVec2(p.x + pad + 4 * scale, y), missing.empty() ? IM_COL32(240, 243, 250, 255) : IM_COL32(150, 155, 168, 255), v.name);
-            y += cardTitle->FontSize + 2 * scale;
-            dl->AddText(body, body->FontSize, ImVec2(p.x + pad + 4 * scale, y), IM_COL32(170, 176, 190, 255), v.desc);
-            y += body->FontSize + 2 * scale;
-            dl->AddText(body, body->FontSize, ImVec2(p.x + pad + 4 * scale, y),
-                missing.empty() ? IM_COL32(110, 210, 140, 255) : IM_COL32(230, 175, 90, 255), missing.empty() ? "Ready" : missing.c_str());
             ImGui::PopID();
+            hoverT[i] = Approach(hoverT[i], hovered ? 1.f : 0.f, dt);
+            selectT[i] = Approach(selectT[i], settings.selected == i ? 1.f : 0.f, dt);
+            const float h = hoverT[i], sel = selectT[i];
+            const ImVec4 ac = kAccent[i];
+            float lift = (h * 2 + sel * 3) * scale; // hover / select nudge the card right
+            a.x += lift, b.x += lift;
+
+            if (sel > 0.01f)
+                Glow(dl, a, b, ac, sel, radius, scale);
+            dl->AddRectFilled(a, b, IM_COL32(16, 18, 26, int(170 + 40 * sel)), radius);
+            dl->AddRectFilledMultiColor(ImVec2(a.x + radius * 0.3f, a.y), ImVec2(b.x - radius * 0.3f, b.y), Col(ac, 0.18f * sel + 0.05f * h), Col(ac, 0.0f), Col(ac, 0.0f), Col(ac, 0.18f * sel + 0.05f * h));
+            dl->AddRect(a, b, Col(Mix(ImVec4(1, 1, 1, 0.10f + 0.10f * h), ImVec4(ac.x, ac.y, ac.z, 0.95f), sel)), radius, 0, (1 + sel) * scale);
+            // accent bar
+            dl->AddRectFilled(ImVec2(a.x + 12 * scale, a.y + 18 * scale), ImVec2(a.x + 16 * scale, b.y - 18 * scale), Col(state == 0 ? ac : ImVec4(0.45f, 0.47f, 0.52f, 1), 0.6f + 0.4f * sel), 2 * scale);
+
+            float tx = a.x + 34 * scale, ty = a.y + 18 * scale;
+            TextShadow(dl, fonts.bold, ImVec2(tx, ty), state == 0 ? IM_COL32(248, 249, 252, 255) : IM_COL32(170, 174, 186, 255), v.name, 1.5f * scale);
+            ty += fonts.bold->FontSize + 4 * scale;
+            dl->AddText(fonts.body, fonts.body->FontSize, ImVec2(tx, ty), IM_COL32(178, 184, 200, 255), state == 0 ? v.desc : missing.c_str());
+
+            // status pill
+            const char* label = kStatusLabel[state];
+            ImVec2 ts = fonts.small->CalcTextSizeA(fonts.small->FontSize, FLT_MAX, 0, label);
+            ImVec2 pb(b.x - 18 * scale, a.y + 18 * scale), pa(pb.x - ts.x - 20 * scale, pb.y);
+            pb.y += ts.y + 8 * scale;
+            ImVec4 pc = state == 0 ? ImVec4(0.30f, 0.85f, 0.52f, 1) : state == 1 ? ImVec4(0.95f, 0.70f, 0.30f, 1) : ImVec4(0.95f, 0.42f, 0.36f, 1);
+            dl->AddRectFilled(pa, pb, Col(pc, 0.16f), 20 * scale);
+            dl->AddRect(pa, pb, Col(pc, 0.55f), 20 * scale);
+            dl->AddText(fonts.small, fonts.small->FontSize, ImVec2(pa.x + 10 * scale, pa.y + 4 * scale), Col(pc), label);
+            y += cardH + 16 * scale;
         }
 
-        ImGui::Spacing();
-        ImGui::Checkbox("Fullscreen", &settings.fullscreen);
-        ImGui::SameLine(0, 24 * scale);
-        ImGui::Checkbox("Sound", &settings.sound);
-
+        // Bottom bar: options left, Play right, status above.
         const Version& sel = kVersions[settings.selected];
         bool ready = Missing(sel).empty();
-        ImGui::Spacing();
-        ImGui::BeginDisabled(!ready);
-        ImGui::PushFont(cardTitle);
-        if (ImGui::Button("Play", ImVec2(160 * scale, 0)))
-            launchNow = true;
-        ImGui::PopFont();
-        ImGui::EndDisabled();
-        if (ready && ImGui::IsKeyPressed(ImGuiKey_Enter, false) && !ImGui::IsAnyItemActive())
-            launchNow = true;
+        const float barY = H - 92 * scale;
         if (!status.empty())
         {
-            ImGui::SameLine(0, 16 * scale);
-            ImGui::PushStyleColor(ImGuiCol_Text, statusError ? ImVec4(1, 0.55f, 0.45f, 1) : ImVec4(0.62f, 0.66f, 0.74f, 1));
-            ImGui::AlignTextToFramePadding();
+            ImGui::SetCursorScreenPos(ImVec2(px0, barY - 40 * scale));
+            ImGui::PushTextWrapPos(px1);
+            ImGui::PushStyleColor(ImGuiCol_Text, statusError ? ImVec4(1, 0.55f, 0.48f, 1) : ImVec4(0.7f, 0.74f, 0.82f, 1));
             ImGui::TextWrapped("%s", status.c_str());
             ImGui::PopStyleColor();
+            ImGui::PopTextWrapPos();
         }
+        ImGui::PushFont(fonts.body);
+        ImGui::SetCursorScreenPos(ImVec2(px0, barY + 16 * scale));
+        ImGui::Checkbox("Fullscreen", &settings.fullscreen);
+        ImGui::SameLine(0, 26 * scale);
+        ImGui::Checkbox("Sound", &settings.sound);
+        ImGui::PopFont();
+
+        const ImVec2 bs(230 * scale, 60 * scale);
+        ImVec2 ba(px1 - bs.x, barY), bb(px1, barY + bs.y);
+        ImGui::SetCursorScreenPos(ba);
+        ImGui::BeginDisabled(!ready);
+        if (ImGui::InvisibleButton("##play", bs))
+            launchNow = true;
+        bool playHovered = ImGui::IsItemHovered();
+        bool playHeld = ImGui::IsItemActive();
+        ImGui::EndDisabled();
+        playHover = Approach(playHover, playHovered && ready ? 1.f : 0.f, dt);
+        if (ready)
+        {
+            float pulse = 0.55f + 0.45f * (0.5f + 0.5f * SDL_sinf(time * 2.6f));
+            Glow(dl, ba, bb, accent, pulse * (0.7f + 0.3f * playHover), 12 * scale, scale);
+            ImVec4 top = Mix(accent, ImVec4(1, 1, 1, 1), 0.18f + 0.12f * playHover), bot = Mix(accent, ImVec4(0, 0, 0, 1), playHeld ? 0.35f : 0.15f);
+            dl->AddRectFilled(ba, bb, Col(bot), 12 * scale);
+            dl->AddRectFilledMultiColor(ImVec2(ba.x + 6 * scale, ba.y), ImVec2(bb.x - 6 * scale, ba.y + bs.y * 0.5f), Col(top, 0.9f), Col(top, 0.9f), Col(top, 0.0f), Col(top, 0.0f));
+            dl->AddRect(ba, bb, IM_COL32(255, 255, 255, int(60 + 60 * playHover)), 12 * scale, 0, 1.5f * scale);
+            // light sweep across the button
+            float sweep = SDL_fmodf(time * 0.45f, 1.6f) - 0.3f;
+            float sx = ba.x + bs.x * sweep;
+            if (sweep > 0 && sweep < 1)
+                dl->AddRectFilledMultiColor(ImVec2(sx - 30 * scale, ba.y + 2 * scale), ImVec2(sx + 30 * scale, bb.y - 2 * scale), IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255, 40), IM_COL32(255, 255, 255, 40), IM_COL32(255, 255, 255, 0));
+        }
+        else
+        {
+            dl->AddRectFilled(ba, bb, IM_COL32(40, 42, 50, 220), 12 * scale);
+            dl->AddRect(ba, bb, IM_COL32(255, 255, 255, 30), 12 * scale);
+        }
+        const char* playText = ready ? "PLAY" : "UNAVAILABLE";
+        ImVec2 pts = fonts.button->CalcTextSizeA(fonts.button->FontSize, FLT_MAX, 0, playText);
+        TextShadow(dl, fonts.button, ImVec2(ba.x + (bs.x - pts.x) * 0.5f, ba.y + (bs.y - pts.y) * 0.5f - 1 * scale),
+            ready ? IM_COL32(255, 255, 255, 255) : IM_COL32(140, 144, 156, 255), playText, 1.5f * scale);
+
+        // Footer hint.
+        dl->AddText(fonts.small, fonts.small->FontSize, ImVec2(px0, H - 24 * scale), IM_COL32(120, 126, 142, 255),
+            "Double-click or Enter to play  \xC2\xB7  game output: logs/");
+
+        if (ready && ImGui::IsKeyPressed(ImGuiKey_Enter, false) && !ImGui::IsAnyItemActive())
+            launchNow = true;
         ImGui::End();
+        ImGui::PopStyleVar();
 
         ImGui::Render();
-        SDL_SetRenderDrawColor(renderer, 19, 20, 26, 255);
+        SDL_SetRenderDrawColor(renderer, 8, 9, 14, 255);
         SDL_RenderClear(renderer);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
         SDL_RenderPresent(renderer);
@@ -417,6 +598,8 @@ int main(int argc, char** argv)
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
+    if (art.tex)
+        SDL_DestroyTexture(art.tex);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
