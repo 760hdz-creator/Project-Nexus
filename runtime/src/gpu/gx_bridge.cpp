@@ -500,7 +500,7 @@ namespace
         cfg.desiredBackend = BACKEND_AUTO;
         cfg.vsync = false;
         cfg.emulateXfb = true;
-        cfg.gxProcessingMode = GX_PROCESSING_INLINE; // guest memory is read in place: consume before the game moves on
+        cfg.gxProcessingMode = std::getenv("PM_GX_MODE") ? AuroraGxProcessingMode(std::atoi(std::getenv("PM_GX_MODE"))) : GX_PROCESSING_INLINE; // guest memory is read in place: consume before the game moves on
         cfg.iconRGBA8 = const_cast<uint8_t*>(kIconRGBA);
         cfg.iconWidth = kIconWidth;
         cfg.iconHeight = kIconHeight;
@@ -541,6 +541,38 @@ namespace
         shotKey = frameCount + 1;
         if (!AuroraReadbackCaptureColor(shotStream, shotKey, &shotW, &shotH))
             shotKey = 0;
+    }
+
+    // Debug: PM_WINDOW_SHOT=1 grabs the presented window (topmost for ~100 ms, then restored).
+    void CaptureWindowTop(uint64_t frame)
+    {
+        HWND hwnd = FindWindowA(nullptr, "Project M");
+        if (!hwnd)
+            return;
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        Sleep(120);
+        RECT r;
+        GetClientRect(hwnd, &r);
+        POINT org{ 0, 0 };
+        ClientToScreen(hwnd, &org);
+        int w = r.right, h = r.bottom;
+        HDC sdc = GetDC(nullptr), mdc = CreateCompatibleDC(sdc);
+        HBITMAP bmp = CreateCompatibleBitmap(sdc, w, h);
+        HGDIOBJ old = SelectObject(mdc, bmp);
+        BitBlt(mdc, 0, 0, w, h, sdc, org.x, org.y, SRCCOPY);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        BITMAPINFOHEADER bi{ sizeof(bi), w, -h, 1, 32, BI_RGB };
+        std::vector<uint8_t> px(size_t(w) * h * 4);
+        GetDIBits(mdc, bmp, 0, h, px.data(), (BITMAPINFO*)&bi, DIB_RGB_COLORS);
+        SelectObject(mdc, old); DeleteObject(bmp); DeleteDC(mdc); ReleaseDC(nullptr, sdc);
+        BITMAPFILEHEADER fh{ 0x4D42, DWORD(sizeof(fh) + sizeof(bi) + px.size()), 0, 0, sizeof(fh) + sizeof(bi) };
+        char path[512];
+        std::snprintf(path, sizeof(path), "%s/window_%06llu.bmp", shotDir, (unsigned long long)frame);
+        if (FILE* f = std::fopen(path, "wb"))
+        {
+            std::fwrite(&fh, sizeof(fh), 1, f); std::fwrite(&bi, sizeof(bi), 1, f); std::fwrite(px.data(), 1, px.size(), f);
+            std::fclose(f);
+        }
     }
 
     void PollCapture()
@@ -630,6 +662,8 @@ namespace gxbridge
         if (shotDir)
         {
             PollCapture();
+            if (std::getenv("PM_WINDOW_SHOT") && shotEvery > 0 && frameCount % shotEvery == 0)
+                CaptureWindowTop(frameCount);
             if (shotEvery > 0 && (frameCount + 1) % shotEvery == 0 && !shotKey)
                 shotWanted = true; // capture the next frame's EFB before its display copy
         }
