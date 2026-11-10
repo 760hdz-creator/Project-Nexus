@@ -19,9 +19,17 @@ add_library(brawl_ppc STATIC ${PM_PPC_SOURCES} "${GENERATED}/ppc_func_mapping.cp
 target_include_directories(brawl_ppc PUBLIC "${GENERATED}" "${RECOMP_ROOT}/thirdparty/simde")
 target_precompile_headers(brawl_ppc PRIVATE "${GENERATED}/ppc_recomp_shared.h")
 target_compile_options(brawl_ppc PRIVATE -Wno-unused-label -Wno-unused-variable)
+target_compile_definitions(brawl_ppc PRIVATE PPC_GUEST_TIMEBASE) # mftb = Wii 60.75 MHz timebase (src/timebase.cpp)
 
 # Unit tests (ctest)
 enable_testing()
 add_executable(test_broadway tests/test_broadway.cpp)
 target_include_directories(test_broadway PRIVATE "${GENERATED}" "${RECOMP_ROOT}/XenonUtils" "${RECOMP_ROOT}/thirdparty/simde")
 add_test(NAME broadway COMMAND test_broadway)
+
+# Runtime executable
+file(GLOB PM_HLE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/hle/*.cpp")
+add_executable(projectm src/main.cpp src/memory.cpp src/loader.cpp src/timebase.cpp ${PM_HLE_SOURCES})
+target_include_directories(projectm PRIVATE src)
+target_link_libraries(projectm PRIVATE brawl_ppc)
+target_precompile_headers(projectm PRIVATE "${GENERATED}/ppc_recomp_shared.h")

@@ -1306,7 +1306,17 @@ bool Recompiler::Recompile(
         break;
 
     case PPC_INST_MFTB:
-        println("\t{}.u64 = __rdtsc();", r(insn.operands[0]));
+        if (config.broadway)
+        {
+            // 32-bit CPU: mftb rD,268 = TBL (low word), mftb rD,269 = TBU (high word).
+            const uint32_t raw = ByteSwap(*data);
+            const uint32_t tbr = ((raw >> 16) & 31) | (((raw >> 11) & 31) << 5);
+            println("\t{}.u64 = uint32_t(__rdtsc(){});", r(insn.operands[0]), tbr == 269 ? " >> 32" : "");
+        }
+        else
+        {
+            println("\t{}.u64 = __rdtsc();", r(insn.operands[0]));
+        }
         break;
 
     case PPC_INST_MR:

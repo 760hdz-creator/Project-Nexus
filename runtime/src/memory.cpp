@@ -1,0 +1,76 @@
+// Guest memory map on Windows: placeholder reservation, MEM1/MEM2 as file mappings viewed twice
+// (cached + uncached mirror), other regions committed. Untouched space stays reserved, so stray
+// guest accesses fault instead of silently reading zeros.
+#include <cstring>
+#include <cstdio>
+#include "memory.h"
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#pragma comment(lib, "onecore.lib") // VirtualAlloc2 / MapViewOfFile3
+
+namespace mem
+{
+    uint8_t* base = nullptr;
+
+    static bool SplitPlaceholder(uint32_t guest, uint32_t size)
+    {
+        if (!VirtualFree(base + guest, size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER))
+        {
+            std::fprintf(stderr, "mem: split %08X+%X failed (%lu)\n", guest, size, GetLastError());
+            return false;
+        }
+        return true;
+    }
+
+    static bool MapShared(HANDLE section, uint32_t guest, uint32_t size)
+    {
+        if (!SplitPlaceholder(guest, size))
+            return false;
+        void* p = MapViewOfFile3(section, GetCurrentProcess(), base + guest, 0, size, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0);
+        if (p != base + guest)
+        {
+            std::fprintf(stderr, "mem: map %08X+%X failed (%lu)\n", guest, size, GetLastError());
+            return false;
+        }
+        return true;
+    }
+
+    static bool Commit(uint32_t guest, uint32_t size)
+    {
+        if (!SplitPlaceholder(guest, size))
+            return false;
+        void* p = VirtualAlloc2(GetCurrentProcess(), base + guest, size, MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0);
+        if (p != base + guest)
+        {
+            std::fprintf(stderr, "mem: commit %08X+%X failed (%lu)\n", guest, size, GetLastError());
+            return false;
+        }
+        return true;
+    }
+
+    static bool MirroredRam(uint32_t cached, uint32_t uncached, uint32_t size)
+    {
+        HANDLE section = CreateFileMapping2(INVALID_HANDLE_VALUE, nullptr, FILE_MAP_ALL_ACCESS, PAGE_READWRITE, SEC_COMMIT, size, nullptr, nullptr, 0);
+        if (!section)
+            return false;
+        bool ok = MapShared(section, cached, size) && MapShared(section, uncached, size);
+        CloseHandle(section); // views keep it alive
+        return ok;
+    }
+
+    bool Init(uint32_t funcTableSize)
+    {
+        base = (uint8_t*)VirtualAlloc2(GetCurrentProcess(), nullptr, 0x100000000ull, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
+        if (!base)
+            return false;
+
+        funcTableSize = (funcTableSize + 0xFFFF) & ~0xFFFFu;
+        return MirroredRam(MEM1_BASE, MEM1_MIRROR, MEM1_SIZE)
+            && MirroredRam(MEM2_BASE, MEM2_MIRROR, MEM2_SIZE)
+            && Commit(HOMES_BASE, HOMES_SIZE)
+            && Commit(FUNC_TABLE_BASE, funcTableSize)
+            && Commit(LOCKED_CACHE, LOCKED_CACHE_SIZE);
+    }
+}
