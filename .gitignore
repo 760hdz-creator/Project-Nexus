@@ -30,3 +30,7 @@ Project+.v3.2.1.Wii/
 generated_pplus/
 runtime/build_pplus/
 regress_out/
+REX Release*/
+*.rar
+launcher.ini
+logs/

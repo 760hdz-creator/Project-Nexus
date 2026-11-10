@@ -544,6 +544,7 @@ namespace
         cfg.iconHeight = kIconHeight;
         cfg.windowWidth = 1280;
         cfg.windowHeight = 720;
+        cfg.startFullscreen = std::getenv("PM_FULLSCREEN") != nullptr; // set by the launcher
         cfg.mem1Size = 0;
         cfg.mem2Size = 0;
         cfg.logLevel = std::getenv("PM_AURORA_DEBUG") ? LOG_DEBUG : LOG_WARNING;
