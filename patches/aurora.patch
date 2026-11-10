@@ -1,0 +1,71 @@
+﻿diff --git a/lib/gfx/encoding.cpp b/lib/gfx/encoding.cpp
+index 7f05dc6..8f65bf8 100644
+--- a/lib/gfx/encoding.cpp
++++ b/lib/gfx/encoding.cpp
+@@ -35,8 +35,10 @@ constexpr Module Log{"aurora::gfx"};
+ WGPURenderPipeline g_currentPipeline = nullptr;
+ 
+ void apply_viewport(const wgpu::RenderPassEncoder& pass, const Viewport& vp) {
+-  const float minDepth = gx::UseReversedZ ? 1.f - vp.zfar : vp.znear;
+-  const float maxDepth = gx::UseReversedZ ? 1.f - vp.znear : vp.zfar;
++  // Project M: XF viewport math from raw GX registers can land a hair outside [0, 1]
++  // (e.g. -1e-8); WebGPU rejects that and invalidates the whole pass.
++  const float minDepth = std::clamp(gx::UseReversedZ ? 1.f - vp.zfar : vp.znear, 0.f, 1.f);
++  const float maxDepth = std::clamp(gx::UseReversedZ ? 1.f - vp.znear : vp.zfar, minDepth, 1.f);
+   pass.SetViewport(vp.left, vp.top, vp.width, vp.height, minDepth, maxDepth);
+ }
+ 
+diff --git a/lib/gx/pipeline.cpp b/lib/gx/pipeline.cpp
+index aaf7c60..1c31ad2 100644
+--- a/lib/gx/pipeline.cpp
++++ b/lib/gx/pipeline.cpp
+@@ -10,6 +10,8 @@
+ 
+ #include <tracy/Tracy.hpp>
+ 
++#include <atomic>
++
+ namespace aurora::gx {
+ 
+ gfx::CompiledPipeline create_pipeline(const PipelineConfig& config, const gfx::RenderTargetLayout& layout) {
+@@ -57,11 +59,16 @@ gfx::CompiledPipeline create_pipeline(const PipelineConfig& config, const gfx::R
+   return pipeline;
+ }
+ 
++// Project M debug counters (read by the runtime bridge)
++std::atomic<uint64_t> g_pmDrawsRendered{0}, g_pmDrawsNoPipeline{0};
++
+ void render(const DrawData& data, const wgpu::RenderPassEncoder& pass) {
+   gfx::CompiledPipeline pipeline;
+   if (!gfx::get_pipeline(data.pipeline, pipeline)) {
++    ++g_pmDrawsNoPipeline;
+     return;
+   }
++  ++g_pmDrawsRendered;
+   const auto& resources = gfx::detail::resources();
+   pass.SetImmediates(0, &data.immediateData, sizeof(data.immediateData));
+   const std::array offsets{data.uniformRange.offset};
+@@ -90,3 +97,5 @@ void render(const DrawData& data, const wgpu::RenderPassEncoder& pass) {
+ }
+ 
+ } // namespace aurora::gx
++
++extern "C" uint64_t pm_aurora_draws(int which) { return which ? aurora::gx::g_pmDrawsNoPipeline.load() : aurora::gx::g_pmDrawsRendered.load(); }
+diff --git a/lib/gx/texture.cpp b/lib/gx/texture.cpp
+index 33a8c99..30e25f3 100644
+--- a/lib/gx/texture.cpp
++++ b/lib/gx/texture.cpp
+@@ -859,6 +859,13 @@ void resolve_sampled_textures(const ShaderInfo& info) noexcept {
+       handle = texture::resolve_static_texture(obj);
+     }
+ 
++    // Project M debug: report textures that fail to resolve (rate limited).
++    static int sMissingLogs = 0;
++    if (!handle && sMissingLogs < 40) {
++      ++sMissingLogs;
++      Log.warn("texmap {} unresolved: data {} fmt {} {}x{} copy {} tlut {}", i, obj.data, obj.format(), obj.width(),
++               obj.height(), copyRef != nullptr, static_cast<u32>(obj.tlut));
++    }
+     obj.mFormat = resolved_format_for_handle(handle);
+     textureBind = gfx::TextureBind{obj, std::move(handle), s_bindGeneration};
+   }
