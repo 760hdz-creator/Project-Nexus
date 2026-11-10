@@ -2505,6 +2505,13 @@ bool Recompiler::Recompile(
         break;
     }
 
+    case PPC_INST_CRMOVE: // cror bt,ba,ba
+    {
+        static constexpr const char* crBits[] = { "lt", "gt", "eq", "so" };
+        println("\t{}.{} = {}.{};", cr(insn.operands[0] / 4), crBits[insn.operands[0] % 4], cr(insn.operands[1] / 4), crBits[insn.operands[1] % 4]);
+        break;
+    }
+
     case PPC_INST_DCBST:
         // no op
         break;
@@ -2974,10 +2981,18 @@ bool Recompiler::Recompile(const Function& fn)
         ++data;
     }
 
-#if 0
+    // Body ends without a terminator: execution falls into the next function. Happens when a
+    // function was split at an entry point other code branches into (Project+ asm jumps into
+    // another function's epilogue), so continue there as a tail call.
     if (insn.opcode == nullptr || (insn.opcode->id != PPC_INST_B && insn.opcode->id != PPC_INST_BCTR && insn.opcode->id != PPC_INST_BLR))
-        fmt::println("Function at {:X} ends prematurely with instruction {} at {:X}", fn.base, insn.opcode != nullptr ? insn.opcode->name : "INVALID", base - 4);
-#endif
+    {
+        auto next = image.symbols.find(base);
+        if (next != image.symbols.end() && next->address == base && next->type == Symbol_Function)
+        {
+            println("\t// falls through into {}", next->name);
+            println("\t{}(ctx, base);", next->name);
+        }
+    }
 
     println("}}\n");
 

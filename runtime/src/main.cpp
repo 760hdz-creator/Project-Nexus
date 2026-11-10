@@ -110,7 +110,7 @@ static std::filesystem::path FindRoot(const char* argv0)
     auto exeDir = std::filesystem::absolute(argv0).parent_path();
     for (auto p = exeDir; !p.empty() && p != p.parent_path(); p = p.parent_path())
     {
-        if (std::filesystem::exists(p / "assets" / "brawl.elf"))
+        if (std::filesystem::exists(p / "assets" / PM_IMAGE ".elf"))
             return p;
     }
     return std::filesystem::current_path();

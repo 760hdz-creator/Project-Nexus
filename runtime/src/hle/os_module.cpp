@@ -20,8 +20,9 @@ extern fs::path g_root;
 namespace
 {
     struct Sec { uint32_t index, home, size, flags; };
-    struct Module { uint32_t prolog, epilog, unresolved; std::vector<Sec> secs; };
-    std::map<uint32_t, Module> modules;
+    struct Module { uint32_t hash, prolog, epilog, unresolved; std::vector<Sec> secs; };
+    // Per module ID, its pre-linked variants (P+ ships several RELs per ID); the primary comes first.
+    std::map<uint32_t, std::vector<Module>> modules;
 
     constexpr uint32_t MODULE_LIST_HEAD = 0x800030C8, MODULE_LIST_TAIL = 0x800030CC;
     // OSModuleHeader
@@ -32,24 +33,55 @@ namespace
 
     void LoadLayout()
     {
-        std::ifstream in(g_root / "assets" / "brawl.layout.bin", std::ios::binary);
+        std::ifstream in(g_root / "assets" / PM_IMAGE ".layout.bin", std::ios::binary);
         std::vector<uint8_t> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         if (d.size() < 4)
         {
-            std::fprintf(stderr, "os_module: missing assets/brawl.layout.bin (run tools/prelink.py)\n");
+            std::fprintf(stderr, "os_module: missing assets/" PM_IMAGE ".layout.bin (run tools/prelink.py)\n");
             return;
         }
         const uint8_t* p = d.data();
         uint32_t count = Be32(p); p += 4;
         for (uint32_t i = 0; i < count; i++)
         {
-            uint32_t id = Be32(p), prolog = Be32(p + 4), epilog = Be32(p + 8), unres = Be32(p + 12), n = Be32(p + 16);
-            p += 20;
-            Module m{ prolog, epilog, unres, {} };
+            uint32_t id = Be32(p), hash = Be32(p + 4), prolog = Be32(p + 8), epilog = Be32(p + 12), unres = Be32(p + 16), n = Be32(p + 20);
+            p += 24;
+            Module m{ hash, prolog, epilog, unres, {} };
             for (uint32_t s = 0; s < n; s++, p += 16)
                 m.secs.push_back({ Be32(p), Be32(p + 4), Be32(p + 8), Be32(p + 12) });
-            modules[id] = std::move(m);
+            modules[id].push_back(std::move(m));
         }
+    }
+
+    // Same as tools/prelink.py rel_hash(): FNV-1a over non-bss section bytes, then each import's
+    // relocation list through R_DOLPHIN_END, read from the loaded (unrelocated) buffer.
+    bool Hash(uint32_t hdr, uint32_t& out)
+    {
+        uint32_t h = 0x811C9DC5;
+        auto add = [&](uint32_t addr, uint32_t size) {
+            const uint8_t* p = mem::Host(addr);
+            for (uint32_t i = 0; i < size; i++)
+                h = (h ^ p[i]) * 0x01000193;
+        };
+        uint32_t n = mem::Read32(hdr + H_NUM_SECTIONS), info = mem::Read32(hdr + H_SECTION_INFO);
+        if (info >= 0x80000000)
+            return false; // linked before: offsets were rewritten to homes
+        for (uint32_t i = 0; i < n; i++)
+        {
+            uint32_t off = mem::Read32(hdr + info + i * 8) & ~1u, size = mem::Read32(hdr + info + i * 8 + 4);
+            if (off && size)
+                add(hdr + off, size);
+        }
+        uint32_t imp = mem::Read32(hdr + 0x28), impSize = mem::Read32(hdr + 0x2C);
+        for (uint32_t k = 0; k < impSize / 8; k++)
+        {
+            uint32_t list = hdr + mem::Read32(hdr + imp + k * 8 + 4), end = list;
+            while (mem::base[end + 2] != 203) // R_DOLPHIN_END
+                end += 8;
+            add(list, end + 8 - list);
+        }
+        out = h;
+        return true;
     }
 
     bool Link(uint32_t hdr)
@@ -63,7 +95,22 @@ namespace
             std::fprintf(stderr, "OSLink: unknown module id %u at %08X\n", id, hdr);
             return false;
         }
-        const Module& m = it->second;
+        const Module* pick = &it->second.front();
+        if (it->second.size() > 1)
+        {
+            uint32_t h = 0;
+            bool hashed = Hash(hdr, h);
+            pick = nullptr;
+            for (const auto& v : it->second)
+                if (hashed && v.hash == h)
+                    pick = &v;
+            if (!pick)
+            {
+                std::fprintf(stderr, "OSLink: module %u at %08X matches no pre-linked variant (hash %08X)\n", id, hdr, h);
+                return false;
+            }
+        }
+        const Module& m = *pick;
 
         // Reset home contents.
         for (const auto& s : m.secs)

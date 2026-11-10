@@ -8,7 +8,7 @@ namespace mem
 {
     constexpr uint32_t MEM1_BASE = 0x80000000, MEM1_SIZE = 0x01800000, MEM1_MIRROR = 0xC0000000;
     constexpr uint32_t MEM2_BASE = 0x90000000, MEM2_SIZE = 0x04000000, MEM2_MIRROR = 0xD0000000;
-    constexpr uint32_t HOMES_BASE = 0x82000000, HOMES_SIZE = 0x01000000; // pre-linked REL modules
+    constexpr uint32_t HOMES_BASE = 0x82000000, HOMES_SIZE = 0x02000000; // pre-linked REL modules (P+ build: ~20 MB)
     constexpr uint32_t FUNC_TABLE_BASE = 0xA0000000;                       // PPC_FUNC_TABLE_BASE
     constexpr uint32_t LOCKED_CACHE = 0xE0000000, LOCKED_CACHE_SIZE = 0x10000;
 

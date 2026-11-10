@@ -50,6 +50,8 @@ def foreign_targets(raw_self, others):
     out = {}
     for raw in others:
         rel = parse_rel(raw)
+        if rel["id"] == me:
+            continue  # another variant of this ID: its "imports" of the ID are self-relocations
         for mid, off in rel["imports"]:
             if mid != me:
                 continue
@@ -89,11 +91,23 @@ def discover(raw, extra=None, heuristics=True):
                 if (w >> 26) == 14 and ((w >> 21) & 31) == ra:  # addi rA,rB,lo
                     r = at.get((ci, k + 2))
                     if r and r[0] == R_ADDR16_LO and r[1] not in code:
-                        tables.append((ci, off, r[1], r[2]))
+                        # Bound check `cmplwi rI,N` (a few instructions up) gives N+1 entries.
+                        count = None
+                        rl = u32(data, off - 12)
+                        if (rl >> 26) == 21:  # rlwinm r0,rI,2,0,29: index register rI
+                            ri = (rl >> 21) & 31
+                            for q in range(off - 16, max(off - 80, -4), -4):
+                                c = u32(data, q)
+                                if (c >> 26) == 18 or c == 0x4E800421:  # a call clobbers rI: no bound check
+                                    break
+                                if (c >> 26) == 10 and ((c >> 23) & 7) == 0 and ((c >> 16) & 31) == ri                                         and (u32(data, q + 4) >> 26) == 16:  # cmplwi rI,N + bc to default
+                                    count = (c & 0xFFFF) + 1
+                                    break
+                        tables.append((ci, off, r[1], r[2], count))
                     break
-    for ci, boff, ds, toff in tables:
+    for ci, boff, ds, toff, count in tables:
         k = toff
-        while True:
+        while count is None or k < toff + 4 * count:
             r = at.get((ds, k))
             if not r or r[0] != R_ADDR32 or r[1] != ci:
                 break
@@ -110,6 +124,7 @@ def discover(raw, extra=None, heuristics=True):
         if p in code:
             entries[p].add(o)
     jump = {ci: set() for ci in code}
+    addr32 = {ci: set() for ci in code}
     for s, o, t, ds, do in relocs:
         if ds not in code:
             continue
@@ -119,9 +134,12 @@ def discover(raw, extra=None, heuristics=True):
             if (s, o) in table_slots:
                 jump[ds].add(do)
             else:
-                entries[ds].add(do)
+                addr32[ds].add(do)
         elif t == R_ADDR16_LO:
             entries[ds].add(do)
+    # A code pointer that equals a switch case label is another reference to that label.
+    for ci in code:
+        entries[ci] |= addr32[ci] - jump[ci]
     # Resolved bl inside a code section (no reloc): target = pc + disp.
     for ci in code:
         s = secs[ci]
@@ -159,6 +177,36 @@ def discover(raw, extra=None, heuristics=True):
         starts = sorted(e for e in entries[ci] if 0 <= e < size and e % 4 == 0)
         if not starts or starts[0] != 0:
             starts.insert(0, 0)
+        # Hand-written (Project+) code branches into the middle of other functions, e.g. a shared
+        # epilogue: split the target function there (the recompiler emits a fall-through call).
+        s = secs[ci]
+        data = raw[s["file_off"]:s["file_off"] + size]
+        while True:
+            import bisect
+            added = set()
+            for i, st in enumerate(starts):
+                end = starts[i + 1] if i + 1 < len(starts) else size
+                for off in range(st, end, 4):
+                    w = u32(data, off)
+                    op = w >> 26
+                    if op == 18 and (w & 3) == 0:  # b
+                        d = w & 0x03FFFFFC
+                        d -= 0x04000000 if d & 0x02000000 else 0
+                    elif op == 16 and (w & 3) == 0:  # bc
+                        d = w & 0xFFFC
+                        d -= 0x10000 if d & 0x8000 else 0
+                    else:
+                        continue
+                    if (ci, off) in at:
+                        continue  # relocated: target is in another section/module
+                    t = off + d
+                    if 0 <= t < size and not (st <= t < end) and t not in jump[ci]:
+                        j = bisect.bisect_right(starts, t) - 1
+                        if starts[j] != t:
+                            added.add(t)
+            if not added:
+                break
+            starts = sorted(set(starts) | added)
         funcs = {}
         for i, st in enumerate(starts):
             end = starts[i + 1] if i + 1 < len(starts) else size

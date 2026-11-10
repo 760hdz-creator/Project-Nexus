@@ -19,10 +19,10 @@ static uint16_t Be16(const uint8_t* p) { return uint16_t((p[0] << 8) | p[1]); }
 
 bool LoadGameImage(const std::filesystem::path& root, uint32_t& entry)
 {
-    auto elf = ReadFile(root / "assets" / "brawl.elf");
+    auto elf = ReadFile(root / "assets" / PM_IMAGE ".elf");
     if (elf.size() < 52 || memcmp(elf.data(), "\x7F" "ELF", 4) != 0)
     {
-        std::fprintf(stderr, "loader: missing assets/brawl.elf (run tools/prelink.py)\n");
+        std::fprintf(stderr, "loader: missing assets/" PM_IMAGE ".elf (run tools/prelink.py)\n");
         return false;
     }
     entry = Be32(&elf[24]);
@@ -40,7 +40,7 @@ bool LoadGameImage(const std::filesystem::path& root, uint32_t& entry)
         if (addr >= mem::HOMES_BASE && addr < mem::HOMES_BASE + mem::HOMES_SIZE)
             g_pristineModules.push_back({ addr, std::vector<uint8_t>(&elf[off], &elf[off] + size) });
     }
-    std::printf("loader: %zu bytes from brawl.elf, entry %08X\n", loaded, entry);
+    std::printf("loader: %zu bytes from " PM_IMAGE ".elf, entry %08X\n", loaded, entry);
     return true;
 }
 

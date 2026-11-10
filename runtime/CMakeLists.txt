@@ -7,7 +7,15 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL") # mat
 
 set(PM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(RECOMP_ROOT "${PM_ROOT}/recomp")
-set(GENERATED "${PM_ROOT}/generated")
+# PM_PPLUS=ON: Project+ build (assets/pplus.*, generated_pplus/ from config/pplus_config.toml).
+option(PM_PPLUS "Build the Project+ image" OFF)
+if(PM_PPLUS)
+    set(GENERATED "${PM_ROOT}/generated_pplus")
+    add_compile_definitions(PM_IMAGE="pplus" PM_PPLUS=1)
+else()
+    set(GENERATED "${PM_ROOT}/generated")
+    add_compile_definitions(PM_IMAGE="brawl")
+endif()
 
 # Portable baseline (no -march): generated code must also build for ARM64 later.
 add_compile_options(-fno-strict-aliasing /fp:strict /Zi)

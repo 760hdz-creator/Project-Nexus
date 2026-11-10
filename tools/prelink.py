@@ -10,7 +10,7 @@ ELF32 the recompiler loads. Also writes:
     original displacement bits and the recompiler must use this table
   - <out>.jumptargets.bin : BE u32 list of every switch jump-table entry (bctr targets)
 
-Usage: python -I tools/prelink.py <Disc/DATA> <decomp config dir RSBE01_02> <out.elf>
+Usage: python -I tools/prelink.py <Disc/DATA> <decomp config dir RSBE01_02> <out.elf> [--overlay <Project+ pf/module>]
 """
 import json
 import re
@@ -98,6 +98,26 @@ def read_symbols(path):
     return syms
 
 
+def fnv1a(data):
+    h = 0x811C9DC5
+    for b in data:
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def rel_hash(raw, rel):
+    """FNV-1a 32 over every non-bss section's file bytes, then every import's relocation list
+    (up to and including its R_DOLPHIN_END), in header order. The runtime OSLink HLE computes the
+    same over the loaded (still unrelocated) buffer to pick the variant of a module ID."""
+    parts = [raw[s["file_off"]:s["file_off"] + s["size"]] for s in rel["sections"] if s["size"] and s["file_off"]]
+    for _, off in rel["imports"]:
+        o = off
+        while struct.unpack_from(">HBBI", raw, o)[1] != 203:
+            o += 8
+        parts.append(raw[off:o + 8])
+    return fnv1a(b"".join(parts))
+
+
 def align_up(x, a):
     return (x + a - 1) & ~(a - 1)
 
@@ -136,20 +156,50 @@ def apply_reloc(buf, off, rtype, P, S):
 
 
 def main():
+    sys.path.insert(0, str(Path(__file__).parent))
+    global relfuncs
+    import relfuncs  # noqa: E402 (lazy: relfuncs imports this module)
     disc, cfg, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     dol = parse_dol((disc / "sys" / "main.dol").read_bytes())
 
     # --- load every REL, assign homes ---
-    modules = {}
-    cursor = HOME_BASE
+    # Optional Project+ overlay (--overlay <pf/module>): a same-name REL replaces the vanilla module
+    # (it becomes the ID's primary, which imports resolve to); other overlay RELs are extra variants
+    # of an existing ID, picked at runtime by content hash. Overlay RELs have no symbols unless
+    # byte-identical to vanilla: functions/switch tables come from tools/relfuncs.py.
+    overlay = Path(sys.argv[sys.argv.index("--overlay") + 1]) if "--overlay" in sys.argv else None
+    sources = []  # (name, raw, rel_dir with symbols or None, primary)
+    vanilla_names = set()
     for rel_dir in sorted((cfg / "rels").iterdir()):
         name = rel_dir.name
+        vanilla_names.add(name)
         raw = (disc / "files" / "module" / f"{name}.rel").read_bytes()
+        if overlay and (overlay / f"{name}.rel").exists():
+            o = (overlay / f"{name}.rel").read_bytes()
+            if parse_rel(o)["id"] == parse_rel(raw)["id"]:
+                sources.append((name, o, rel_dir if o == raw else None, True))
+            else:  # same name, other ID (P+ st_config): variant of that ID, vanilla stays for its own
+                sources.append((name, raw, rel_dir, True))
+                sources.append((name + "@pplus", o, None, False))
+        else:
+            sources.append((name, raw, rel_dir, True))
+    if overlay:
+        for p in sorted(overlay.glob("*.rel")):
+            if p.stem not in vanilla_names:
+                sources.append((p.stem, p.read_bytes(), None, False))
+
+    modules = {}  # name -> rel
+    primary = {}  # module id -> name
+    cursor = HOME_BASE
+    for name, raw, rel_dir, is_primary in sources:
         rel = parse_rel(raw)
-        split_secs = read_splits_sections(rel_dir / "splits.txt")
         present = [s for s in rel["sections"] if s["size"]]
-        if len(present) != len(split_secs):
-            raise SystemExit(f"{name}: {len(present)} non-empty sections vs {len(split_secs)} in splits")
+        if rel_dir is not None:
+            split_secs = read_splits_sections(rel_dir / "splits.txt")
+            if len(present) != len(split_secs):
+                raise SystemExit(f"{name}: {len(present)} non-empty sections vs {len(split_secs)} in splits")
+        else:
+            split_secs = [(".text" if s["exec"] else f".data{s['index']}", "code" if s["exec"] else "data", SECTION_ALIGN) for s in present]
         for s, (sname, stype, salign) in zip(present, split_secs):
             if s["exec"] != (stype == "code"):
                 raise SystemExit(f"{name}: section {s['index']} exec={s['exec']} but splits says {sname} {stype}")
@@ -162,14 +212,28 @@ def main():
         cursor = align_up(cursor, 0x1000)
         rel["name"] = name
         rel["raw"] = raw
-        if rel["id"] in modules:
-            raise SystemExit(f"duplicate module id {rel['id']}")
-        modules[rel["id"]] = rel
-    by_index = {mid: {s["index"]: s for s in m["sections"] if s["size"]} for mid, m in modules.items()}
+        rel["rel_dir"] = rel_dir
+        rel["hash"] = rel_hash(raw, rel)
+        if is_primary:
+            if rel["id"] in primary:
+                raise SystemExit(f"duplicate module id {rel['id']}")
+            primary[rel["id"]] = name
+        modules[name] = rel
+    seen = {}
+    for name, rel in list(modules.items()):
+        if rel["id"] not in primary:
+            raise SystemExit(f"{name}: module id {rel['id']} has no primary module")
+        key = (rel["id"], rel["hash"])
+        if key in seen:
+            del modules[name]  # same sections + relocations under another file name: one copy serves both
+            continue
+        seen[key] = name
+    by_index = {name: {s["index"]: s for s in m["sections"] if s["size"]} for name, m in modules.items()}
 
     # --- apply relocations ---
     counts = {}
-    for mid, rel in modules.items():
+    rel24_targets = set()
+    for mid, rel in modules.items():  # mid = module name
         raw = rel["raw"]
         for imp_mid, off in rel["imports"]:
             sec = None
@@ -190,12 +254,15 @@ def main():
                 if imp_mid == 0:
                     S = addend
                 else:
-                    if imp_mid not in modules:
+                    target = mid if imp_mid == rel["id"] else primary.get(imp_mid)
+                    if target is None:
                         raise SystemExit(f"{rel['name']} imports unknown module {imp_mid}")
-                    S = by_index[imp_mid][rsec]["home"] + addend
+                    S = by_index[target][rsec]["home"] + addend
                 if sec["bss"]:
                     raise SystemExit(f"{rel['name']}: relocation into bss")
                 apply_reloc(sec["data"], pos, rtype, sec["home"] + pos, S)
+                if rtype == R_PPC_REL24:
+                    rel24_targets.add(S)
                 counts[rtype] = counts.get(rtype, 0) + 1
 
     # --- function list from decomp symbols ---
@@ -203,12 +270,23 @@ def main():
     for s in read_symbols(cfg / "symbols.txt"):
         if s["type"] == "function" and s["size"]:
             funcs[s["addr"]] = s["size"]
+    discovered_jumps = set()
     for mid, rel in modules.items():
+        if rel["rel_dir"] is None:
+            # Symbol-less (Project+): discover. Only an ID's primary can be imported by others.
+            others = [m["raw"] for n, m in modules.items() if n != mid] if primary[rel["id"]] == mid else []
+            for ci, d in relfuncs.discover(rel["raw"], relfuncs.foreign_targets(rel["raw"], others)).items():
+                base = by_index[mid][ci]["home"]
+                for off, size in d["funcs"].items():
+                    funcs[base + off] = size
+                discovered_jumps |= {base + off for off in d["jump_targets"]}
+            continue
         by_name = {s["name"]: s for s in rel["sections"] if s["size"]}
-        for s in read_symbols(cfg / "rels" / rel["name"] / "symbols.txt"):
+        for s in read_symbols(rel["rel_dir"] / "symbols.txt"):
             if s["type"] == "function" and s["size"]:
                 funcs[by_name[s["section"]]["home"] + s["addr"]] = s["size"]
 
+    import bisect
     # --- MWCC register save/restore entry points (_savegpr_N etc. are labels inside one function) ---
     helper_re = re.compile(r"^_(save|rest)(gpr|fpr)_\d+$")
     func_starts = sorted(funcs)
@@ -238,8 +316,10 @@ def main():
         if s["name"].startswith("jumptable_"):
             tables.append((s["addr"], s["size"]))
     for mid, rel in modules.items():
+        if rel["rel_dir"] is None:
+            continue
         by_name = {x["name"]: x for x in rel["sections"] if x["size"]}
-        for s in read_symbols(cfg / "rels" / rel["name"] / "symbols.txt"):
+        for s in read_symbols(rel["rel_dir"] / "symbols.txt"):
             if s["name"].startswith("jumptable_"):
                 tables.append((by_name[s["section"]]["home"] + s["addr"], s["size"]))
 
@@ -248,12 +328,16 @@ def main():
     for s in read_symbols(cfg / "symbols.txt"):
         sym_size.setdefault(s["addr"], s["size"])
     for mid, rel in modules.items():
+        if rel["rel_dir"] is None:
+            continue
         by_name = {x["name"]: x for x in rel["sections"] if x["size"]}
-        for s in read_symbols(cfg / "rels" / rel["name"] / "symbols.txt"):
+        for s in read_symbols(rel["rel_dir"] / "symbols.txt"):
             if s["section"] in by_name:
                 sym_size.setdefault(by_name[s["section"]]["home"] + s["addr"], s["size"])
     code_secs = [(sec["addr"], sec["data"]) for sec in dol["sections"] if sec["code"]]
     for rel in modules.values():
+        if rel["rel_dir"] is None:
+            continue  # switch tables of symbol-less modules come from relfuncs
         code_secs += [(x["home"], x["data"]) for x in rel["sections"] if x["size"] and x["exec"] and not x["bss"]]
     known = {a for a, _ in tables}
     for sec_addr, data in code_secs:
@@ -298,24 +382,76 @@ def main():
             if i < 0 or not (func_starts[i] <= t < func_starts[i] + funcs[func_starts[i]]):
                 raise SystemExit(f"jump table {addr:08X}[{k}] -> {t:08X} not inside a function")
             jump_targets.add(t)
+    jump_targets |= discovered_jumps
+    # --- relocated b/bl into the middle of a function (Project+ code entering vanilla functions
+    # past their prologue): split there; the recompiler emits a fall-through call ---
+    if overlay:
+        starts = sorted(funcs)
+        for t in sorted(rel24_targets):
+            i = bisect.bisect_right(starts, t) - 1
+            if i >= 0 and starts[i] < t < starts[i] + funcs[starts[i]]:
+                f = starts[i]
+                end = f + funcs[f]
+                funcs[f] = t - f
+                funcs[t] = end - t
+                starts.insert(i + 1, t)
+        # Fixpoint: a non-link b/bc leaving its function must land on a function start.
+        code = [(x["home"], x["data"]) for r in modules.values() for x in r["sections"] if x["size"] and x["exec"] and not x["bss"]]
+        while True:
+            starts = sorted(funcs)
+            added = set()
+            for home, data in code:
+                for off in range(0, len(data), 4):
+                    w = u32(data, off)
+                    op = w >> 26
+                    if op == 18 and (w & 3) == 0:
+                        d = w & 0x03FFFFFC
+                        d -= 0x04000000 if d & 0x02000000 else 0
+                    elif op == 16 and (w & 3) == 0:
+                        d = w & 0xFFFC
+                        d -= 0x10000 if d & 0x8000 else 0
+                    else:
+                        continue
+                    a = home + off
+                    t = FAR_BRANCHES.get(a, (a + d) & 0xFFFFFFFF)
+                    i = bisect.bisect_right(starts, a) - 1
+                    if i < 0 or not (starts[i] <= a < starts[i] + funcs[starts[i]]):
+                        continue
+                    if starts[i] <= t < starts[i] + funcs[starts[i]]:
+                        continue
+                    j = bisect.bisect_right(starts, t) - 1
+                    if j >= 0 and starts[j] < t < starts[j] + funcs[starts[j]]:
+                        added.add(t)
+            if not added:
+                break
+            for t in sorted(added):
+                st = sorted(funcs)
+                j = bisect.bisect_right(st, t) - 1
+                f = st[j]
+                end = f + funcs[f]
+                funcs[f] = t - f
+                funcs[t] = end - t
+            print(f"split {len(added)} functions at branch entry points")
+
     with open(out.with_suffix(".jumptargets.bin"), "wb") as f:
         for t in sorted(jump_targets):
             f.write(struct.pack(">I", t))
 
     # --- write ELF ---
     elf_secs = [(s["name"], s["addr"], s["data"], s["code"]) for s in dol["sections"]]
-    for mid, rel in sorted(modules.items()):
+    by_home = sorted(modules.items(), key=lambda kv: (kv[1]["id"], kv[0] != primary[kv[1]["id"]], kv[0]))
+    for mid, rel in by_home:
         for s in rel["sections"]:
             if s["size"] and not s["bss"]:
                 elf_secs.append((f"{rel['name']}{s['name']}", s["home"], s["data"], s["exec"]))
     write_elf(out, elf_secs, dol["entry"])
 
     layout = {"home_base": HOME_BASE, "home_end": cursor, "dol_bss": list(dol["bss"]), "entry": dol["entry"], "modules": []}
-    for mid, rel in sorted(modules.items()):
+    for mid, rel in by_home:
         def addr_of(sec_idx, off):
             return by_index[mid][sec_idx]["home"] + off if sec_idx else 0
         layout["modules"].append({
-            "id": mid, "name": rel["name"],
+            "id": rel["id"], "name": rel["name"], "hash": rel["hash"], "primary": primary[rel["id"]] == mid,
             "sections": [{"index": s["index"], "name": s["name"], "home": s["home"], "size": s["size"],
                           "exec": s["exec"], "bss": s["bss"]} for s in rel["sections"] if s["size"]],
             "prolog": addr_of(rel["prolog_sec"], rel["prolog"]),
@@ -324,11 +460,12 @@ def main():
         })
     out.with_suffix(".layout.json").write_text(json.dumps(layout, indent=1))
     # Binary layout for the runtime's OSLink HLE (big-endian u32s):
-    #   count, then per module: id, prolog, epilog, unresolved, nsec, nsec * (index, home, size, flags[1=exec,2=bss])
+    #   count, then per module: id, hash, prolog, epilog, unresolved, nsec, nsec * (index, home, size, flags[1=exec,2=bss])
+    #   hash = rel_hash(): non-bss section bytes + relocation lists (unrelocated); picks the variant of an ID.
     with open(out.with_suffix(".layout.bin"), "wb") as f:
         f.write(struct.pack(">I", len(layout["modules"])))
         for m in layout["modules"]:
-            f.write(struct.pack(">5I", m["id"], m["prolog"], m["epilog"], m["unresolved"], len(m["sections"])))
+            f.write(struct.pack(">6I", m["id"], m["hash"], m["prolog"], m["epilog"], m["unresolved"], len(m["sections"])))
             for sec in m["sections"]:
                 flags = (1 if sec["exec"] else 0) | (2 if sec["bss"] else 0)
                 f.write(struct.pack(">4I", sec["index"], sec["home"], sec["size"], flags))

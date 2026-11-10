@@ -31,3 +31,7 @@ Input: `Project+.v3.2.1.Wii/Project+ v3.2.1 (Wii)/` (gitignored). `Project+/RSBE
 - Discovery (tools/relfuncs.py): entries = prolog/epilog/unresolved + REL24 reloc targets in own text + ADDR32 relocs into text that are not switch-table entries;
   switch tables found by the bctr pattern (lis/addi/lwzx/mtctr/bctr), length = run of entries inside the same function; end = next start (trim zero padding).
 - Validate on the 126 vanilla RELs against decomp bounds before trusting it on P+ RELs.
+- Result: vanilla validation 99.1% exact, 0 false starts, 17549/17549 jump targets (707 missing = unreferenced, merged into the neighbour). P+ RELs: 60869 functions, 10879 jump targets.
+- P+ RELs import 27, 1, 16, 11, 18, 6 (vanilla only) and 40, 41, 3, 28 (each has exactly one same-name P+ replacement).
+- P+ build = separate prelink run: `--overlay pf/module`. Same-name file replaces the vanilla module (imports to that ID resolve to it); other files are extra variants of an existing ID (nothing imports them). Output assets/pplus.*, generated_pplus/, runtime built with PM_PPLUS.
+- layout.bin gains a per-module hash (FNV-1a of the first code section's file bytes, unrelocated); OSLink HLE hashes the loaded buffer to pick the variant.
