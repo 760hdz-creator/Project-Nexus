@@ -6,6 +6,7 @@
 #include "ppc_recomp_shared.h"
 #include "memory.h"
 #include "loader.h"
+#include "guest_call.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -141,6 +142,8 @@ int main(int argc, char** argv)
     StartWatchdog(mainThread);
 
     g_mainCtx = {};
+    g_mainCtx.fpscr.csr = g_mainCtx.fpscr.getcsr(); // keep host FP exceptions masked (zero csr unmasks all)
+    g_currentCtx = &g_mainCtx;
     std::printf("jumping to __start %08X\n", entry);
     std::fflush(stdout);
     _xstart(g_mainCtx, mem::base);

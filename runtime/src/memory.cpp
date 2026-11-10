@@ -71,6 +71,11 @@ namespace mem
             && MirroredRam(MEM2_BASE, MEM2_MIRROR, MEM2_SIZE)
             && Commit(HOMES_BASE, HOMES_SIZE)
             && Commit(FUNC_TABLE_BASE, funcTableSize)
-            && Commit(LOCKED_CACHE, LOCKED_CACHE_SIZE);
+            && Commit(LOCKED_CACHE, LOCKED_CACHE_SIZE)
+            // Hardware register pages as plain RAM: SDK code that is not HLE'd reads 0 instead of
+            // faulting. Real behaviour lives in the HLE layer (VI/DVD/IOS/AX/SI by function name).
+            && Commit(0xCC000000, 0x10000)
+            && Commit(0xCD000000, 0x10000)
+            && Commit(0xCD800000, 0x10000);
     }
 }

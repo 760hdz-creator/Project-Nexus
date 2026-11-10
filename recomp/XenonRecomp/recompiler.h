@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pch.h"
+#include <bitset>
 #include "recompiler_config.h"
 
 struct RecompilerLocalVariables
@@ -50,6 +51,7 @@ struct Recompiler
     std::string out;
     size_t cppFileIndex = 0;
     RecompilerConfig config;
+    std::bitset<32> wgpipeRegs; // Broadway: registers holding the WGPIPE base in the current function
 
     bool LoadConfig(const std::string_view& configFilePath);
 

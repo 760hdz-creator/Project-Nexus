@@ -371,6 +371,9 @@ bool Recompiler::Recompile(
     // TODO (Sajid): Check for out of bounds access
     auto mmioStore = [&]() -> bool
         {
+            // Broadway: base register holds lis 0xCC01 (write-gather pipe 0xCC008000) in this function.
+            if (config.broadway)
+                return wgpipeRegs[(ByteSwap(*data) >> 16) & 31];
             return *(data + 1) == c_eieio;
         };
 
@@ -2483,8 +2486,11 @@ bool Recompiler::Recompile(
         println("\t{}.u64 = 0;", r(insn.operands[0]));
         break;
 
-    case PPC_INST_RFI:
     case PPC_INST_SC:
+        // Revolution SDK uses sc only as a sync/isync system call (__OSSystemCallVector).
+        break;
+
+    case PPC_INST_RFI:
         println("\t__builtin_debugtrap(); // {} (supervisor; must be HLE'd)", insn.opcode->name);
         break;
 
@@ -2793,6 +2799,15 @@ bool Recompiler::Recompile(const Function& fn)
     static std::unordered_set<size_t> labels;
     labels.clear();
 
+    // Broadway: registers loaded with `lis rX,0xCC01` anywhere in the function (WGPIPE base).
+    wgpipeRegs.reset();
+    for (size_t addr = base; addr < end; addr += 4)
+    {
+        const uint32_t w = ByteSwap(*(uint32_t*)((char*)data + addr - base));
+        if ((w >> 26) == 15 && ((w >> 16) & 31) == 0 && (w & 0xFFFF) == 0xCC01)
+            wgpipeRegs[(w >> 21) & 31] = true;
+    }
+
     for (size_t addr = base; addr < end; addr += 4)
     {
         const uint32_t instruction = ByteSwap(*(uint32_t*)((char*)data + addr - base));
@@ -3078,7 +3093,18 @@ void Recompiler::Recompile(const std::filesystem::path& headerFilePath)
         println("#define PPC_CODE_BASE 0x{:X}ull", codeMin);
         println("#define PPC_CODE_SIZE 0x{:X}ull", codeMax - codeMin);
         if (config.broadway)
+        {
             println("#define PPC_FUNC_TABLE_BASE 0xA0000000ull // outside MEM1/MEM2/module homes");
+            // Stores through a WGPIPE base register: route 0xCC008000-0xCC0080FF to the GX FIFO.
+            println("#include <cstdint>");
+            println("extern \"C\" void PpcWgpipeWrite8(uint8_t v);");
+            println("extern \"C\" void PpcWgpipeWrite16(uint16_t v);");
+            println("extern \"C\" void PpcWgpipeWrite32(uint32_t v);");
+            println("#define PPC_WGPIPE_HIT(x) (uint32_t(uint32_t(x) - 0xCC008000u) < 0x100u)");
+            println("#define PPC_MM_STORE_U8(x, y)  do {{ if (PPC_WGPIPE_HIT(x)) PpcWgpipeWrite8(y);  else PPC_STORE_U8(x, y);  }} while (0)");
+            println("#define PPC_MM_STORE_U16(x, y) do {{ if (PPC_WGPIPE_HIT(x)) PpcWgpipeWrite16(y); else PPC_STORE_U16(x, y); }} while (0)");
+            println("#define PPC_MM_STORE_U32(x, y) do {{ if (PPC_WGPIPE_HIT(x)) PpcWgpipeWrite32(y); else PPC_STORE_U32(x, y); }} while (0)");
+        }
 
         println("");
 
