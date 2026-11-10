@@ -59,8 +59,10 @@ HLE(OSReport)
     std::string s = GuestFormat(ctx, ctx.r3.u32, 4);
     std::fputs(s.c_str(), stdout);
     std::fflush(stdout);
-    // gfSceneManager logs "scFrom -> scTo"
+    // gfSceneManager logs "scFrom -> scTo" (menu scenes are mu*, e.g. muMenuMain)
     size_t arrow = s.find(" -> sc");
+    if (arrow == std::string::npos)
+        arrow = s.find(" -> mu");
     if (arrow != std::string::npos)
     {
         std::string to = s.substr(arrow + 4);

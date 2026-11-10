@@ -497,7 +497,9 @@ def main():
                 funcs[t] = end - t
                 starts.insert(i + 1, t)
         # Fixpoint: a non-link b/bc leaving its function must land on a function start.
+        # DOL text too: a split there (Gecko/Syringe entry) leaves the head's branches into the tail.
         code = [(x["home"], x["data"]) for r in modules.values() for x in r["sections"] if x["size"] and x["exec"] and not x["bss"]]
+        code += [(sec["addr"], sec["data"]) for sec in dol["sections"] if sec["code"]]
         while True:
             starts = sorted(funcs)
             added = set()
