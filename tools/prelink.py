@@ -708,6 +708,7 @@ def apply_gecko(dol, modules):
     for a, vals in sorted(writes.items()):
         if len(vals) != 1 or a in c2:
             dynamic += 1  # several values (Hooktype slots) or covered by a C2: stays a runtime write
+            print(f"gecko: runtime-only write {a:08X} {sorted(vals)} c2={a in c2}")
             continue
         (n, v), = vals
         data, off = locate(a)
