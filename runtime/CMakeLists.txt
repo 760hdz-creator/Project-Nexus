@@ -19,3 +19,9 @@ add_library(brawl_ppc STATIC ${PM_PPC_SOURCES} "${GENERATED}/ppc_func_mapping.cp
 target_include_directories(brawl_ppc PUBLIC "${GENERATED}" "${RECOMP_ROOT}/thirdparty/simde")
 target_precompile_headers(brawl_ppc PRIVATE "${GENERATED}/ppc_recomp_shared.h")
 target_compile_options(brawl_ppc PRIVATE -Wno-unused-label -Wno-unused-variable)
+
+# Unit tests (ctest)
+enable_testing()
+add_executable(test_broadway tests/test_broadway.cpp)
+target_include_directories(test_broadway PRIVATE "${GENERATED}" "${RECOMP_ROOT}/XenonUtils" "${RECOMP_ROOT}/thirdparty/simde")
+add_test(NAME broadway COMMAND test_broadway)
