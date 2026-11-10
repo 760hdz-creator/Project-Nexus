@@ -2917,8 +2917,22 @@ bool Recompiler::EmitSplice(const Function& fn, uint32_t site, uint32_t end, con
             csrState = CSRState::Unknown;
             continue;
         }
-        if (w == 0x4E800020) // blr: a block-local subroutine ("bl sub ... sub: ... blr") returns to
-        {                    // its in-block bl; any other lr is a real return from the function
+        // blr / conditional bclr: a block-local subroutine ("bl sub ... sub: ... blr") returns to its
+        // in-block bl; any other lr is a real return from the function.
+        if (op == 19 && ((w >> 1) & 0x3FF) == 16 && !(w & 1))
+        {
+            const uint32_t bo = (w >> 21) & 31, bi = (w >> 16) & 31;
+            static constexpr const char* crBits[] = { "lt", "gt", "eq", "so" };
+            std::string cond;
+            if (!(bo & 4))
+            {
+                println("\t--ctx.ctr.u64;");
+                cond = fmt::format("(ctx.ctr.u32 {} 0)", (bo & 2) ? "==" : "!=");
+            }
+            if (!(bo & 16))
+                cond += fmt::format("{}({}ctx.cr{}.{})", cond.empty() ? "" : " && ", (bo & 8) ? "" : "!", bi / 4, crBits[bi % 4]);
+            if (!cond.empty())
+                println("\tif ({}) {{", cond);
             bool printed = false;
             for (size_t j = 0; j < sp.words.size(); j++)
             {
@@ -2935,6 +2949,9 @@ bool Recompiler::EmitSplice(const Function& fn, uint32_t site, uint32_t end, con
                 println("\tdefault: return;\n\t}}");
             else
                 println("\treturn;");
+            if (!cond.empty())
+                println("\t}}");
+            csrState = CSRState::Unknown;
             continue;
         }
         if (EmitSpliceRaw(fn, site, end, at, w, toSitePlus4))
