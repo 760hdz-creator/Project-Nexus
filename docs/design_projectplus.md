@@ -1,0 +1,27 @@
+# Project+ v3.2.1 native integration: design
+
+Input: `Project+.v3.2.1.Wii/Project+ v3.2.1 (Wii)/` (gitignored). `Project+/RSBE01.GCT`, `BOOST.GCT`, `pf/` (2 GB: 125 RELs, assets), `pf/plugins` (3 Syriinge RELs), `pf/injects` (DEFINE/MDEF .gct), `apps/project+/boot.dol` (launcher).
+
+## Findings (2026-11-09)
+- Revision: P+ targets our DOL (RSBE01 Rev 2). All 8 FighterXResource2 size words = 0x87C00; ~80% of DOL-text C2 blocks contain the replaced instruction verbatim (rest: relative `bl`s, deliberate replacements).
+- GCT parse (scratchpad gct_inv.py; must handle po variants and `66200NNN` unconditional goto over embedded data): RSBE01 1807 codes, BOOST 1017 codes, both end exactly at F0.
+  - C2 inserts: 755 + 471. 04 writes: 673 + 321. 06 strings: 141 + 119. C0 PULSE: 6 + 1. Gecko registers, ba/po, ifs, goto/gosub used.
+  - Targets: DOL text 278 C2 + ~220 writes; DOL data/bss writes; MEM1 heap: 936 C2 + ~700 writes.
+- Every heap C2 and nearly every heap write targets the 7 FIXED OverlayCommon modules (console load address in vanilla):
+  sora_melee 27 @0x8070A940, sora_scene 1 @0x806BB480, sora_menu_sel_stage 11 @0x806B08C0, sora_menu_rule 18 @0x806A3A60,
+  sora_menu_sel_char 10 @0x80682800, sora_menu_sel_char_access 17 @0x80680C40, sora_menu_name 16 @0x80673FA0.
+  None are replaced by P+ RELs. Remaining heap writes: data at 0x80F9xxxx-0x80FCxxxx (CommonResource).
+  No C2 into per-slot fighter/stage modules: P+ ships replacement RELs instead.
+- `pf/module`: 125 RELs, 81 IDs. Many share an ID (10 stages on ID 45 st_final, 7 on 89 st_tbreak...). No symbols.
+- Hooktype code swaps the codehandler hook (VBI <-> AXNextFrame) by self-modifying code: skip it, run the handler host-side.
+
+## Plan
+1. Prelink P+ RELs as variants: key by content hash (not module ID), own homes (extend home region past 0x82F23000).
+   Function bounds without symbols: reuse vanilla bounds where bytes match, else discover (reloc targets, REL24 targets, ADDR32 into text, prologue/blr scan).
+   OSLink HLE: pick the variant by hash of the loaded image.
+2. Fixed modules (the 7 above): home = console section address, so P+ absolute addresses (Gecko targets and lis/ori constants in asm) work raw.
+   Verify the P+ heap layout keeps them at the same addresses (heap-size codes change MEM2 sizes; log module loads in P+ mode).
+3. Host Gecko engine (runtime): full codehandler semantics every retrace. Data writes go to memory; writes into recompiled code ranges, C0/C2/C6 are logged in discovery mode.
+4. Recompile with P+ code patches: apply static code writes to images; splice C2 blocks inline at the site (they branch back mid-function); C0 blocks become functions the host engine calls; absolute ba/bla to 0x00xxxxxx alias 0x80xxxxxx (IBAT code).
+5. File replacement: host-side `pf/` redirect in the DVD HLE (incl. files missing from the FST, correct lengths); disable P+'s own file-patch codes.
+6. Later: pf/plugins (Syriinge), pf/injects, codes that are conditional on runtime state and touch code (function-table miss log -> add).
