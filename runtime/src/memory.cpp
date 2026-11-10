@@ -67,7 +67,7 @@ namespace mem
             return false;
 
         funcTableSize = (funcTableSize + 0xFFFF) & ~0xFFFFu;
-        return MirroredRam(MEM1_BASE, MEM1_MIRROR, MEM1_SIZE)
+        bool ok = MirroredRam(MEM1_BASE, MEM1_MIRROR, MEM1_SIZE)
             && MirroredRam(MEM2_BASE, MEM2_MIRROR, MEM2_SIZE)
             && Commit(HOMES_BASE, HOMES_SIZE)
             && Commit(FUNC_TABLE_BASE, funcTableSize)
@@ -77,5 +77,10 @@ namespace mem
             && Commit(0xCC000000, 0x10000)
             && Commit(0xCD000000, 0x10000)
             && Commit(0xCD800000, 0x10000);
+        // The write-gather pipe (0xCC008000) must only be reached through the recompiler's
+        // PpcWgpipeWrite* routing; a store that slips past it would silently drop GX bytes.
+        // Read-only makes it fault, and the crash handler names the generated code line.
+        DWORD old;
+        return ok && VirtualProtect(base + 0xCC008000, 0x1000, PAGE_READONLY, &old);
     }
 }

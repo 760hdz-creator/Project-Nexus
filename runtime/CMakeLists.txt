@@ -3,7 +3,7 @@ project(ProjectM VERSION 0.0.1 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL") # match Aurora (/MD)
 
 set(PM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(RECOMP_ROOT "${PM_ROOT}/recomp")
@@ -30,7 +30,22 @@ add_test(NAME broadway COMMAND test_broadway)
 # Runtime executable
 file(GLOB PM_HLE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/hle/*.cpp")
 add_executable(projectm src/main.cpp src/memory.cpp src/loader.cpp src/timebase.cpp src/guest_call.cpp src/scheduler.cpp ${PM_HLE_SOURCES}
-    src/audio/axdsp.cpp src/audio/audio_out_win.cpp)
-target_include_directories(projectm PRIVATE src)
+    src/audio/axdsp.cpp src/audio/audio_out_win.cpp src/gpu/gx_bridge.cpp res/projectm.rc)
+target_include_directories(projectm PRIVATE src res)
 target_link_libraries(projectm PRIVATE brawl_ppc winmm)
+
+# Aurora (GX on WebGPU), prebuilt by tools/build_aurora_test.bat into external/aurora/build.
+set(AURORA_ROOT "${PM_ROOT}/external/aurora")
+set(AURORA_BUILD "${AURORA_ROOT}/build")
+file(GLOB_RECURSE AURORA_LIBS "${AURORA_BUILD}/*.lib")
+list(FILTER AURORA_LIBS EXCLUDE REGEX "glfw3|SDL3_test|aurora_main|imgui-src/examples")
+target_include_directories(projectm PRIVATE "${AURORA_ROOT}/include" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include")
+target_link_libraries(projectm PRIVATE ${AURORA_LIBS} imm32 version setupapi ole32 oleaut32 uuid advapi32 shell32 user32 gdi32 dwmapi dxgi d3d12 d3d11 dxguid wbemuuid ntdll comsuppw)
+file(GLOB AURORA_DLLS "${AURORA_BUILD}/_deps/dawn_prebuilt-src/bin/*.dll" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/bin/SDL3.dll"
+    "${AURORA_BUILD}/_deps/png-build/libpng16.dll" "${AURORA_BUILD}/_deps/zlib-build/zlib1.dll")
+foreach(dll ${AURORA_DLLS})
+    add_custom_command(TARGET projectm POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}" "$<TARGET_FILE_DIR:projectm>")
+endforeach()
 target_precompile_headers(projectm PRIVATE "${GENERATED}/ppc_recomp_shared.h")
+
+set_source_files_properties(res/projectm.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico")

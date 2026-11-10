@@ -2,6 +2,7 @@
 // function table, then run the game's own __start (_xstart) on the main guest thread.
 #include <cstdio>
 #include <cstdlib>
+#include <csignal>
 #include <filesystem>
 #include "ppc_recomp_shared.h"
 #include "memory.h"
@@ -115,11 +116,27 @@ static std::filesystem::path FindRoot(const char* argv0)
     return std::filesystem::current_path();
 }
 
+// abort() / invalid CRT parameter (fail-fast, invisible to the VEH): print the host stack first.
+static void PrintCurrentStack(const char* why)
+{
+    std::fprintf(stderr, "\n*** %s\n", why);
+    void* frames[32];
+    USHORT n = CaptureStackBackTrace(1, 32, frames, nullptr);
+    for (USHORT i = 0; i < n; i++)
+        PrintHostLocation(uintptr_t(frames[i]));
+    std::fprintf(stderr, "    guest lr=%08llX\n", (unsigned long long)g_mainCtx.lr);
+    std::fflush(stderr);
+}
+
 int main(int argc, char** argv)
 {
     SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
     SymInitialize(GetCurrentProcess(), nullptr, TRUE);
     AddVectoredExceptionHandler(1, CrashHandler);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    signal(SIGABRT, [](int) { PrintCurrentStack("abort()"); TerminateProcess(GetCurrentProcess(), 5); });
+    _set_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned, uintptr_t) {
+        PrintCurrentStack("invalid CRT parameter"); TerminateProcess(GetCurrentProcess(), 6); });
 
     auto root = argc > 1 ? std::filesystem::path(argv[1]) : FindRoot(argv[0]);
     g_root = root;

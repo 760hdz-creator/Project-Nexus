@@ -124,3 +124,14 @@ HLE(GXDrawDone)
     HLE_ORIG(GXSetDrawDone)(ctx, base);
     gxfifo::RaiseInterrupt(gxfifo::INTR_PE_FINISH);
 }
+
+namespace gxbridge { void Submit(); void Present(); }
+
+HLE_DECLARE_ORIG(GXCopyDisp);
+
+// The display copy ends a frame: hand everything to Aurora and present.
+HLE(GXCopyDisp)
+{
+    HLE_ORIG(GXCopyDisp)(ctx, base);
+    gxbridge::Present();
+}

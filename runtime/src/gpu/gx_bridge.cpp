@@ -1,0 +1,591 @@
+// GX bridge: guest GX FIFO bytes -> Aurora (GX on WebGPU).
+//
+// The guest GX SDK runs unmodified; its FIFO bytes arrive in gxfifo::gpu (hle/gx_fifo.cpp).
+// Aurora's command processor accepts the real GX command stream plus its own escape opcode
+// (GX_AURORA 0x50) for things that need host pointers. We walk the guest stream command by
+// command and pass it through, except:
+//   - CP array bases 0xA0-0xAF (physical)   -> GX_AURORA_LOAD_ARRAYBASE (host pointer)
+//   - texture image / TLUT loads (physical) -> GX_AURORA_LOAD_TEXOBJ / LOAD_TLUT before draws
+//   - EFB copies                            -> LOAD_COPY_SRC/DST/DEST, LOAD_DISP_COPY_SRC
+//   - CALL_DL                               -> the guest display list is walked inline
+// Aurora's own GX API is never used except GXCallDisplayList (submit bytes) and VIConfigure.
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+#include <aurora/aurora.h>
+#include <aurora/event.h>
+#include "../memory.h"
+#include "icon_rgba.h"
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+extern "C" void GXCallDisplayList(const void* data, uint32_t nbytes); // Aurora (host)
+extern "C" void VIConfigure(const void* rm);                           // Aurora (host)
+// Aurora readback (include/dolphin/gx/GXAurora.h)
+struct AuroraReadbackDest { uint64_t key; void* dest; uint32_t size; uint8_t found; };
+extern "C" uint64_t AuroraReadbackCreateStream();
+extern "C" uint8_t AuroraReadbackCaptureColor(uint64_t stream, uint64_t key, uint32_t* width, uint32_t* height);
+extern "C" uint8_t AuroraReadbackGet(uint64_t stream, AuroraReadbackDest* dests, uint32_t count);
+
+namespace gxfifo { extern std::vector<uint8_t> gpu; extern bool linked; extern uint32_t cpuBase, gpObj; }
+namespace vi { extern uint32_t renderMode; }
+
+namespace
+{
+    // Aurora escape (include/dolphin/gx/GXCommandList.h, GXAurora.h)
+    constexpr uint8_t GX_AURORA = 0x50;
+    enum : uint16_t
+    {
+        A_LOAD_ARRAYBASE = 0x0010, A_LOAD_TEXOBJ = 0x0030, A_LOAD_TLUT = 0x0031,
+        A_LOAD_COPY_SRC = 0x0035, A_LOAD_COPY_DST = 0x0036, A_LOAD_COPY_DEST = 0x0037,
+        A_LOAD_DISP_COPY_SRC = 0x003B,
+    };
+    constexpr uint32_t MAX_TLUTS = 20;
+
+    bool initialized = false, failed = false;
+    std::vector<uint8_t> out;
+    uint64_t frameCount = 0;
+
+    // Shadow state needed to split the stream and to build Aurora commands.
+    uint32_t vcdLo = 0, vcdHi = 0;
+    uint32_t vat[8][3] = {};
+    struct TexMap { uint32_t mode0 = 0, mode1 = 0, image0 = 0, image3 = 0, tlut = 0; bool dirty = false; } tex[8];
+    uint32_t tlutLoad0 = 0;
+    struct TlutLoad { uint32_t addr = 0; uint16_t entries = 0; } tmemTlut[1024]; // by TMEM line offset
+    uint32_t copySrc = 0, copySize = 0, copyDest = 0, peCtrl = 0;
+    uint32_t loggedUnknown = 0;
+    bool traceGx = false; // PM_GX_TRACE=<frame>: dump that frame's commands
+    const uint64_t traceFrame = std::getenv("PM_GX_TRACE") ? std::strtoull(std::getenv("PM_GX_TRACE"), nullptr, 10) : ~0ull;
+
+    // Debug screenshots: PM_SCREENSHOT_DIR=<dir> [PM_SCREENSHOT_EVERY=<frames>] reads the EFB back
+    // (Aurora readback) right before a display copy and saves it as BMP a few frames later.
+    const char* shotDir = std::getenv("PM_SCREENSHOT_DIR");
+    int shotEvery = std::getenv("PM_SCREENSHOT_EVERY") ? std::atoi(std::getenv("PM_SCREENSHOT_EVERY")) : 300;
+    uint64_t shotStream = 0, shotKey = 0;
+    uint32_t shotW = 0, shotH = 0;
+    bool shotWanted = false;
+    uint32_t traceDraws = 0; // PM_SHOT_AFTER_DRAW=<n>: in the PM_GX_TRACE frame, capture after draw n
+    const uint32_t traceShotDraw = std::getenv("PM_SHOT_AFTER_DRAW") ? uint32_t(std::atoi(std::getenv("PM_SHOT_AFTER_DRAW"))) : 0;
+    void RequestCapture();
+    void PollCapture();
+
+    inline uint32_t Guest(uint32_t phys) { return (phys & 0x1FFFFFFF) | 0x80000000; }
+    inline uint64_t HostPtr(uint32_t phys) { return uint64_t(uintptr_t(mem::Host(Guest(phys)))); }
+    inline uint32_t RegionLeft(uint32_t phys)
+    {
+        uint32_t g = Guest(phys);
+        if (g >= mem::MEM1_BASE && g < mem::MEM1_BASE + mem::MEM1_SIZE) return mem::MEM1_BASE + mem::MEM1_SIZE - g;
+        if (g >= mem::MEM2_BASE && g < mem::MEM2_BASE + mem::MEM2_SIZE) return mem::MEM2_BASE + mem::MEM2_SIZE - g;
+        return 0;
+    }
+
+    void Put8(uint8_t v) { out.push_back(v); }
+    void Put16(uint16_t v) { Put8(uint8_t(v >> 8)); Put8(uint8_t(v)); }
+    void Put32(uint32_t v) { Put16(uint16_t(v >> 16)); Put16(uint16_t(v)); }
+    void Put64(uint64_t v) { Put32(uint32_t(v >> 32)); Put32(uint32_t(v)); }
+    void PutAurora(uint16_t sub) { Put8(GX_AURORA); Put16(sub); }
+    void PutBP(uint32_t v) { Put8(0x61); Put32(v); }
+
+    inline uint32_t Bits(uint32_t v, int shift, int size) { return (v >> shift) & ((1u << size) - 1); }
+
+    // Bytes per vertex for vertex format `fmt` from VCD + VAT (GX hardware register layout).
+    uint32_t VertexSize(uint32_t fmt)
+    {
+        const uint32_t a = vat[fmt][0], b = vat[fmt][1], c = vat[fmt][2];
+        uint32_t size = 0;
+        for (int i = 0; i < 9; i++) // PNMTXIDX, TEX0-7MTXIDX: direct u8
+            size += Bits(vcdLo, i, 1);
+        auto compSize = [](uint32_t type) { return type <= 1 ? 1u : type <= 3 ? 2u : 4u; }; // u8 s8 u16 s16 f32
+        auto indexed = [](uint32_t mode) { return mode == 2 ? 1u : 2u; };
+        // POS
+        if (uint32_t m = Bits(vcdLo, 9, 2))
+            size += m == 1 ? (Bits(a, 0, 1) ? 3 : 2) * compSize(Bits(a, 1, 3)) : indexed(m);
+        // NRM (cnt 0: N, 1: NBT; NBT3 with NormalIndex3 = three indices)
+        if (uint32_t m = Bits(vcdLo, 11, 2))
+        {
+            uint32_t n = Bits(a, 9, 1) ? 9 : 3;
+            if (m == 1) size += n * compSize(Bits(a, 10, 3));
+            else size += (n == 9 && Bits(a, 31, 1) ? 3 : 1) * indexed(m);
+        }
+        // CLR0/1
+        static const uint32_t clrSize[8] = { 2, 3, 4, 2, 3, 4, 4, 4 };
+        for (int i = 0; i < 2; i++)
+            if (uint32_t m = Bits(vcdLo, 13 + i * 2, 2))
+                size += m == 1 ? clrSize[Bits(a, 14 + i * 4, 3)] : indexed(m);
+        // TEX0-7: (cnt bit, fmt shift) per coordinate
+        const struct { const uint32_t* reg; int cnt; int fmt; } texFmt[8] = {
+            { &a, 21, 22 }, { &b, 0, 1 }, { &b, 9, 10 }, { &b, 18, 19 }, { &b, 27, 28 }, { &c, 5, 6 }, { &c, 14, 15 }, { &c, 23, 24 } };
+        for (int i = 0; i < 8; i++)
+            if (uint32_t m = Bits(vcdHi, i * 2, 2))
+                size += m == 1 ? (Bits(*texFmt[i].reg, texFmt[i].cnt, 1) ? 2 : 1) * compSize(Bits(*texFmt[i].reg, texFmt[i].fmt, 3)) : indexed(m);
+        return size;
+    }
+
+    // Tlut slots: Aurora keeps MAX_TLUTS; we key them by TMEM offset.
+    uint32_t tlutSlotKey[MAX_TLUTS];
+    bool tlutSlotUsed[MAX_TLUTS];
+    uint32_t tlutNext = 0;
+    uint32_t TlutSlot(uint32_t tmem)
+    {
+        for (uint32_t i = 0; i < MAX_TLUTS; i++)
+            if (tlutSlotUsed[i] && tlutSlotKey[i] == tmem)
+                return i;
+        uint32_t s = tlutNext++ % MAX_TLUTS;
+        tlutSlotUsed[s] = true;
+        tlutSlotKey[s] = tmem;
+        return s;
+    }
+
+    void FlushTextures()
+    {
+        for (uint32_t i = 0; i < 8; i++)
+        {
+            TexMap& t = tex[i];
+            if (!t.dirty || t.image3 == 0)
+                continue;
+            t.dirty = false;
+            uint32_t fmt = Bits(t.image0, 20, 4);
+            uint32_t tlutSlot = 0;
+            if (fmt >= 8 && fmt <= 10) // C4 C8 C14X2
+            {
+                uint32_t tmem = Bits(t.tlut, 0, 10);
+                const TlutLoad& l = tmemTlut[tmem];
+                tlutSlot = TlutSlot(tmem);
+                PutAurora(A_LOAD_TLUT);
+                Put8(uint8_t(tlutSlot));
+                Put64(l.addr ? HostPtr(l.addr) : 0);
+                Put32(Bits(t.tlut, 10, 2)); // GXTlutFmt
+                Put16(l.entries);
+                Put32(0); Put32(0);         // tlutObjId/version 0: Aurora hashes contents
+            }
+            uint32_t minFilter = Bits(t.mode0, 5, 3);
+            bool mips = (minFilter & 3) != 0 && Bits(t.mode1, 8, 8) != 0;
+            PutAurora(A_LOAD_TEXOBJ);
+            Put8(uint8_t(i));
+            Put64(HostPtr(Bits(t.image3, 0, 24) << 5));
+            Put32(Bits(t.image0, 0, 10) + 1);
+            Put32(Bits(t.image0, 10, 10) + 1);
+            Put32(fmt);
+            Put32(tlutSlot);
+            Put8(mips ? 1 : 0);
+            Put32(0); Put32(0); // texObjId/version 0: Aurora hashes contents
+        }
+    }
+
+    // EFB -> texture copy format (BP 0x52) as a GXTexFmt (including _GX_TF_CTF / _GX_TF_ZTF).
+    uint32_t CopyTexFormat(uint32_t v)
+    {
+        uint32_t real = Bits(v, 4, 3) | (Bits(v, 3, 1) << 3);
+        bool depth = Bits(peCtrl, 0, 3) == 3; // GX_PF_Z24
+        if (depth)
+        {
+            static const uint32_t z[16] = { 0x30, 0x11, 0x11, 0x13, 0x13, 0x16, 0x16, 0x16, 0x11, 0x39, 0x3A, 0x13, 0x3C, 0x16, 0x16, 0x16 };
+            return z[real];
+        }
+        if (Bits(v, 15, 1)) // intensity
+        {
+            static const uint32_t ia[16] = { 0, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+            return ia[real];
+        }
+        static const uint32_t c[16] = { 0x20, 0x28, 0x22, 0x23, 4, 5, 6, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 6, 6, 6 };
+        return c[real];
+    }
+
+    void HandleBP(uint32_t v)
+    {
+        uint32_t reg = v >> 24;
+        if ((reg >= 0x80 && reg <= 0x9B) || (reg >= 0xA0 && reg <= 0xBB))
+        {
+            uint32_t idx = reg & 0x1F, map = (idx & 3) + (reg >= 0xA0 ? 4 : 0);
+            TexMap& t = tex[map];
+            switch (idx / 4)
+            {
+            case 0: t.mode0 = v; break;
+            case 1: t.mode1 = v; break;
+            case 2: t.image0 = v; break;
+            case 5: t.image3 = v; break;
+            case 6: t.tlut = v; break;
+            }
+            t.dirty = true;
+            PutBP(v);
+            return;
+        }
+        switch (reg)
+        {
+        case 0x43: peCtrl = v; break;
+        case 0x49: copySrc = v; return;
+        case 0x4A: copySize = v; return;
+        case 0x4B: copyDest = v; return;
+        case 0x64: tlutLoad0 = v; return;
+        case 0x65:
+        {
+            uint32_t tmem = Bits(v, 0, 10);
+            tmemTlut[tmem] = { Bits(tlutLoad0, 0, 24) << 5, uint16_t(Bits(v, 10, 11) * 16) };
+            for (auto& t : tex)
+                t.dirty = true;
+            return;
+        }
+        case 0x52:
+        {
+            uint32_t x = Bits(copySrc, 0, 10), y = Bits(copySrc, 10, 10);
+            uint32_t w = Bits(copySize, 0, 10) + 1, h = Bits(copySize, 10, 10) + 1;
+            if (Bits(v, 14, 1))
+            {
+                if (shotWanted)
+                    RequestCapture();
+                PutAurora(A_LOAD_DISP_COPY_SRC);
+                Put32(x); Put32(y); Put32(w); Put32(h);
+            }
+            else
+            {
+                bool half = Bits(v, 9, 1);
+                PutAurora(A_LOAD_COPY_SRC);
+                Put32(x); Put32(y); Put32(w); Put32(h);
+                PutAurora(A_LOAD_COPY_DST);
+                Put32(half ? w / 2 : w); Put32(half ? h / 2 : h); Put32(CopyTexFormat(v)); Put8(half ? 1 : 0);
+                PutAurora(A_LOAD_COPY_DEST);
+                Put64(HostPtr(Bits(copyDest, 0, 24) << 5));
+            }
+            break;
+        }
+        }
+        PutBP(v);
+    }
+
+    // Vertex arrays. Aurora uploads a whole array per frame, so it must get a real size: we only
+    // know the base, so the size grows to cover the largest index any draw has used.
+    struct Array { uint32_t phys = 0, stride = 0, sent = 0; bool pending = false; } arrays[16];
+
+    void EmitArray(uint32_t i, uint32_t size)
+    {
+        Array& a = arrays[i];
+        size = std::min(size, RegionLeft(a.phys));
+        PutAurora(uint16_t(A_LOAD_ARRAYBASE | i));
+        Put64(HostPtr(a.phys));
+        Put32(size);
+        Put8(0); // big-endian data
+        a.sent = size;
+        a.pending = false;
+    }
+
+    void EnsureArray(uint32_t i, uint32_t maxIndex)
+    {
+        Array& a = arrays[i];
+        uint32_t need = (maxIndex + 1) * std::max(a.stride, 4u) + 64;
+        if (!a.pending && need <= a.sent)
+            return;
+        uint32_t size = 4096;
+        while (size < need && size < 0x4000000)
+            size <<= 1;
+        EmitArray(i, std::max(size, a.sent));
+    }
+
+    // Before a draw: find the largest index per indexed attribute and size those arrays.
+    void PrepareArrays(uint8_t cmd, const uint8_t* verts, uint32_t count)
+    {
+        const uint32_t a = vat[cmd & 7][0];
+        uint32_t vsize = VertexSize(cmd & 7);
+        if (vsize == 0 || count == 0)
+            return;
+        // Walk one vertex layout: (array index, offset, index bytes, index count)
+        struct Idx { uint32_t arr, off, bytes, n; } idx[12];
+        uint32_t nIdx = 0, off = 0;
+        for (int i = 0; i < 9; i++)
+            off += Bits(vcdLo, i, 1);
+        auto add = [&](uint32_t arr, uint32_t mode, uint32_t directSize, uint32_t n) {
+            if (mode == 1) { off += directSize; return; }
+            uint32_t bytes = mode == 2 ? 1 : 2;
+            idx[nIdx++] = { arr, off, bytes, n };
+            off += bytes * n;
+        };
+        auto comp = [](uint32_t type) { return type <= 1 ? 1u : type <= 3 ? 2u : 4u; };
+        if (uint32_t m = Bits(vcdLo, 9, 2)) add(0, m, (Bits(a, 0, 1) ? 3 : 2) * comp(Bits(a, 1, 3)), 1);
+        if (uint32_t m = Bits(vcdLo, 11, 2))
+        {
+            uint32_t nn = Bits(a, 9, 1) ? 9 : 3;
+            add(1, m, nn * comp(Bits(a, 10, 3)), nn == 9 && Bits(a, 31, 1) ? 3 : 1);
+        }
+        static const uint32_t clrSize[8] = { 2, 3, 4, 2, 3, 4, 4, 4 };
+        for (uint32_t c = 0; c < 2; c++)
+            if (uint32_t m = Bits(vcdLo, 13 + c * 2, 2)) add(2 + c, m, clrSize[Bits(a, 14 + c * 4, 3)], 1);
+        const uint32_t b = vat[cmd & 7][1], cc = vat[cmd & 7][2];
+        const struct { const uint32_t* reg; int cnt; int fmt; } texFmt[8] = {
+            { &a, 21, 22 }, { &b, 0, 1 }, { &b, 9, 10 }, { &b, 18, 19 }, { &b, 27, 28 }, { &cc, 5, 6 }, { &cc, 14, 15 }, { &cc, 23, 24 } };
+        for (uint32_t t = 0; t < 8; t++)
+            if (uint32_t m = Bits(vcdHi, t * 2, 2))
+                add(4 + t, m, (Bits(*texFmt[t].reg, texFmt[t].cnt, 1) ? 2 : 1) * comp(Bits(*texFmt[t].reg, texFmt[t].fmt, 3)), 1);
+        for (uint32_t k = 0; k < nIdx; k++)
+        {
+            uint32_t maxIndex = 0;
+            for (uint32_t v = 0; v < count; v++)
+                for (uint32_t j = 0; j < idx[k].n; j++)
+                {
+                    const uint8_t* q = verts + v * vsize + idx[k].off + j * idx[k].bytes;
+                    uint32_t x = idx[k].bytes == 1 ? q[0] : uint32_t((q[0] << 8) | q[1]);
+                    if (x != (idx[k].bytes == 1 ? 0xFFu : 0xFFFFu)) // all-ones index = skip vertex attribute
+                        maxIndex = std::max(maxIndex, x);
+                }
+            EnsureArray(idx[k].arr, maxIndex);
+        }
+    }
+
+    void HandleCP(uint8_t addr, uint32_t v)
+    {
+        if (addr >= 0xA0 && addr <= 0xAF)
+        {
+            Array& a = arrays[addr & 0xF];
+            a.phys = v & 0x3FFFFFFF;
+            a.pending = true;
+            if ((addr & 0xF) >= 12) // matrix/light arrays for indexed XF loads: never uploaded whole
+                EmitArray(addr & 0xF, 0x10000 * 16);
+            return;
+        }
+        if (addr >= 0xB0 && addr <= 0xBF)
+            arrays[addr & 0xF].stride = v & 0xFF;
+        if (addr == 0x50) vcdLo = v;
+        else if (addr == 0x60) vcdHi = v;
+        else if (addr >= 0x70 && addr <= 0x9F) vat[addr & 7][(addr - 0x70) >> 4] = v;
+        Put8(0x08); Put8(addr); Put32(v);
+    }
+
+    // Walks one complete command stream; returns bytes consumed (a trailing partial command stays).
+    size_t Translate(const uint8_t* p, size_t n, int depth)
+    {
+        size_t i = 0;
+        auto be16 = [&](size_t at) { return uint16_t((p[at] << 8) | p[at + 1]); };
+        auto be32 = [&](size_t at) { return uint32_t((p[at] << 24) | (p[at + 1] << 16) | (p[at + 2] << 8) | p[at + 3]); };
+        while (i < n)
+        {
+            uint8_t cmd = p[i];
+            uint8_t op = cmd & 0xF8;
+            size_t need;
+            switch (op)
+            {
+            case 0x00: i++; continue;                                  // NOP
+            case 0x08: need = 6; break;                                // CP
+            case 0x10: if (n - i < 5) return i; need = 5 + 4 * ((be32(i + 1) >> 16) + 1); break; // XF
+            case 0x20: case 0x28: case 0x30: case 0x38: need = 5; break; // indexed XF loads
+            case 0x40: need = 9; break;                                // CALL_DL
+            case 0x48: need = 1; break;                                // invalidate vertex cache
+            case 0x60: need = 5; break;                                // BP
+            default:
+                if (op >= 0x80 && op <= 0xB8)
+                {
+                    if (n - i < 3) return i;
+                    need = 3 + size_t(be16(i + 1)) * VertexSize(cmd & 7);
+                    if (traceGx || need > 0x10000)
+                        std::fprintf(stderr, "[gx] draw %02X count %u vtx %u vcd %08X/%08X vat %08X %08X %08X depth %d\n", cmd, be16(i + 1),
+                            VertexSize(cmd & 7), vcdLo, vcdHi, vat[cmd & 7][0], vat[cmd & 7][1], vat[cmd & 7][2], depth);
+                    break;
+                }
+                if (loggedUnknown++ < 10)
+                    std::fprintf(stderr, "[gx] unknown FIFO opcode %02X (depth %d, %zu bytes left) - dropping\n", cmd, depth, n - i);
+                return n;
+            }
+            if (n - i < need)
+                return i;
+            const uint8_t* c = p + i;
+            if (traceGx && op < 0x80)
+                std::fprintf(stderr, "[gx] %*s%02X %02X%02X%02X%02X%02X\n", depth * 2, "", cmd, need > 1 ? c[1] : 0, need > 2 ? c[2] : 0,
+                    need > 3 ? c[3] : 0, need > 4 ? c[4] : 0, need > 5 ? c[5] : 0);
+            if (traceGx && op == 0x10)
+            {
+                uint32_t h = be32(i + 1), cnt = (h >> 16) + 1, addr = h & 0xFFFF;
+                if (addr >= 0x1000 || cnt <= 16)
+                {
+                    std::fprintf(stderr, "[gx] XF %04X:", addr);
+                    for (uint32_t k = 0; k < cnt; k++)
+                    {
+                        uint32_t w = be32(i + 5 + k * 4);
+                        float fv; std::memcpy(&fv, &w, 4);
+                        std::fprintf(stderr, " %08X(%g)", w, fv);
+                    }
+                    std::fprintf(stderr, "\n");
+                }
+            }
+            switch (op)
+            {
+            case 0x08: HandleCP(c[1], be32(i + 2)); break;
+            case 0x60: HandleBP(be32(i + 1)); break;
+            case 0x40:
+            {
+                uint32_t addr = be32(i + 1), size = be32(i + 5);
+                uint32_t g = Guest(addr);
+                if (depth < 4 && size <= RegionLeft(addr))
+                    Translate(mem::Host(g), size, depth + 1);
+                break;
+            }
+            default:
+                if (op >= 0x80)
+                {
+                    FlushTextures();
+                    PrepareArrays(cmd, c + 3, be16(i + 1));
+                    if (traceGx && shotDir && ++traceDraws == traceShotDraw)
+                    {
+                        out.insert(out.end(), c, c + need);
+                        RequestCapture();
+                        std::fprintf(stderr, "[gx] captured after draw %u\n", traceDraws);
+                        i += need;
+                        continue;
+                    }
+                }
+                out.insert(out.end(), c, c + need);
+                break;
+            }
+            i += need;
+        }
+        return i;
+    }
+
+    void Init()
+    {
+        initialized = true;
+        AuroraConfig cfg{};
+        cfg.appName = "Project M";
+        cfg.desiredBackend = BACKEND_AUTO;
+        cfg.vsync = false;
+        cfg.emulateXfb = true;
+        cfg.gxProcessingMode = GX_PROCESSING_INLINE; // guest memory is read in place: consume before the game moves on
+        cfg.iconRGBA8 = const_cast<uint8_t*>(kIconRGBA);
+        cfg.iconWidth = kIconWidth;
+        cfg.iconHeight = kIconHeight;
+        cfg.windowWidth = 1280;
+        cfg.windowHeight = 720;
+        cfg.mem1Size = 0;
+        cfg.mem2Size = 0;
+        cfg.logLevel = std::getenv("PM_AURORA_DEBUG") ? LOG_DEBUG : LOG_WARNING;
+        cfg.logCallback = [](AuroraLogLevel level, const char* module, const char* msg, unsigned int len) {
+            std::fprintf(stderr, "[aurora %d %s] %.*s\n", int(level), module, int(len), msg);
+            if (level == LOG_FATAL)
+                std::abort();
+        };
+        if (std::getenv("PM_HEADLESS"))
+            cfg.surface.type = AURORA_SURFACE_HEADLESS;
+        char arg0[] = "projectm";
+        char* argv[] = { arg0, nullptr };
+        aurora_initialize(1, argv, &cfg);
+        aurora_update();
+        aurora_begin_frame();
+    }
+
+    void RequestCapture()
+    {
+        shotWanted = false;
+        if (!out.empty()) // everything before the display copy must reach Aurora first
+        {
+            GXCallDisplayList(out.data(), uint32_t(out.size()));
+            out.clear();
+        }
+        if (!shotStream)
+            shotStream = AuroraReadbackCreateStream();
+        shotKey = frameCount + 1;
+        if (!AuroraReadbackCaptureColor(shotStream, shotKey, &shotW, &shotH))
+            shotKey = 0;
+    }
+
+    void PollCapture()
+    {
+        if (!shotKey || !shotW || !shotH)
+            return;
+        std::vector<uint8_t> rgba(size_t(shotW) * shotH * 4);
+        AuroraReadbackDest d{ shotKey, rgba.data(), uint32_t(rgba.size()), 0 };
+        if (!AuroraReadbackGet(shotStream, &d, 1) || !d.found)
+            return;
+        // RGBA8 -> top-down 32-bit BMP (BGRA)
+        for (size_t i = 0; i < rgba.size(); i += 4)
+            std::swap(rgba[i], rgba[i + 2]);
+        BITMAPINFOHEADER bi{ sizeof(bi), LONG(shotW), -LONG(shotH), 1, 32, BI_RGB };
+        BITMAPFILEHEADER fh{ 0x4D42, DWORD(sizeof(fh) + sizeof(bi) + rgba.size()), 0, 0, sizeof(fh) + sizeof(bi) };
+        char path[512];
+        std::snprintf(path, sizeof(path), "%s/frame_%06llu.bmp", shotDir, (unsigned long long)shotKey);
+        if (FILE* f = std::fopen(path, "wb"))
+        {
+            std::fwrite(&fh, sizeof(fh), 1, f);
+            std::fwrite(&bi, sizeof(bi), 1, f);
+            std::fwrite(rgba.data(), 1, rgba.size(), f);
+            std::fclose(f);
+        }
+        shotKey = 0;
+    }
+
+    uint32_t lastRenderMode = 0;
+    void SyncRenderMode()
+    {
+        if (vi::renderMode == lastRenderMode || vi::renderMode == 0)
+            return;
+        lastRenderMode = vi::renderMode;
+        // GXRenderModeObj, host layout (decomp/Aurora GXStruct.h)
+        struct { uint32_t tv; uint16_t fbWidth, efbHeight, xfbHeight, xOrg, yOrg, viWidth, viHeight; uint32_t xfbMode;
+                 uint8_t field, aa, pattern[12][2], vfilter[7]; } rm{};
+        uint32_t g = vi::renderMode;
+        rm.tv = mem::Read32(g);
+        rm.fbWidth = mem::Read16(g + 4); rm.efbHeight = mem::Read16(g + 6); rm.xfbHeight = mem::Read16(g + 8);
+        rm.xOrg = mem::Read16(g + 0xA); rm.yOrg = mem::Read16(g + 0xC); rm.viWidth = mem::Read16(g + 0xE); rm.viHeight = mem::Read16(g + 0x10);
+        rm.xfbMode = mem::Read32(g + 0x14);
+        rm.field = mem::base[g + 0x18]; rm.aa = mem::base[g + 0x19];
+        std::memcpy(rm.pattern, mem::Host(g + 0x1A), 24);
+        std::memcpy(rm.vfilter, mem::Host(g + 0x32), 7);
+        VIConfigure(&rm);
+        std::printf("[gx] render mode %ux%u efb, xfb %u\n", rm.fbWidth, rm.efbHeight, rm.xfbHeight);
+    }
+}
+
+namespace gxbridge
+{
+    bool enabled = std::getenv("PM_NO_GPU") == nullptr;
+
+    // Translate and submit everything the guest has written so far.
+    void Submit()
+    {
+        if (!enabled || failed)
+        {
+            gxfifo::gpu.clear();
+            return;
+        }
+        if (!initialized)
+            Init();
+        SyncRenderMode();
+        size_t used = Translate(gxfifo::gpu.data(), gxfifo::gpu.size(), 0);
+        gxfifo::gpu.erase(gxfifo::gpu.begin(), gxfifo::gpu.begin() + used);
+        if (!out.empty())
+        {
+            GXCallDisplayList(out.data(), uint32_t(out.size()));
+            out.clear();
+        }
+    }
+
+    // A display copy finished a frame: present it and start the next one.
+    void Present()
+    {
+        if (!enabled || failed)
+            return;
+        Submit();
+        aurora_end_frame();
+        frameCount++;
+        traceGx = frameCount == traceFrame;
+        if (frameCount % 600 == 0)
+            std::printf("[gx] frame %llu\n", (unsigned long long)frameCount);
+        if (traceGx)
+            std::fprintf(stderr, "[gx] trace frame %llu: linked=%d cpu %08X gp %08X\n", (unsigned long long)frameCount, int(gxfifo::linked), gxfifo::cpuBase, gxfifo::gpObj);
+        if (shotDir)
+        {
+            PollCapture();
+            if (shotEvery > 0 && (frameCount + 1) % shotEvery == 0 && !shotKey)
+                shotWanted = true; // capture the next frame's EFB before its display copy
+        }
+        for (const AuroraEvent* e = aurora_update(); e && e->type != AURORA_NONE; ++e)
+            if (e->type == AURORA_EXIT)
+            {
+                std::printf("[gx] window closed\n");
+                std::fflush(stdout);
+                std::exit(0);
+            }
+        aurora_begin_frame();
+    }
+
+    uint64_t Frames() { return frameCount; }
+}

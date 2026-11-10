@@ -1543,7 +1543,7 @@ bool Recompiler::Recompile(
 
     case PPC_INST_STBU:
         println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
-        println("\tPPC_STORE_U8({}, {}.u8);", ea(), r(insn.operands[0]));
+        print("{}", mmioStore() ? "\tPPC_MM_STORE_U8(" : "\tPPC_STORE_U8("); println("{}, {}.u8);", ea(), r(insn.operands[0]));
         println("\t{}.u32 = {};", r(insn.operands[2]), ea());
         break;
 
@@ -1573,7 +1573,7 @@ bool Recompiler::Recompile(
 
     case PPC_INST_STDU:
         println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
-        println("\tPPC_STORE_U64({}, {}.u64);", ea(), r(insn.operands[0]));
+        print("{}", mmioStore() ? "\tPPC_MM_STORE_U64(" : "\tPPC_STORE_U64("); println("{}, {}.u64);", ea(), r(insn.operands[0]));
         println("\t{}.u32 = {};", r(insn.operands[2]), ea());
         break;
 
@@ -1728,13 +1728,13 @@ bool Recompiler::Recompile(
 
     case PPC_INST_STWU:
         println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
-        println("\tPPC_STORE_U32({}, {}.u32);", ea(), r(insn.operands[0]));
+        print("{}", mmioStore() ? "\tPPC_MM_STORE_U32(" : "\tPPC_STORE_U32("); println("{}, {}.u32);", ea(), r(insn.operands[0]));
         println("\t{}.u32 = {};", r(insn.operands[2]), ea());
         break;
 
     case PPC_INST_STWUX:
         println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
-        println("\tPPC_STORE_U32({}, {}.u32);", ea(), r(insn.operands[0]));
+        print("{}", mmioStore() ? "\tPPC_MM_STORE_U32(" : "\tPPC_STORE_U32("); println("{}, {}.u32);", ea(), r(insn.operands[0]));
         println("\t{}.u32 = {};", r(insn.operands[1]), ea());
         break;
 
@@ -1801,7 +1801,7 @@ bool Recompiler::Recompile(
 
     case PPC_INST_STHU:
         println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
-        println("\tPPC_STORE_U16({}, {}.u16);", ea(), r(insn.operands[0]));
+        print("{}", mmioStore() ? "\tPPC_MM_STORE_U16(" : "\tPPC_STORE_U16("); println("{}, {}.u16);", ea(), r(insn.operands[0]));
         println("\t{}.u32 = {};", r(insn.operands[2]), ea());
         break;
 
@@ -1809,14 +1809,14 @@ bool Recompiler::Recompile(
         printSetFlushMode(false);
         println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
         println("\t{}.f32 = float({}.f64);", temp(), f(insn.operands[0]));
-        println("\tPPC_STORE_U32({}, {}.u32);", ea(), temp());
+        print("{}", mmioStore() ? "\tPPC_MM_STORE_U32(" : "\tPPC_STORE_U32("); println("{}, {}.u32);", ea(), temp());
         println("\t{}.u32 = {};", r(insn.operands[2]), ea());
         break;
 
     case PPC_INST_STFDU:
         printSetFlushMode(false);
         println("\t{} = {} + {}.u32;", ea(), int32_t(insn.operands[1]), r(insn.operands[2]));
-        println("\tPPC_STORE_U64({}, {}.u64);", ea(), f(insn.operands[0]));
+        print("{}", mmioStore() ? "\tPPC_MM_STORE_U64(" : "\tPPC_STORE_U64("); println("{}, {}.u64);", ea(), f(insn.operands[0]));
         println("\t{}.u32 = {};", r(insn.operands[2]), ea());
         break;
 
@@ -1861,19 +1861,19 @@ bool Recompiler::Recompile(
 
     case PPC_INST_STHUX:
         println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
-        println("\tPPC_STORE_U16({}, {}.u16);", ea(), r(insn.operands[0]));
+        print("{}", mmioStore() ? "\tPPC_MM_STORE_U16(" : "\tPPC_STORE_U16("); println("{}, {}.u16);", ea(), r(insn.operands[0]));
         println("\t{}.u32 = {};", r(insn.operands[1]), ea());
         break;
 
     case PPC_INST_STBUX:
         println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
-        println("\tPPC_STORE_U8({}, {}.u8);", ea(), r(insn.operands[0]));
+        print("{}", mmioStore() ? "\tPPC_MM_STORE_U8(" : "\tPPC_STORE_U8("); println("{}, {}.u8);", ea(), r(insn.operands[0]));
         println("\t{}.u32 = {};", r(insn.operands[1]), ea());
         break;
 
     case PPC_INST_STDUX:
         println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
-        println("\tPPC_STORE_U64({}, {}.u64);", ea(), r(insn.operands[0]));
+        print("{}", mmioStore() ? "\tPPC_MM_STORE_U64(" : "\tPPC_STORE_U64("); println("{}, {}.u64);", ea(), r(insn.operands[0]));
         println("\t{}.u32 = {};", r(insn.operands[1]), ea());
         break;
 
@@ -1881,7 +1881,7 @@ bool Recompiler::Recompile(
         printSetFlushMode(false);
         println("\t{} = {}.u32 + {}.u32;", ea(), r(insn.operands[1]), r(insn.operands[2]));
         println("\t{}.f32 = float({}.f64);", temp(), f(insn.operands[0]));
-        println("\tPPC_STORE_U32({}, {}.u32);", ea(), temp());
+        print("{}", mmioStore() ? "\tPPC_MM_STORE_U32(" : "\tPPC_STORE_U32("); println("{}, {}.u32);", ea(), temp());
         println("\t{}.u32 = {};", r(insn.operands[1]), ea());
         break;
 
@@ -3104,6 +3104,7 @@ void Recompiler::Recompile(const std::filesystem::path& headerFilePath)
             println("#define PPC_MM_STORE_U8(x, y)  do {{ if (PPC_WGPIPE_HIT(x)) PpcWgpipeWrite8(y);  else PPC_STORE_U8(x, y);  }} while (0)");
             println("#define PPC_MM_STORE_U16(x, y) do {{ if (PPC_WGPIPE_HIT(x)) PpcWgpipeWrite16(y); else PPC_STORE_U16(x, y); }} while (0)");
             println("#define PPC_MM_STORE_U32(x, y) do {{ if (PPC_WGPIPE_HIT(x)) PpcWgpipeWrite32(y); else PPC_STORE_U32(x, y); }} while (0)");
+            println("#define PPC_MM_STORE_U64(x, y) do {{ if (PPC_WGPIPE_HIT(x)) {{ PpcWgpipeWrite32(uint32_t(uint64_t(y) >> 32)); PpcWgpipeWrite32(uint32_t(y)); }} else PPC_STORE_U64(x, y); }} while (0)");
         }
 
         println("");

@@ -627,10 +627,35 @@ inline void ppc_psq_write(uint8_t* base, uint32_t ea, uint32_t type, float m, do
     }
 }
 
+extern "C" void PpcWgpipeWrite8(uint8_t v);
+extern "C" void PpcWgpipeWrite16(uint16_t v);
+extern "C" void PpcWgpipeWrite32(uint32_t v);
+
+// Broadway: paired-single stores to the GX write-gather pipe (0xCC008000) stream to the FIFO.
+inline void ppc_psq_wgpipe(uint32_t type, float m, double v)
+{
+    float x = float(v) * m;
+    switch (type)
+    {
+    case 4: PpcWgpipeWrite8(uint8_t(std::clamp(x, 0.0f, 255.0f))); break;
+    case 5: PpcWgpipeWrite16(uint16_t(std::clamp(x, 0.0f, 65535.0f))); break;
+    case 6: PpcWgpipeWrite8(uint8_t(int8_t(std::clamp(x, -128.0f, 127.0f)))); break;
+    case 7: PpcWgpipeWrite16(uint16_t(int16_t(std::clamp(x, -32768.0f, 32767.0f)))); break;
+    default: { float f = float(v); uint32_t u; memcpy(&u, &f, 4); PpcWgpipeWrite32(u); break; }
+    }
+}
+
 inline void ppc_psq_store(uint8_t* base, uint32_t ea, uint32_t gqr, uint32_t w, double ps0, double ps1)
 {
     uint32_t type = gqr & 7;
     float m = g_ppcQuant.quant[(gqr >> 8) & 0x3F];
+    if (uint32_t(ea - 0xCC008000u) < 0x100u)
+    {
+        ppc_psq_wgpipe(type, m, ps0);
+        if (!w)
+            ppc_psq_wgpipe(type, m, ps1);
+        return;
+    }
     ppc_psq_write(base, ea, type, m, ps0);
     if (!w)
         ppc_psq_write(base, ea + ppc_psq_size(type), type, m, ps1);
