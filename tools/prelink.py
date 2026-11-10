@@ -242,6 +242,53 @@ def main():
         for s in read_symbols(cfg / "rels" / rel["name"] / "symbols.txt"):
             if s["name"].startswith("jumptable_"):
                 tables.append((by_name[s["section"]]["home"] + s["addr"], s["size"]))
+
+    # Tables the decomp names "@N": find `lis rA,H / addi rA,rA,L / lwzx rX,rA,rI / mtctr rX / bctr`.
+    sym_size = {}
+    for s in read_symbols(cfg / "symbols.txt"):
+        sym_size.setdefault(s["addr"], s["size"])
+    for mid, rel in modules.items():
+        by_name = {x["name"]: x for x in rel["sections"] if x["size"]}
+        for s in read_symbols(cfg / "rels" / rel["name"] / "symbols.txt"):
+            if s["section"] in by_name:
+                sym_size.setdefault(by_name[s["section"]]["home"] + s["addr"], s["size"])
+    code_secs = [(sec["addr"], sec["data"]) for sec in dol["sections"] if sec["code"]]
+    for rel in modules.values():
+        code_secs += [(x["home"], x["data"]) for x in rel["sections"] if x["size"] and x["exec"] and not x["bss"]]
+    known = {a for a, _ in tables}
+    for sec_addr, data in code_secs:
+        for off in range(16, len(data) - 3, 4):
+            if u32(data, off) != 0x4E800420:  # bctr
+                continue
+            mt, lw = u32(data, off - 4), u32(data, off - 8)
+            if (mt & 0xFC1FFFFF) != 0x7C0903A6 or (lw & 0xFC0007FE) != 0x7C00002E:  # mtctr rX / lwzx
+                continue
+            rx, ra = (lw >> 21) & 31, (lw >> 16) & 31
+            if ((mt >> 21) & 31) != rx:
+                continue
+            lo = hi = None
+            rb = None
+            for k in range(off - 12, max(off - 0x1000, -1), -4):
+                w = u32(data, k)
+                if lo is None:
+                    if k < off - 48:
+                        break
+                    if (w >> 26) == 14 and ((w >> 21) & 31) == ra:  # addi rA,rB,L
+                        lo = w & 0xFFFF
+                        rb = (w >> 16) & 31
+                elif (w >> 26) == 15 and ((w >> 21) & 31) == rb and ((w >> 16) & 31) == 0:  # lis rB,H
+                    hi = w & 0xFFFF
+                    break
+            if lo is None or hi is None:
+                continue
+            tbase = ((hi << 16) + (lo - 0x10000 if lo & 0x8000 else lo)) & 0xFFFFFFFF
+            if tbase in known:
+                continue
+            if not sym_size.get(tbase):
+                raise SystemExit(f"switch at {sec_addr + off:08X}: table {tbase:08X} has no sized symbol")
+            tables.append((tbase, sym_size[tbase]))
+            known.add(tbase)
+
     jump_targets = set()
     func_starts = sorted(funcs)
     for addr, size in tables:
