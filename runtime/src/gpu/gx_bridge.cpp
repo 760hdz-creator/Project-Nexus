@@ -232,6 +232,15 @@ namespace
         switch (reg)
         {
         case 0x43: peCtrl = v; break;
+        case 0x59:
+        {
+            // Scissor box offset. The SDK writes (x + 342) >> 1 and hardware subtracts it; Aurora's
+            // own GXSetScissorBoxOffset writes (x - 342) >> 1 and bp_scissor adds it (signed).
+            // Negate both 10-bit fields, or every draw is scissored ~684 px off the EFB.
+            uint32_t ox = (0u - Bits(v, 0, 10)) & 0x3FF, oy = (0u - Bits(v, 10, 10)) & 0x3FF;
+            v = (v & 0xFF000000) | (oy << 10) | ox;
+            break;
+        }
         case 0x49: copySrc = v; return;
         case 0x4A: copySize = v; return;
         case 0x4B: copyDest = v; return;

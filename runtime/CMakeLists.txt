@@ -48,6 +48,12 @@ foreach(dll ${AURORA_DLLS})
 endforeach()
 target_precompile_headers(projectm PRIVATE "${GENERATED}/ppc_recomp_shared.h")
 
+# Standalone Aurora draw test (tests/aurora_quad.cpp)
+add_executable(aurora_quad tests/aurora_quad.cpp)
+target_compile_definitions(aurora_quad PRIVATE TARGET_PC)
+target_include_directories(aurora_quad PRIVATE "${AURORA_ROOT}/include" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include")
+target_link_libraries(aurora_quad PRIVATE ${AURORA_LIBS} imm32 version setupapi ole32 oleaut32 uuid advapi32 shell32 user32 gdi32 dwmapi dxgi d3d12 d3d11 dxguid wbemuuid ntdll comsuppw winmm dbghelp)
+
 set_source_files_properties(res/projectm.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico")
 
 
