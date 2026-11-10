@@ -1,4 +1,5 @@
-Recompiling functions... 0.0008666788%
+1224 Gecko C2 splices
+Recompiling functions... 0.0008636473%
 Unable to decode instruction 7274654D at 800044C0
 Unable to decode instruction C4240000 at 80006428
 Unable to decode instruction 64320000 at 80006434
@@ -13,60 +14,66 @@ Unable to decode instruction F03D0000 at 80006494
 Unable to decode instruction 847B1000 at 800064A8
 Unable to decode instruction 94130000 at 800064B0
 Unable to decode instruction 34000000 at 800064B8
-Recompiling functions... 1.7758248%
-Recompiling functions... 3.5507832%
-Recompiling functions... 5.3257413%
-Recompiling functions... 7.100699%
-Recompiling functions... 8.875658%
-Recompiling functions... 10.650616%
-Recompiling functions... 12.425574%
-Recompiling functions... 14.200533%
-Recompiling functions... 15.975491%
-Recompiling functions... 17.750448%
-Recompiling functions... 19.525408%
-Recompiling functions... 21.300365%
-Recompiling functions... 23.075323%
-Recompiling functions... 24.85028%
-Recompiling functions... 26.62524%
-Recompiling functions... 28.400198%
-Recompiling functions... 30.175156%
-Recompiling functions... 31.950113%
-Recompiling functions... 33.72507%
-Recompiling functions... 35.50003%
-Recompiling functions... 37.27499%
-Recompiling functions... 39.049946%
-Recompiling functions... 40.824905%
-Recompiling functions... 42.59986%
-Recompiling functions... 44.37482%
-Recompiling functions... 46.14978%
-Recompiling functions... 47.924736%
-Recompiling functions... 49.699696%
-Recompiling functions... 51.474655%
-Recompiling functions... 53.24961%
-Recompiling functions... 55.02457%
-Recompiling functions... 56.79953%
-Recompiling functions... 58.574486%
-Recompiling functions... 60.349445%
-Recompiling functions... 62.1244%
-Recompiling functions... 63.89936%
-Recompiling functions... 65.67432%
-Recompiling functions... 67.44928%
-Recompiling functions... 69.224236%
-Recompiling functions... 70.99919%
-Recompiling functions... 72.774155%
-Recompiling functions... 74.54911%
-Recompiling functions... 76.324066%
-Recompiling functions... 78.09902%
-Recompiling functions... 79.873985%
-Recompiling functions... 81.64895%
-Recompiling functions... 83.423904%
-Recompiling functions... 85.19886%
-Recompiling functions... 86.973816%
-Recompiling functions... 88.74878%
-Recompiling functions... 90.523735%
-Recompiling functions... 92.29869%
-Recompiling functions... 94.073654%
-Recompiling functions... 95.84861%
-Recompiling functions... 97.623566%
-Recompiling functions... 99.39852%
+Unable to decode instruction 1001000 at 8007935C
+Recompiling functions... 1.7696135%
+Recompiling functions... 3.538363%
+Recompiling functions... 5.307113%
+Unrecognized C2 instruction FFFFFFFF at 8056D25C (site 801CA67C)
+Unrecognized C2 instruction FFFFFFFF at 8056D204 (site 801CBFC8)
+Recompiling functions... 7.0758624%
+Recompiling functions... 8.844612%
+Recompiling functions... 10.613362%
+Recompiling functions... 12.3821125%
+Recompiling functions... 14.150863%
+Recompiling functions... 15.919612%
+Recompiling functions... 17.68836%
+Recompiling functions... 19.457111%
+Recompiling functions... 21.22586%
+Recompiling functions... 22.99461%
+Unrecognized instruction at 0x8084CF3C: bdzta
+Unable to decode instruction 746C4100 at 8084CF40
+Unrecognized instruction at 0x8084CF44: rlmi
+Recompiling functions... 24.763361%
+Recompiling functions... 26.53211%
+Recompiling functions... 28.300861%
+Recompiling functions... 30.06961%
+Recompiling functions... 31.83836%
+Recompiling functions... 33.60711%
+Recompiling functions... 35.375862%
+Recompiling functions... 37.14461%
+Recompiling functions... 38.91336%
+Recompiling functions... 40.682106%
+Recompiling functions... 42.45086%
+Recompiling functions... 44.21961%
+Recompiling functions... 45.988358%
+Recompiling functions... 47.757107%
+Recompiling functions... 49.525856%
+Recompiling functions... 51.294605%
+Recompiling functions... 53.06336%
+Recompiling functions... 54.832108%
+Recompiling functions... 56.600857%
+Recompiling functions... 58.369606%
+Recompiling functions... 60.138355%
+Recompiling functions... 61.90711%
+Recompiling functions... 63.675858%
+Recompiling functions... 65.4446%
+Recompiling functions... 67.213356%
+Recompiling functions... 68.98211%
+Recompiling functions... 70.750854%
+Recompiling functions... 72.51961%
+Recompiling functions... 74.28835%
+Recompiling functions... 76.057106%
+Recompiling functions... 77.82586%
+Recompiling functions... 79.594604%
+Recompiling functions... 81.36336%
+Recompiling functions... 83.1321%
+Recompiling functions... 84.900856%
+Recompiling functions... 86.66961%
+Recompiling functions... 88.43835%
+Recompiling functions... 90.2071%
+Recompiling functions... 91.97585%
+Recompiling functions... 93.7446%
+Recompiling functions... 95.51335%
+Recompiling functions... 97.2821%
+Recompiling functions... 99.05085%
 Recompiling functions... 100%

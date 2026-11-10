@@ -13,6 +13,7 @@
 #include "brawl_symbols.h"
 #include "../loader.h"
 #include "../memory.h"
+#include "gecko.h"
 
 namespace fs = std::filesystem;
 extern fs::path g_root;
@@ -23,6 +24,10 @@ namespace
     struct Module { uint32_t hash, prolog, epilog, unresolved; std::vector<Sec> secs; };
     // Per module ID, its pre-linked variants (P+ ships several RELs per ID); the primary comes first.
     std::map<uint32_t, std::vector<Module>> modules;
+
+    // Linked module header -> its sections' heap ranges and homes.
+    struct HeapMap { uint32_t heap, size, home; bool exec; };
+    std::map<uint32_t, std::vector<HeapMap>> heapMaps;
 
     constexpr uint32_t MODULE_LIST_HEAD = 0x800030C8, MODULE_LIST_TAIL = 0x800030CC;
     // OSModuleHeader
@@ -84,7 +89,7 @@ namespace
         return true;
     }
 
-    bool Link(uint32_t hdr)
+    bool Link(uint32_t hdr, uint32_t bss)
     {
         if (modules.empty())
             LoadLayout();
@@ -112,6 +117,22 @@ namespace
         }
         const Module& m = *pick;
 
+        // Modules homed at their console address (Project+ fixed modules) must have been loaded there.
+        {
+            uint32_t n = mem::Read32(hdr + H_NUM_SECTIONS), inf = mem::Read32(hdr + H_SECTION_INFO);
+            for (const auto& s : m.secs)
+            {
+                if (s.home >= mem::HOMES_BASE || inf >= 0x80000000 || s.index >= n)
+                    continue;
+                uint32_t where = (s.flags & 2) ? bss : hdr + (mem::Read32(hdr + inf + s.index * 8) & ~1u);
+                if (where != s.home)
+                {
+                    std::fprintf(stderr, "OSLink: FATAL module %u section %u loaded at %08X, pre-linked for %08X\n", id, s.index, where, s.home);
+                    std::abort();
+                }
+            }
+        }
+
         // Reset home contents.
         for (const auto& s : m.secs)
         {
@@ -131,6 +152,15 @@ namespace
         uint32_t info = mem::Read32(hdr + H_SECTION_INFO);
         if (info < 0x80000000)
         {
+            // Remember where each section sits in the heap copy (Gecko codes target console addresses).
+            auto& hm = heapMaps[hdr];
+            hm.clear();
+            for (const auto& s : m.secs)
+            {
+                uint32_t off = mem::Read32(hdr + info + s.index * 8) & ~1u;
+                if (off && !(s.flags & 2))
+                    hm.push_back({ hdr + off, s.size, s.home, (s.flags & 1) != 0 });
+            }
             info += hdr;
             mem::Write32(hdr + H_SECTION_INFO, info);
         }
@@ -147,19 +177,33 @@ namespace
         if (tail) mem::Write32(tail + H_NEXT, hdr);
         else mem::Write32(MODULE_LIST_HEAD, hdr);
         mem::Write32(MODULE_LIST_TAIL, hdr);
-        std::printf("OSLink: module %u at home (header %08X, prolog %08X)\n", id, hdr, m.prolog);
+        std::printf("OSLink: module %u at home (header %08X, bss %08X, prolog %08X)\n", id, hdr, bss, m.prolog);
         return true;
     }
 }
 
+bool ModuleHeapToHome(uint32_t addr, uint32_t& home, bool& exec)
+{
+    for (const auto& [hdr, secs] : heapMaps)
+        for (const auto& s : secs)
+            if (addr - s.heap < s.size)
+            {
+                home = s.home + (addr - s.heap);
+                exec = s.exec;
+                return true;
+            }
+    return false;
+}
+
 // OSLink(OSModuleHeader* module, void* bss) / OSLinkFixed(module, bss)
-HLE(OSLink) { ctx.r3.u64 = Link(ctx.r3.u32) ? 1 : 0; }
-HLE(OSLinkFixed) { ctx.r3.u64 = Link(ctx.r3.u32) ? 1 : 0; }
+HLE(OSLink) { ctx.r3.u64 = Link(ctx.r3.u32, ctx.r4.u32) ? 1 : 0; }
+HLE(OSLinkFixed) { ctx.r3.u64 = Link(ctx.r3.u32, ctx.r4.u32) ? 1 : 0; }
 
 // OSUnlink(OSModuleHeader* module): remove from the module list.
 HLE(OSUnlink)
 {
     uint32_t hdr = ctx.r3.u32;
+    heapMaps.erase(hdr);
     uint32_t next = mem::Read32(hdr + H_NEXT), prev = mem::Read32(hdr + H_PREV);
     if (next) mem::Write32(next + H_PREV, prev);
     else mem::Write32(MODULE_LIST_TAIL, prev);

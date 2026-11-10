@@ -76,6 +76,25 @@ void RecompilerConfig::Load(const std::string_view& configFilePath)
                 farBranches.emplace(ByteSwap(pair[0]), ByteSwap(pair[1]));
         }
 
+        // count, then per splice: site, block address, word count, words (all big-endian).
+        std::string spliceFile = main["splice_file_path"].value_or<std::string>("");
+        if (!spliceFile.empty())
+        {
+            std::ifstream in(directoryPath + spliceFile, std::ios::binary);
+            uint32_t count = 0;
+            in.read(reinterpret_cast<char*>(&count), 4);
+            count = ByteSwap(count);
+            for (uint32_t i = 0; i < count; i++)
+            {
+                uint32_t h[3];
+                in.read(reinterpret_cast<char*>(h), sizeof(h));
+                RecompilerSplice sp{ ByteSwap(h[1]), std::vector<uint32_t>(ByteSwap(h[2])) };
+                in.read(reinterpret_cast<char*>(sp.words.data()), sp.words.size() * 4);
+                splices.emplace(ByteSwap(h[0]), std::move(sp));
+            }
+            fmt::println("{} Gecko C2 splices", splices.size());
+        }
+
         if (!broadway && restGpr14Address == 0) fmt::println("ERROR: __restgprlr_14 address is unspecified");
         if (!broadway && saveGpr14Address == 0) fmt::println("ERROR: __savegprlr_14 address is unspecified");
         if (!broadway && restFpr14Address == 0) fmt::println("ERROR: __restfpr_14 address is unspecified");

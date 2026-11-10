@@ -27,7 +27,8 @@ bool LoadGameImage(const std::filesystem::path& root, uint32_t& entry)
     }
     entry = Be32(&elf[24]);
     uint32_t shoff = Be32(&elf[32]);
-    uint16_t shnum = Be16(&elf[48]);
+    uint16_t shnum = Be16(&elf[48]), shstrndx = Be16(&elf[50]);
+    const char* shstr = (const char*)&elf[Be32(&elf[shoff + shstrndx * 40 + 16])];
     size_t loaded = 0;
     for (uint16_t i = 0; i < shnum; i++)
     {
@@ -35,9 +36,18 @@ bool LoadGameImage(const std::filesystem::path& root, uint32_t& entry)
         uint32_t type = Be32(sh + 4), flags = Be32(sh + 8), addr = Be32(sh + 12), off = Be32(sh + 16), size = Be32(sh + 20);
         if (type != 1 || !(flags & 2)) // PROGBITS + ALLOC
             continue;
-        memcpy(mem::Host(addr), &elf[off], size);
-        loaded += size;
-        if (addr >= mem::HOMES_BASE && addr < mem::HOMES_BASE + mem::HOMES_SIZE)
+        // Project+ fixed modules ("fixed:" prefix) are homed at their console heap address: only the
+        // pristine image is kept; the game loads the file there and OSLink resets it.
+        bool fixedModule = strncmp(shstr + Be32(sh), "fixed:", 6) == 0;
+        bool noLoad = strncmp(shstr + Be32(sh), "noload:", 7) == 0; // code-range filler (Gecko low memory)
+        if (noLoad)
+            continue;
+        if (!fixedModule)
+        {
+            memcpy(mem::Host(addr), &elf[off], size);
+            loaded += size;
+        }
+        if (fixedModule || (addr >= mem::HOMES_BASE && addr < mem::HOMES_BASE + mem::HOMES_SIZE))
             g_pristineModules.push_back({ addr, std::vector<uint8_t>(&elf[off], &elf[off] + size) });
     }
     std::printf("loader: %zu bytes from " PM_IMAGE ".elf, entry %08X\n", loaded, entry);

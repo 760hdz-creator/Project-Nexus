@@ -414,7 +414,7 @@ bool Recompiler::Recompile(
 
     auto printConditionalBranch = [&](bool not_, const std::string_view& cond)
         {
-            if (insn.operands[1] < fn.base || insn.operands[1] >= fn.base + fn.size)
+            if (!IsLocal(fn, insn.operands[1]))
             {
                 println("\tif ({}{}.{}) {{", not_ ? "!" : "", cr(insn.operands[0]), cond);
                 print("\t");
@@ -430,7 +430,7 @@ bool Recompiler::Recompile(
 
     auto printCtrBranch = [&](const std::string& cond, uint32_t target)
         {
-            if (target < fn.base || target >= fn.base + fn.size)
+            if (!IsLocal(fn, target))
             {
                 println("\tif ({}) {{", cond);
                 print("\t");
@@ -624,7 +624,7 @@ bool Recompiler::Recompile(
         break;
 
     case PPC_INST_B:
-        if (insn.operands[0] < fn.base || insn.operands[0] >= fn.base + fn.size)
+        if (!IsLocal(fn, insn.operands[0]))
         {
             printFunctionCall(insn.operands[0]);
             println("\treturn;");
@@ -646,7 +646,7 @@ bool Recompiler::Recompile(
             {
                 println("\tcase {}:", i);
                 auto label = switchTable->second.labels[i];
-                if (label < fn.base || label >= fn.base + fn.size)
+                if (!IsLocal(fn, label))
                 {
                     println("\t\t// ERROR: 0x{:X}", label);
                     fmt::println("ERROR: Switch case at {:X} is trying to jump outside function: {:X}", base, label);
@@ -1358,6 +1358,7 @@ bool Recompiler::Recompile(
         println("\t{}.so = ({}.u64 & 0x80000000) != 0;", xer(), r(insn.operands[0]));
         println("\t{}.ov = ({}.u64 & 0x40000000) != 0;", xer(), r(insn.operands[0]));
         println("\t{}.ca = ({}.u64 & 0x20000000) != 0;", xer(), r(insn.operands[0]));
+        println("\t{}.bc = {}.u32 & 0x7F;", xer(), r(insn.operands[0]));
         break;
 
     case PPC_INST_MULHW:
@@ -2466,7 +2467,7 @@ bool Recompiler::Recompile(
         break;
 
     case PPC_INST_MFXER:
-        println("\t{}.u64 = (uint32_t({}.so) << 31) | (uint32_t({}.ov) << 30) | (uint32_t({}.ca) << 29);", r(insn.operands[0]), xer(), xer(), xer());
+        println("\t{}.u64 = (uint32_t({}.so) << 31) | (uint32_t({}.ov) << 30) | (uint32_t({}.ca) << 29) | {}.bc;", r(insn.operands[0]), xer(), xer(), xer(), xer());
         break;
 
     case PPC_INST_MFCTR:
@@ -2797,14 +2798,288 @@ bool Recompiler::Recompile(
     return true;
 }
 
+// Gecko C2: the block runs in place of the site instruction, inside this function. Branches
+// between block words are local labels; the final word (0, the handler's `b site+4`) continues
+// at site + 4; `bl` into the block itself (the "get data address" idiom) is lr + goto;
+// absolute branches (ba/bla) target the game.
+bool Recompiler::EmitSplice(const Function& fn, uint32_t site, uint32_t end, const RecompilerSplice& sp,
+    std::unordered_map<uint32_t, RecompilerSwitchTable>::iterator& switchTable,
+    RecompilerLocalVariables& localVariables, CSRState& csrState)
+{
+    bool ok = true;
+    auto* labelSet = &spliceLabels;
+    println("\t// Gecko C2 at 0x{:X}: block 0x{:X} ({} words)", site, sp.block, sp.words.size());
+    auto toSitePlus4 = [&]()
+        {
+            if (site + 4 < end)
+                println("\tgoto loc_{:X};", site + 4);
+            else
+            {
+                auto next = image.symbols.find(site + 4);
+                if (next != image.symbols.end())
+                    println("\t{}(ctx, base);", next->name);
+                println("\treturn;");
+            }
+        };
+    const uint32_t blockEnd = sp.block + uint32_t(sp.words.size()) * 4;
+    for (size_t k = 0; k < sp.words.size(); k++)
+    {
+        const uint32_t at = sp.block + uint32_t(k) * 4;
+        const uint32_t* wp = &sp.words[k];
+        const uint32_t w = ByteSwap(*wp);
+        if (labelSet->count(at))
+        {
+            println("loc_{:X}:", at);
+            csrState = CSRState::Unknown;
+        }
+        if (k == sp.words.size() - 1 && w == 0)
+        {
+            toSitePlus4();
+            continue;
+        }
+        if (w == 0)
+        {
+            println("\t// padding");
+            continue;
+        }
+        ppc_insn insn;
+        ppc::Disassemble(wp, 4, at, insn);
+        const uint32_t op = PPC_OP(w);
+        if (op == PPC_OP_B && (w & 2))
+        {
+            // ba / bla: absolute game address (IBAT alias 0x00xxxxxx = 0x80xxxxxx)
+            uint32_t t = uint32_t(PPC_BI(w)) | 0x80000000;
+            insn.operands[0] = t;
+            if (w & 1)
+            {
+                if (!config.skipLr)
+                    println("\tctx.lr = 0x{:X};", at + 4);
+                auto sym = image.symbols.find(t);
+                if (sym != image.symbols.end() && sym->address == t)
+                    println("\t{}(ctx, base);", sym->name);
+                else
+                    println("\tPPC_CALL_INDIRECT_FUNC(0x{:X});", t);
+                csrState = CSRState::Unknown;
+            }
+            else
+            {
+                if (t == site + 4)
+                    toSitePlus4();
+                else if (IsLocal(fn, t))
+                    println("\tgoto loc_{:X};", t);
+                else
+                {
+                    auto sym = image.symbols.find(t);
+                    if (sym != image.symbols.end() && sym->address == t)
+                        println("\t{}(ctx, base);", sym->name);
+                    else
+                        println("\tPPC_CALL_INDIRECT_FUNC(0x{:X});", t);
+                    println("\treturn;");
+                }
+            }
+            continue;
+        }
+        if (op == PPC_OP_B && (w & 1))
+        {
+            uint32_t t = at + PPC_BI(w);
+            if (t >= sp.block && t < blockEnd)
+            {
+                println("\tctx.lr = 0x{:X};", at + 4);
+                println("\tgoto loc_{:X};", t);
+                continue;
+            }
+        }
+        if (op == PPC_OP_B && !(w & 1) && at + PPC_BI(w) == site + 4)
+        {
+            toSitePlus4();
+            continue;
+        }
+        if (w == 0x4E800021) // blrl: P+ "bl X; ... X: blrl" leaves lr = X + 4 (embedded data)
+        {
+            println("\t{{");
+            println("\t\tuint32_t target = ctx.lr;");
+            println("\t\tctx.lr = 0x{:X};", at + 4);
+            println("\t\tswitch (target) {{");
+            for (size_t j = 0; j < sp.words.size(); j++)
+            {
+                uint32_t wj = ByteSwap(sp.words[j]), aj = sp.block + uint32_t(j) * 4;
+                if (PPC_OP(wj) == PPC_OP_B && (wj & 3) == 1 && aj + PPC_BI(wj) >= sp.block && aj + PPC_BI(wj) < blockEnd)
+                    println("\t\tcase 0x{:X}: goto loc_{:X};", aj + 4, aj + 4);
+            }
+            println("\t\tdefault: PPC_CALL_INDIRECT_FUNC(target);");
+            println("\t\t}}");
+            println("\t}}");
+            csrState = CSRState::Unknown;
+            continue;
+        }
+        if (EmitSpliceRaw(fn, site, end, at, w, toSitePlus4))
+        {
+            if (op == PPC_OP_BC || (op == 31 && ((w >> 1) & 0x3FF) == 144))
+                csrState = CSRState::Unknown;
+            continue;
+        }
+        if (insn.opcode == nullptr && !IsBroadwayOnly(w))
+        {
+            println("\t// data {:08X}", w); // embedded data (Syringe tables, strings)
+            continue;
+        }
+        if (!Recompile(fn, at, insn, wp, switchTable, localVariables, csrState))
+        {
+            fmt::println("Unrecognized C2 instruction {:08X} at {:X} (site {:X})", w, at, site);
+            ok = false;
+        }
+    }
+    // A block that does not end in the placeholder falls through to site + 4.
+    if (ByteSwap(sp.words.back()) != 0)
+        toSitePlus4();
+    return ok;
+}
+
+// C2 block instructions the Xenon disassembler path does not cover (Broadway/32-bit asm written
+// by hand for Project+): every bc form, CR logic, lswi/stswi/lswx/stswx, mtcrf, fctiw. Registers
+// are ctx fields (the P+ config keeps no locals).
+bool Recompiler::EmitSpliceRaw(const Function& fn, uint32_t site, uint32_t end, uint32_t at, uint32_t w,
+    const std::function<void()>& toSitePlus4)
+{
+    const uint32_t op = w >> 26, xo = (w >> 1) & 0x3FF;
+    const uint32_t d = (w >> 21) & 31, a = (w >> 16) & 31, b = (w >> 11) & 31;
+    static constexpr const char* crBits[] = { "lt", "gt", "eq", "so" };
+    auto bit = [&](uint32_t n) { return fmt::format("ctx.cr{}.{}", n / 4, crBits[n % 4]); };
+    auto ea = [&](const std::string& off) { return a ? fmt::format("(ctx.r{}.u32 + {})", a, off) : off; };
+
+    if (op == PPC_OP_BC)
+    {
+        const uint32_t bo = d, bi = a;
+        uint32_t target = uint32_t(PPC_BD(w)) + ((w & 2) ? 0 : at);
+        if (w & 2)
+            target |= 0x80000000;
+        std::string cond;
+        if (!(bo & 4))
+        {
+            println("\t--ctx.ctr.u64;");
+            cond = fmt::format("(ctx.ctr.u32 {} 0)", (bo & 2) ? "==" : "!=");
+        }
+        if (!(bo & 16))
+            cond += fmt::format("{}({}{})", cond.empty() ? "" : " && ", (bo & 8) ? "" : "!", bit(bi));
+        if (cond.empty())
+            cond = "true";
+        println("\tif ({}) {{", cond);
+        if (w & 1)
+        {
+            println("\t\tctx.lr = 0x{:X};", at + 4);
+            auto sym = image.symbols.find(target);
+            if (sym != image.symbols.end() && sym->address == target)
+                println("\t\t{}(ctx, base);", sym->name);
+            else
+                println("\t\tPPC_CALL_INDIRECT_FUNC(0x{:X});", target);
+        }
+        else if (target == site + 4 && site + 4 >= end)
+        {
+            toSitePlus4();
+        }
+        else if (IsLocal(fn, target))
+        {
+            println("\t\tgoto loc_{:X};", target);
+        }
+        else
+        {
+            auto sym = image.symbols.find(target);
+            if (sym != image.symbols.end() && sym->address == target)
+                println("\t\t{}(ctx, base);", sym->name);
+            else
+                println("\t\tPPC_CALL_INDIRECT_FUNC(0x{:X});", target);
+            println("\t\treturn;");
+        }
+        println("\t}}");
+        return true;
+    }
+    if (op == 19 && xo == 0) // mcrf
+    {
+        println("\tctx.cr{} = ctx.cr{};", d >> 2, a >> 2);
+        return true;
+    }
+    if (op == 19)
+    {
+        const char* expr = nullptr;
+        switch (xo)
+        {
+        case 33: expr = "!({} | {})"; break;   // crnor
+        case 129: expr = "{} & !{}"; break;    // crandc
+        case 193: expr = "{} ^ {}"; break;     // crxor
+        case 225: expr = "!({} & {})"; break;  // crnand
+        case 257: expr = "{} & {}"; break;     // crand
+        case 289: expr = "!({} ^ {})"; break;  // creqv
+        case 417: expr = "{} | !{}"; break;    // crorc
+        case 449: expr = "{} | {}"; break;     // cror
+        }
+        if (!expr)
+            return false;
+        println("\t{} = {};", bit(d), fmt::format(fmt::runtime(expr), bit(a), bit(b)));
+        return true;
+    }
+    if (op == 31 && (xo == 597 || xo == 725 || xo == 533 || xo == 661)) // lswi stswi lswx stswx
+    {
+        const bool load = xo == 597 || xo == 533, imm = xo == 597 || xo == 725;
+        std::string addr = imm ? ea("0") : (a ? fmt::format("(ctx.r{}.u32 + ctx.r{}.u32)", a, b) : fmt::format("ctx.r{}.u32", b));
+        std::string count = imm ? std::to_string(b ? b : 32) : "ctx.xer.bc";
+        println("\t{{");
+        println("\t\tuint32_t sa = {}, sn = {}, sr = {};", addr, count, d);
+        println("\t\tuint64_t* regs[32] = {{ {} }};", [] {
+            std::string s;
+            for (int i = 0; i < 32; i++)
+                s += fmt::format("{}&ctx.r{}.u64", i ? ", " : "", i);
+            return s;
+        }());
+        if (load)
+        {
+            println("\t\tfor (uint32_t i = 0; i < sn; i++) {{");
+            println("\t\t\tif ((i & 3) == 0) *regs[sr] = 0;");
+            println("\t\t\t*regs[sr] |= uint64_t(PPC_LOAD_U8(sa + i)) << (24 - 8 * (i & 3));");
+            println("\t\t\tif ((i & 3) == 3) sr = (sr + 1) & 31;");
+            println("\t\t}}");
+        }
+        else
+        {
+            println("\t\tfor (uint32_t i = 0; i < sn; i++) {{");
+            println("\t\t\tPPC_STORE_U8(sa + i, uint8_t(*regs[sr] >> (24 - 8 * (i & 3))));");
+            println("\t\t\tif ((i & 3) == 3) sr = (sr + 1) & 31;");
+            println("\t\t}}");
+        }
+        println("\t}}");
+        return true;
+    }
+    if (op == 31 && xo == 144) // mtcrf
+    {
+        const uint32_t fxm = (w >> 12) & 0xFF;
+        for (uint32_t i = 0; i < 8; i++)
+        {
+            if (!(fxm & (0x80 >> i)))
+                continue;
+            for (uint32_t k = 0; k < 4; k++)
+                println("\tctx.cr{}.{} = (ctx.r{}.u32 >> {}) & 1;", i, crBits[k], d, 31 - (i * 4 + k));
+        }
+        return true;
+    }
+    if (op == 63 && xo == 14) // fctiw (round to nearest; FPSCR RN is never changed by the game)
+    {
+        println("\tctx.f{}.s64 = int32_t(std::clamp(std::nearbyint(ctx.f{}.f64), -2147483648.0, 2147483647.0));", d, b);
+        return true;
+    }
+    return false;
+}
+
 bool Recompiler::Recompile(const Function& fn)
 {
     auto base = fn.base;
     auto end = base + fn.size;
     auto* data = (uint32_t*)image.Find(base);
+    static uint32_t spliceOnly[1] = {};
+    if (data == nullptr && fn.size == 4 && config.splices.count(base))
+        data = spliceOnly; // Gecko custom function in bss: the body is the C2 block alone
 
-    static std::unordered_set<size_t> labels;
+    auto& labels = spliceLabels;
     labels.clear();
+    spliceRanges.clear();
 
     // Broadway: registers loaded with `lis rX,0xCC01` anywhere in the function (WGPIPE base).
     wgpipeRegs.reset();
@@ -2832,6 +3107,30 @@ bool Recompiler::Recompile(const Function& fn)
         {
             for (auto label : switchTable->second.labels)
                 labels.emplace(label);
+        }
+
+        // Gecko C2 block inlined here: its own branch targets, and the return to site + 4.
+        auto splice = config.splices.find(uint32_t(addr));
+        if (splice != config.splices.end())
+        {
+            const auto& sp = splice->second;
+            spliceRanges.emplace_back(sp.block, sp.block + uint32_t(sp.words.size()) * 4);
+            for (size_t k = 0; k < sp.words.size(); k++)
+            {
+                uint32_t w = ByteSwap(sp.words[k]), at = sp.block + uint32_t(k) * 4;
+                if (w & 2)
+                    continue; // absolute (ba/bla/bca): a game address
+                if (PPC_OP(w) == PPC_OP_B)
+                {
+                    labels.emplace(at + PPC_BI(w));
+                    if (w & 1)
+                        labels.emplace(at + 4); // return point of a bl into the block
+                }
+                else if (PPC_OP(w) == PPC_OP_BC)
+                    labels.emplace(at + PPC_BD(w));
+            }
+            if (addr + 4 < end)
+                labels.emplace(addr + 4);
         }
 
         if (config.jumpTargets.count(uint32_t(addr)))
@@ -2938,6 +3237,16 @@ bool Recompiler::Recompile(const Function& fn)
 
         if (switchTable == config.switchTables.end())
             switchTable = config.switchTables.find(base);
+
+        auto splice = config.splices.find(base);
+        if (splice != config.splices.end())
+        {
+            if (!EmitSplice(fn, base, end, splice->second, switchTable, localVariables, csrState))
+                allRecompiled = false;
+            base += 4; // the site instruction itself is replaced by the branch to the block
+            ++data;
+            continue;
+        }
 
         ppc::Disassemble(data, 4, base, insn);
 

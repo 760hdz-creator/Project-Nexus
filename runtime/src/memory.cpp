@@ -72,11 +72,12 @@ namespace mem
             && Commit(HOMES_BASE, HOMES_SIZE)
             && Commit(FUNC_TABLE_BASE, funcTableSize)
             && Commit(LOCKED_CACHE, LOCKED_CACHE_SIZE)
-            // Hardware register pages as plain RAM: SDK code that is not HLE'd reads 0 instead of
+            // Hardware register window as plain RAM: SDK code that is not HLE'd reads 0 instead of
             // faulting. Real behaviour lives in the HLE layer (VI/DVD/IOS/AX/SI by function name).
-            && Commit(0xCC000000, 0x10000)
-            && Commit(0xCD000000, 0x10000)
-            && Commit(0xCD800000, 0x10000);
+            // The whole 0xCC000000-0xCDFFFFFF window: on console a stray uncached pointer there does
+            // not fault either (P+ hooks dereference 0xCCCCCCCC, the MEM1 arena fill, before their
+            // module loads).
+            && Commit(0xCC000000, 0x02000000);
         // The write-gather pipe (0xCC008000) must only be reached through the recompiler's
         // PpcWgpipeWrite* routing; a store that slips past it would silently drop GX bytes.
         // Read-only makes it fault, and the crash handler names the generated code line.

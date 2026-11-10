@@ -6,6 +6,7 @@
 #include <filesystem>
 #include "ppc_recomp_shared.h"
 #include "memory.h"
+#include "hle/gecko.h"
 #include "loader.h"
 #include "guest_call.h"
 #include "scheduler.h"
@@ -156,11 +157,35 @@ int main(int argc, char** argv)
     size_t mapped = 0;
     for (size_t i = 0; PPCFuncMappings[i].host != nullptr; i++, mapped++)
         PPC_LOOKUP_FUNC(mem::base, PPCFuncMappings[i].guest) = PPCFuncMappings[i].host;
+    gecko::Install();
     std::printf("function table: %zu entries\n", mapped);
+    // PM_MISSING_FUNC=1: empty function-table slots report the call (ctr, lr) instead of jumping to 0.
+    if (std::getenv("PM_MISSING_FUNC"))
+    {
+        for (uint64_t a = PPC_CODE_BASE; a < PPC_CODE_BASE + PPC_CODE_SIZE; a += 4)
+        {
+            auto& slot = PPC_LOOKUP_FUNC(mem::base, uint32_t(a));
+            if (!slot)
+                slot = [](PPCContext& ctx, uint8_t*) {
+                    std::fprintf(stderr, "*** call to a guest address with no function: ctr=%08X lr=%08llX r12=%08X\n",
+                        ctx.ctr.u32, (unsigned long long)ctx.lr, ctx.r12.u32);
+                    std::abort();
+                };
+        }
+    }
 
     HANDLE mainThread = nullptr;
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &mainThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
     StartWatchdog(mainThread);
+
+    // PM_WATCH_PAGE=<guest hex>: make that 4 KB page read-only; the first guest write crashes with its location.
+    if (const char* w = std::getenv("PM_WATCH_PAGE"))
+    {
+        DWORD old;
+        uint32_t page = uint32_t(std::strtoul(w, nullptr, 16)) & ~0xFFFu;
+        VirtualProtect(mem::Host(page), 0x1000, PAGE_READONLY, &old);
+        std::printf("watching guest page %08X\n", page);
+    }
 
     g_mainCtx = {};
     g_mainCtx.fpscr.csr = g_mainCtx.fpscr.getcsr(); // keep host FP exceptions masked (zero csr unmasks all)

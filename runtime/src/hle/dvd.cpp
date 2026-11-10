@@ -187,6 +187,11 @@ HLE(DVDConvertPathToEntrynum)
     {
         std::string key = Lower(path[0] == '/' ? path : "/" + path);
         auto it = pfByPath.find(key);
+        // P+'s file hook sees the name before the game localizes it (common2.pac, not
+        // common2_en.pac): a localized path falls back to the pf file without the suffix.
+        size_t dot = key.rfind('.');
+        if (it == pfByPath.end() && dot != std::string::npos && dot >= 3 && key.compare(dot - 3, 3, "_en") == 0)
+            it = pfByPath.find(key.substr(0, dot - 3) + key.substr(dot));
         if (it != pfByPath.end())
         {
             ctx.r3.s64 = PF_ENTRY_BASE + it->second;

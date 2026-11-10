@@ -22,6 +22,14 @@ struct RecompilerMidAsmHook
     bool afterInstruction = false;
 };
 
+// Gecko C2 insert (Project+): `words` (raw big-endian, as in the image) run in place of the
+// instruction at the site; they live at guest address `block` (the code list in RAM).
+struct RecompilerSplice
+{
+    uint32_t block;
+    std::vector<uint32_t> words;
+};
+
 struct RecompilerConfig
 {
     std::string directoryPath;
@@ -55,6 +63,7 @@ struct RecompilerConfig
     bool broadway = false; // Wii target: no VMX save/restore helpers, paired singles enabled
     std::unordered_set<uint32_t> jumpTargets; // switch jump-table entries (bctr targets)
     std::unordered_map<uint32_t, uint32_t> farBranches; // b/bl address -> target (pre-linked REL24 out of range)
+    std::unordered_map<uint32_t, RecompilerSplice> splices; // site -> C2 block inlined there
 
     void Load(const std::string_view& configFilePath);
 };

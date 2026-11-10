@@ -5,6 +5,7 @@
 #include "../guest_call.h"
 #include "../scheduler.h"
 #include "../memory.h"
+#include "gecko.h"
 
 namespace vi
 {
@@ -26,7 +27,7 @@ HLE(VIWaitForRetrace)
 HLE(VISetPreRetraceCallback) { uint32_t old = vi::preCallback; vi::preCallback = ctx.r3.u32; ctx.r3.u64 = old; }
 HLE(VISetPostRetraceCallback) { uint32_t old = vi::postCallback; vi::postCallback = ctx.r3.u32; ctx.r3.u64 = old; }
 HLE(VIGetRetraceCount) { ctx.r3.u64 = vi::retraceCount; }
-HLE(VISetNextFrameBuffer) { vi::nextFrameBuffer = ctx.r3.u32; }
+HLE(VISetNextFrameBuffer) { vi::nextFrameBuffer = ctx.r3.u32; gecko::OnRetraceHookSlot(); }
 HLE(VIConfigure) { vi::renderMode = ctx.r3.u32; }
 HLE(VISetBlack) { vi::black = ctx.r3.u32 != 0; }
 HLE(VIGetCurrentLine) { ctx.r3.u64 = 0; }

@@ -8,6 +8,7 @@ functions_file_path = "../assets/pplus.functions.toml"
 far_branch_file_path = "../assets/pplus.branches.bin"
 jump_target_file_path = "../assets/pplus.jumptargets.bin"
 out_directory_path = "../generated_pplus"
+splice_file_path = "../assets/pplus.splices.bin"
 
 # Optimizations off until the recomp runs.
 skip_lr = false

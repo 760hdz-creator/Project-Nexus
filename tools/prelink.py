@@ -187,6 +187,21 @@ def main():
         for p in sorted(overlay.glob("*.rel")):
             if p.stem not in vanilla_names:
                 sources.append((p.stem, p.read_bytes(), None, False))
+    # --extra <dir>: RELs with module IDs of their own (Syringe sy_core.rel from P+ common2.pac,
+    # pf/plugins), each the primary of its ID.
+    if "--extra" in sys.argv:
+        for p in sorted(Path(sys.argv[sys.argv.index("--extra") + 1]).glob("*.rel")):
+            sources.append((p.stem, p.read_bytes(), None, True))
+
+    # --fixed ID=HDR:BSS,... : modules that sit at a fixed heap address on console (Project+ OverlayCommon):
+    # home = console address (header + section file offset, bss at the console bss address), so
+    # Gecko codes and P+ asm constants that use console addresses hit the code that runs.
+    fixed = {}
+    if "--fixed" in sys.argv:
+        for item in sys.argv[sys.argv.index("--fixed") + 1].split(","):
+            mid_s, addrs = item.split("=")
+            hdr_s, bss_s = addrs.split(":")
+            fixed[int(mid_s)] = (int(hdr_s, 16), int(bss_s, 16))
 
     modules = {}  # name -> rel
     primary = {}  # module id -> name
@@ -200,15 +215,20 @@ def main():
                 raise SystemExit(f"{name}: {len(present)} non-empty sections vs {len(split_secs)} in splits")
         else:
             split_secs = [(".text" if s["exec"] else f".data{s['index']}", "code" if s["exec"] else "data", SECTION_ALIGN) for s in present]
+        fix = fixed.get(parse_rel(raw)["id"]) if is_primary else None
         for s, (sname, stype, salign) in zip(present, split_secs):
             if s["exec"] != (stype == "code"):
                 raise SystemExit(f"{name}: section {s['index']} exec={s['exec']} but splits says {sname} {stype}")
             s["name"] = sname
             s["bss"] = s["file_off"] == 0
+            s["data"] = None if s["bss"] else bytearray(raw[s["file_off"]:s["file_off"] + s["size"]])
+            if fix:
+                s["home"] = fix[1] if s["bss"] else fix[0] + s["file_off"]
+                continue
             cursor = align_up(cursor, max(salign, SECTION_ALIGN))
             s["home"] = cursor
-            s["data"] = None if s["bss"] else bytearray(raw[s["file_off"]:s["file_off"] + s["size"]])
             cursor += s["size"]
+        rel["fixed"] = bool(fix)
         cursor = align_up(cursor, 0x1000)
         rel["name"] = name
         rel["raw"] = raw
@@ -265,6 +285,8 @@ def main():
                     rel24_targets.add(S)
                 counts[rtype] = counts.get(rtype, 0) + 1
 
+    gecko = apply_gecko(dol, modules) if "--gecko" in sys.argv else None
+
     # --- function list from decomp symbols ---
     funcs = {}
     for s in read_symbols(cfg / "symbols.txt"):
@@ -285,6 +307,47 @@ def main():
         for s in read_symbols(rel["rel_dir"] / "symbols.txt"):
             if s["type"] == "function" and s["size"]:
                 funcs[by_name[s["section"]]["home"] + s["addr"]] = s["size"]
+
+    import bisect
+    if gecko:
+        # C0 blocks are not recompiled yet: .gecko is data (beyond the function table's code range).
+        for site in gecko["stubs"]:
+            funcs[site] = 4
+        fstarts = sorted(funcs)
+
+        def func_of(a):
+            i = bisect.bisect_right(fstarts, a) - 1
+            return fstarts[i] if i >= 0 and fstarts[i] <= a < fstarts[i] + funcs[fstarts[i]] else None
+        gecko_jumps = set()
+        funcs.setdefault(0x800018A8, 4)  # codehandler: the runtime defines sub_800018A8 (Gecko engine)
+        for t, size in gecko["embedded"].items():
+            funcs.setdefault(t, size)
+        print(f"gecko: {len(gecko['embedded'])} embedded asm snippets")
+        for t, block_end in gecko["calls"].items():
+            if block_end is not None:
+                funcs.setdefault(t, block_end - t)  # code inside a block, called as a function
+            elif func_of(t) not in (None, t):
+                rel24_targets.add(t)  # mid-function (P+ code written into DOL text): split there
+            elif t not in funcs and func_of(t) is None:
+                nxt = min([f for f in fstarts if f > t] + [t + 0x1000])
+                funcs[t] = nxt - t  # P+ code in a gap of DOL text (.init padding): up to the next function
+                print(f"gecko: call target {t:08X} outside known code: function of 0x{nxt - t:X} bytes")
+        for site, t in gecko["jumps"]:
+            f = func_of(t)
+            if f not in (None, t) and (site is None or func_of(site) != f):
+                rel24_targets.add(t)  # b from a block into another function's body: split there
+        for site, t, is_call in gecko["ctr_branches"]:
+            block_end = next((e for s_, e in gecko["blocks"] if s_ <= t < e), None)
+            if block_end is not None:
+                funcs.setdefault(t, block_end - t)  # bctrl into code inside a block
+                continue
+            f = func_of(t)
+            if f is None or f == t:
+                continue
+            if not is_call and func_of(site) == f:
+                gecko_jumps.add(t)  # bctr back into the hooked function: a label
+            else:
+                rel24_targets.add(t)  # mid-function call / cross-function jump: split there (below)
 
     import bisect
     # --- MWCC register save/restore entry points (_savegpr_N etc. are labels inside one function) ---
@@ -383,6 +446,8 @@ def main():
                 raise SystemExit(f"jump table {addr:08X}[{k}] -> {t:08X} not inside a function")
             jump_targets.add(t)
     jump_targets |= discovered_jumps
+    if gecko:
+        jump_targets |= gecko_jumps
     # --- relocated b/bl into the middle of a function (Project+ code entering vanilla functions
     # past their prologue): split there; the recompiler emits a fall-through call ---
     if overlay:
@@ -443,7 +508,30 @@ def main():
     for mid, rel in by_home:
         for s in rel["sections"]:
             if s["size"] and not s["bss"]:
-                elf_secs.append((f"{rel['name']}{s['name']}", s["home"], s["data"], s["exec"]))
+                # "fixed:" sections live in the game heap: the loader keeps them as pristine images only.
+                elf_secs.append((f"{'fixed:' if rel.get('fixed') else ''}{rel['name']}{s['name']}", s["home"], s["data"], s["exec"]))
+    if gecko:
+        # Code lists at their RAM addresses for the recompiler; the game/engine loads them at run time
+        # (RSBE01 sits in DOL .bss, which __start clears).
+        elf_secs.append(("noload:.gecko", GECKO_GCT_BASE, gecko["gct"], False))
+        elf_secs.append(("noload:.boost", GECKO_BOOST_BASE, gecko["boost"], False))
+        for addr, data in sorted(gecko["code_writes"].items()):
+            host = next((sd for sd in dol["sections"] if sd["addr"] <= addr < sd["addr"] + len(sd["data"])), None)
+            if host is not None:  # inside a DOL data section: patch its bytes (no overlapping section)
+                o = addr - host["addr"]
+                host["data"][o:o + len(data)] = data[:len(host["data"]) - o]
+            else:
+                elf_secs.append((f"noload:.gecko_code_{addr:08X}", addr, bytearray(data), False))
+        # Code range (function table) starts at the codehandler (0x800018A8, the runtime registers
+        # the host Gecko engine there; spliced Syringe hooks bctrl to it) and covers custom functions
+        # P+ builds below the DOL (0x80003FF0). "noload:" = not copied into RAM.
+        lo = min([0x80001800] + [a & ~0x1F for a in gecko["stubs"]])
+        elf_secs.insert(0, ("noload:.gecko_low", lo, bytearray(0x80004000 - lo), True))
+        with open(out.with_suffix(".splices.bin"), "wb") as f:
+            f.write(struct.pack(">I", len(gecko["splices"])))
+            for site, blk, words in gecko["splices"]:
+                f.write(struct.pack(">3I", site, blk, len(words)))
+                f.write(b"".join(struct.pack(">I", w) for w in words))
     write_elf(out, elf_secs, dol["entry"])
 
     layout = {"home_base": HOME_BASE, "home_end": cursor, "dol_bss": list(dol["bss"]), "entry": dol["entry"], "modules": []}
@@ -482,6 +570,189 @@ def main():
 
     print(f"jump_tables={len(tables)} jump_targets={len(jump_targets)} far_branches={len(FAR_BRANCHES)} modules={len(modules)} home=0x{HOME_BASE:08X}-0x{cursor:08X} functions={len(funcs)} "
           f"elf_sections={len(elf_secs)} relocs={dict(sorted(counts.items()))}")
+
+
+GECKO_GCT_BASE = 0x80566528   # RSBE01.GCT in guest RAM, console address (GCTRealMate.ini -b; gecko.cpp GCT_BASE)
+GECKO_BOOST_BASE = 0x80550010  # BOOST.GCT (MultiGCT)
+
+
+def apply_gecko(dol, modules):
+    """--gecko <record.txt> <dir with RSBE01.GCT, BOOST.GCT>: code patches the runtime Gecko engine saw
+    (PM_GECKO_RECORD) become part of the image: single-valued writes into code are applied to the
+    bytes, C6 branches too, C2 inserts go to <out>.splices.bin for the recompiler to inline at the
+    site. RSBE01.GCT becomes an image section at its runtime address so its C0 blocks can be
+    recompiled as functions."""
+    i = sys.argv.index("--gecko")
+    rec_path, gct_dir = Path(sys.argv[i + 1]), Path(sys.argv[i + 2])
+    import gct as gctmod
+    rsbe = (gct_dir / "RSBE01.GCT").read_bytes()
+    boost = (gct_dir / "BOOST.GCT").read_bytes()
+
+    def gct_words(blk, n):
+        for base, data in ((GECKO_GCT_BASE, rsbe), (GECKO_BOOST_BASE, boost)):
+            if base <= blk and blk + n * 4 <= base + len(data):
+                return [u32(data, blk - base + k * 4) for k in range(n)]
+        raise SystemExit(f"gecko: block {blk:08X} not in a code list")
+
+    # Code ranges: DOL text + fixed modules' exec sections (console addresses).
+    code = [(s["addr"], s["data"]) for s in dol["sections"] if s["code"]]
+    code += [(s["home"], s["data"]) for r in modules.values() if r.get("fixed") for s in r["sections"]
+             if s["size"] and s["exec"] and not s["bss"]]
+
+    def locate(a):
+        for base, data in code:
+            if base <= a < base + len(data):
+                return data, a - base
+        return None, 0
+
+    writes, c2, c6 = {}, {}, {}
+    for line in rec_path.read_text().splitlines():
+        f = line.split()
+        if f[0] == "W":
+            writes.setdefault(int(f[1], 16), set()).add((int(f[2]), int(f[3], 16)))
+        elif f[0] == "C2":
+            site, blk = int(f[1], 16), int(f[2], 16)
+            if 0x83F00000 <= blk < 0x83F00000 + len(rsbe):  # recorded with the old host-chosen base
+                blk += GECKO_GCT_BASE - 0x83F00000
+            order = (0 if blk >= GECKO_GCT_BASE else 1, blk)  # run order: RSBE01, then BOOST (MultiGCT)
+            if site not in c2 or order > c2[site][0]:
+                c2[site] = (order, blk, int(f[3]))
+        elif f[0] == "C6":
+            c6[int(f[1], 16)] = int(f[2], 16)
+
+    applied = dynamic = outside = 0
+    patched_branches = []  # b/bl P+ wrote into game code
+    for a, vals in sorted(writes.items()):
+        if len(vals) != 1 or a in c2:
+            dynamic += 1  # several values (Hooktype slots) or covered by a C2: stays a runtime write
+            continue
+        (n, v), = vals
+        data, off = locate(a)
+        if data is None:
+            outside += 1
+            continue
+        data[off:off + n] = v.to_bytes(4, "big")[4 - n:]
+        applied += 1
+        if n == 4 and v >> 26 == 18 and not v & 2:
+            patched_branches.append((a, v))
+    for a, t in c6.items():
+        data, off = locate(a)
+        if data is not None:
+            data[off:off + 4] = (0x48000000 | ((t - a) & 0x03FFFFFC)).to_bytes(4, "big")
+
+    # A C2 outside code makes a custom function at the site (P+ "HOOK @ $80003FF0" + `bla 0x3FF0`,
+    # slots in DOL data/bss): it becomes a one-word function whose body is the spliced block.
+    splices, stubs = [], []
+    for site, (_, blk, lines) in sorted(c2.items()):
+        if locate(site)[0] is None:
+            stubs.append(site)
+        splices.append((site, blk, gct_words(blk, lines * 2)))
+
+    # Constant indirect branches in the blocks: `lis rX,hi; ori|addi rX,rX,lo; mtctr rX; bctr(l)`.
+    # P+ asm enters game code mid-function: bctrl calls (gfFileIO::readFile +0x208) need a function
+    # start there; a bctr back into the hooked function is a jump (label via the jump-target list).
+    ctr_branches = []  # (site, target, is_call)
+    for site, _, words in splices:
+        for k in range(len(words) - 3):
+            w0, w1, w2, w3 = words[k:k + 4]
+            x = (w0 >> 21) & 31
+            if w0 >> 26 != 15 or (w0 >> 16) & 31 != 0:  # lis rX,hi
+                continue
+            if (w1 >> 26) not in (24, 14) or (w1 >> 21) & 31 != x or (w1 >> 16) & 31 != x:
+                continue
+            if w2 != (0x7C0903A6 | (x << 21)) or w3 not in (0x4E800420, 0x4E800421):
+                continue
+            lo = w1 & 0xFFFF
+            if w1 >> 26 == 14 and lo & 0x8000:
+                lo -= 0x10000
+            t = (((w0 & 0xFFFF) << 16) + lo) & 0xFFFFFFFF if w1 >> 26 == 14 else ((w0 & 0xFFFF) << 16) | lo
+            ctr_branches.append((site, t, w3 == 0x4E800421))
+    # Relative bl from a block: GCTRealMate assembled the lists for their console addresses, so
+    # targets are game functions, code P+ wrote into DOL text, or code inside another block.
+    # Code P+ writes as data ("CODE @ $805A7A00" = 06 string write into bss): recompiled from the
+    # written bytes when called (the engine puts the same bytes in RAM at run time).
+    written = []  # (addr, bytes)
+    for name in ("RSBE01.GCT", "BOOST.GCT"):
+        for ct, po, a, v, off, raw in gctmod.codes(gct_dir / name)[0]:
+            if ct == 0x06 and not po:
+                written.append((0x80000000 | (a & 0x1FFFFFF), bytes(raw[8:8 + v])))
+    blocks = [(blk, blk + len(words) * 4) for _, blk, words in splices]
+    calls, code_writes = {}, {}  # call target -> end of the code holding it (None: game code)
+    work = [(blk, words, site) for site, blk, words in splices]
+    jumps = []  # (site or None, target): b out of a block / written code into game code
+    # A b/bl written into game code that leaves the code ranges (custom code in bss): a call target.
+    for a, v in patched_branches:
+        d = v & 0x03FFFFFC
+        d -= 0x04000000 if d & 0x02000000 else 0
+        if v & 1 or locate((a + d) & 0xFFFFFFFF)[0] is None:
+            work.append((a, [v | 1], None))
+        else:
+            jumps.append((a, (a + d) & 0xFFFFFFFF))  # b into another function's body: split (below)
+    while work:
+        blk, words, wsite = work.pop()
+        for k, w in enumerate(words):
+            if w >> 26 != 18 or w & 2:
+                continue
+            d = w & 0x03FFFFFC
+            d -= 0x04000000 if d & 0x02000000 else 0
+            t = (blk + k * 4 + d) & 0xFFFFFFFF
+            if blk <= t < blk + len(words) * 4:
+                continue
+            if not w & 1:
+                jumps.append((wsite, t))
+                continue
+            if t in calls:
+                continue
+            calls[t] = next((e for s_, e in blocks if s_ <= t < e), None)
+            if calls[t] is None and locate(t)[0] is None:
+                for addr, data in written:
+                    if addr <= t < addr + len(data):
+                        code_writes[addr] = data
+                        calls[t] = addr + len(data)
+                        blocks.append((addr, addr + len(data)))
+                        work.append((addr, [u32(data, i) for i in range(0, len(data) - 3, 4)], None))
+                        break
+    # Asm snippets embedded in the lists as data (`46/4E` ba/po = next line + offset over a `66`
+    # goto): P+ stores their address in tables and calls them indirectly. Code = words up to a blr.
+    embedded = {}
+    for name, gbase, gdata in (("RSBE01.GCT", GECKO_GCT_BASE, rsbe), ("BOOST.GCT", GECKO_BOOST_BASE, boost)):
+        for ct, po, a, v, off, raw in gctmod.codes(gct_dir / name)[0]:
+            if ct not in (0x46, 0x4E):
+                continue
+            rel = a & 0xFFFF
+            rel -= 0x10000 if rel & 0x8000 else 0
+            t = off + 8 + rel
+            for k in range(t, min(t + 0x400, len(gdata) - 3), 4):
+                w = u32(gdata, k)
+                if w == 0x4E800020:
+                    embedded[gbase + t] = k + 4 - t
+                    break
+                if w == 0 or w >> 26 in (0, 1, 5, 6, 9, 22, 56, 57, 58, 60, 61, 62):
+                    break  # not code
+    # Every "CODE @ $addr" (06 write) outside the code ranges that holds a blr: functions at its
+    # start and after each blr (P+ packs several there and calls them through pointers too).
+    for addr, data in written:
+        if locate(addr)[0] is not None or len(data) < 8:
+            continue
+        words = [u32(data, i) for i in range(0, len(data) - 3, 4)]
+        if 0x4E800020 not in words:
+            continue
+        start = 0
+        for k, w in enumerate(words):
+            if w == 0x4E800020:
+                if start is not None:
+                    embedded.setdefault(addr + start * 4, (k + 1 - start) * 4)
+                start = k + 1 if k + 1 < len(words) and words[k + 1] != 0 else None
+        code_writes.setdefault(addr, data)
+    c0 = {}
+    for ct, po, a, v, off, raw in gctmod.codes(gct_dir / "RSBE01.GCT")[0]:
+        if ct == 0xC0:
+            c0[GECKO_GCT_BASE + off + 8] = v * 8
+    print(f"gecko: {applied} code writes applied ({dynamic} runtime-only, {outside} outside code), "
+          f"{len(c6)} C6, {len(splices)} C2 splices ({len(stubs)} custom functions), {len(c0)} C0 functions")
+    return {"splices": splices, "c0": c0, "gct": bytearray(rsbe), "boost": bytearray(boost), "stubs": stubs,
+            "ctr_branches": ctr_branches, "calls": calls, "code_writes": code_writes, "jumps": jumps,
+            "blocks": blocks, "embedded": embedded}
 
 
 def write_elf(path, secs, entry):

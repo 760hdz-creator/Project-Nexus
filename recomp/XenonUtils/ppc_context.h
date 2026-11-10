@@ -162,6 +162,7 @@ struct PPCXERRegister
     uint8_t so;
     uint8_t ov;
     uint8_t ca;
+    uint8_t bc; // string byte count (lswx/stswx), bits 25-31
 };
 
 struct PPCCRRegister
