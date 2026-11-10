@@ -49,3 +49,5 @@ endforeach()
 target_precompile_headers(projectm PRIVATE "${GENERATED}/ppc_recomp_shared.h")
 
 set_source_files_properties(res/projectm.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico")
+
+

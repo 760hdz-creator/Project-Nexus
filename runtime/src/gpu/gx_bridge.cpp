@@ -24,6 +24,7 @@
 #include <windows.h>
 
 extern "C" void GXCallDisplayList(const void* data, uint32_t nbytes); // Aurora (host)
+extern "C" uint64_t pm_aurora_draws(int which);
 extern "C" void VIConfigure(const void* rm);                           // Aurora (host)
 // Aurora readback (include/dolphin/gx/GXAurora.h)
 struct AuroraReadbackDest { uint64_t key; void* dest; uint32_t size; uint8_t found; };
@@ -195,9 +196,23 @@ namespace
         return c[real];
     }
 
+    // BP shadow with the hardware write mask (reg 0xFE masks the next BP write only).
+    // Aurora applies masks too, but we consume some registers ourselves, so masks are resolved
+    // here and Aurora always receives full values.
+    uint32_t bpShadow[256] = {};
+    uint32_t bpMask = 0xFFFFFF;
+
     void HandleBP(uint32_t v)
     {
         uint32_t reg = v >> 24;
+        if (reg == 0xFE)
+        {
+            bpMask = v & 0xFFFFFF;
+            return;
+        }
+        v = (reg << 24) | (((bpShadow[reg] & ~bpMask) | (v & bpMask)) & 0xFFFFFF);
+        bpMask = 0xFFFFFF;
+        bpShadow[reg] = v;
         if ((reg >= 0x80 && reg <= 0x9B) || (reg >= 0xA0 && reg <= 0xBB))
         {
             uint32_t idx = reg & 0x1F, map = (idx & 3) + (reg >= 0xA0 ? 4 : 0);
@@ -235,6 +250,41 @@ namespace
             uint32_t w = Bits(copySize, 0, 10) + 1, h = Bits(copySize, 10, 10) + 1;
             if (Bits(v, 14, 1))
             {
+                if (std::getenv("PM_GX_SELFTEST")) // debug: green quad from raw, fully specified GX state
+                {
+                    auto xf = [](uint16_t addr, std::initializer_list<uint32_t> words) {
+                        Put8(0x10); Put32((uint32_t(words.size() - 1) << 16) | addr);
+                        for (uint32_t w : words) Put32(w);
+                    };
+                    auto fl = [](float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; };
+                    auto cp = [](uint8_t a, uint32_t v) { Put8(0x08); Put8(a); Put32(v); };
+                    PutBP(0x00000010);                 // genmode: 1 chan, 0 texgens, 1 stage, no cull
+                    xf(0x1009, { 1 }); xf(0x103F, { 0 });
+                    xf(0x100E, { 1 }); xf(0x1010, { 1 }); // color/alpha0 from vertex, no lighting
+                    PutBP(0xC008FFFA); PutBP(0xC108FFD0); // PASSCLR
+                    PutBP(0x2800003F);                 // tref: no tex, COLOR0A0
+                    PutBP(0xF6000004); PutBP(0xF700000E); // identity swap table 0
+                    PutBP(0x41000018); PutBP(0x40000000); PutBP(0xF33F0000); PutBP(0x42000000);
+                    PutBP(0x20156156); PutBP(0x213D5335); PutBP(0x5902ACAB);
+                    xf(0x101A, { fl(320), fl(-240), fl(16777215), fl(662), fl(582), fl(16777215) });
+                    xf(0x1020, { fl(2.f / 640), fl(-1), fl(-1.f / 240), fl(1), fl(-1), fl(-1), 1 });
+                    xf(0x0000, { fl(1), 0, 0, 0, 0, fl(1), 0, 0, 0, 0, fl(1), 0 });
+                    cp(0x30, 0x3CF3CF00); xf(0x1018, { 0x3CF3CF00 });
+                    cp(0x50, 0x2200); cp(0x60, 0); xf(0x1008, { 1 }); // XF input: color0 present
+                    cp(0x77, 0x40016009); cp(0x87, 0x80000000); cp(0x97, 0);
+                    vcdLo = 0x2200; vcdHi = 0; vat[7][0] = 0x40016009; vat[7][1] = 0x80000000; vat[7][2] = 0;
+                    Put8(0x87); Put16(4);
+                    const float q[4][2] = { { 400, 300 }, { 600, 300 }, { 600, 450 }, { 400, 450 } };
+                    for (auto& p : q) { Put32(fl(p[0])); Put32(fl(p[1])); Put32(fl(-0.5f)); Put32(0x00FF00FF); }
+                }
+                if (std::getenv("PM_GX_TESTCLEAR")) // debug: red box via Aurora's own clear
+                {
+                    PutAurora(0x0052);
+                    Put8(0x03);
+                    Put32(100); Put32(100); Put32(200); Put32(150);
+                    Put8(255); Put8(0); Put8(0); Put8(255);
+                    Put32(0xFFFFFF);
+                }
                 if (shotWanted)
                     RequestCapture();
                 PutAurora(A_LOAD_DISP_COPY_SRC);
@@ -378,8 +428,9 @@ namespace
                     if (n - i < 3) return i;
                     need = 3 + size_t(be16(i + 1)) * VertexSize(cmd & 7);
                     if (traceGx || need > 0x10000)
-                        std::fprintf(stderr, "[gx] draw %02X count %u vtx %u vcd %08X/%08X vat %08X %08X %08X depth %d\n", cmd, be16(i + 1),
-                            VertexSize(cmd & 7), vcdLo, vcdHi, vat[cmd & 7][0], vat[cmd & 7][1], vat[cmd & 7][2], depth);
+                        std::fprintf(stderr, "[gx] draw %02X count %u vtx %u vcd %08X/%08X vat %08X %08X %08X depth %d | gen %06X z %06X cm0 %06X cm1 %06X ac %06X\n",
+                            cmd, be16(i + 1), VertexSize(cmd & 7), vcdLo, vcdHi, vat[cmd & 7][0], vat[cmd & 7][1], vat[cmd & 7][2], depth,
+                            bpShadow[0x00] & 0xFFFFFF, bpShadow[0x40] & 0xFFFFFF, bpShadow[0x41] & 0xFFFFFF, bpShadow[0x42] & 0xFFFFFF, bpShadow[0xF3] & 0xFFFFFF);
                     break;
                 }
                 if (loggedUnknown++ < 10)
@@ -470,6 +521,11 @@ namespace
         aurora_initialize(1, argv, &cfg);
         aurora_update();
         aurora_begin_frame();
+        if (std::getenv("PM_GX_BLOCKING"))
+        {
+            PutAurora(0x0042); // GX_AURORA_SET_DRAWS_BLOCKING
+            Put8(1);
+        }
     }
 
     void RequestCapture()
@@ -568,7 +624,7 @@ namespace gxbridge
         frameCount++;
         traceGx = frameCount == traceFrame;
         if (frameCount % 600 == 0)
-            std::printf("[gx] frame %llu\n", (unsigned long long)frameCount);
+            std::printf("[gx] frame %llu draws rendered %llu no-pipeline %llu\n", (unsigned long long)frameCount, (unsigned long long)pm_aurora_draws(0), (unsigned long long)pm_aurora_draws(1));
         if (traceGx)
             std::fprintf(stderr, "[gx] trace frame %llu: linked=%d cpu %08X gp %08X\n", (unsigned long long)frameCount, int(gxfifo::linked), gxfifo::cpuBase, gxfifo::gpObj);
         if (shotDir)
