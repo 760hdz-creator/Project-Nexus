@@ -69,3 +69,4 @@ Base: `scBoot@<100..1740 step 60>:A` taps, then `scSelctCharacter#1@300-400:B` (
 - Special Versus (from Versus submenu): `muMenuMain#1@200:RIGHT,@260:DOWN,@320:A`; options rows: RIGHT toggles, 8x DOWN to OK.
 - Single-player CSS (scSelctCharacter#2): `@300-700:SX-100+SY-100,@720-729:SX100,@740-776:SY100,@800:A,@900:START,@1000:START` (Mario).
 Results: every mode reaches its match and end screen (scGameover / scVsResult / scPrizeInfo).
+- SSE: Solo `@460:UP,@520:A`; `scAdvName#1@200:UP` (New) + A taps every 90 to 1700; `scAdvVisual#1` A taps from 2300 (after the 1083-frame movie, picks the fighter) -> scMelee (Midair Stadium) -> scAdvGameover.

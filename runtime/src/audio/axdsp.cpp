@@ -173,6 +173,8 @@ namespace
         for (int i = 0; i < 4; i++)
             h[i] = int16_t(pb[PB_SRC + 0x6 + i * 2]);
         uint16_t srcSelect = pb[PB_SRC_SELECT]; // 0 polyphase (4-tap), 1 linear, 2 none
+        if (srcSelect == 2)
+            ratio = 0x10000; // no SRC: one input sample per output; the ratio field is unused (THP leaves 0)
         for (int i = 0; i < N; i++)
         {
             int32_t s;
