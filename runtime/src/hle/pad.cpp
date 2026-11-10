@@ -2,11 +2,12 @@
 // decomp; identified by their callers in gfPadSystem:
 //   fn_80215E68 PADInit (gfPadSystem ctor), fn_80215FC4 PADRead (updateLowGC),
 //   fn_80215C54 PADReset, fn_802162A4 PADControlMotor (motor functions).
+// Input: Aurora's SDL3 PAD layer once the window exists (gamepads, remapping profiles, keyboard
+// defaults below), XInput pad 0 before that or without a GPU (PM_NO_GPU).
 // PM_AUTOPRESS=1 taps A once a second (headless testing through prompts).
 // PM_INPUT_SCRIPT="<from>[-<to>]:<tok>+<tok>,..." drives port 1 by PADRead count (one per frame).
 //   Tokens: A B X Y Z L R START UP DOWN LEFT RIGHT SX<n> SY<n> (stick -100..100). Without -<to> an
 //   entry holds 3 reads. PM_AUTOPRESS stops at the first script entry.
-// TODO(input): SDL3 gamepads (PlayStation/Switch/GC adapter), keyboard, remapping.
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -18,6 +19,12 @@
 #include <windows.h>
 #include <xinput.h>
 #pragma comment(lib, "xinput.lib")
+
+// Aurora host PADStatus (TARGET_PC layout); filled by pad_aurora.cpp.
+struct HostPADStatus { uint16_t button; int8_t stickX, stickY, substickX, substickY; uint8_t triggerL, triggerR, analogA, analogB; int8_t err; uint32_t extButton; };
+static_assert(sizeof(HostPADStatus) == 16);
+bool PmPadReadAurora(void* status4);
+namespace gxbridge { uint64_t Frames(); }
 
 namespace
 {
@@ -77,7 +84,12 @@ namespace
     }
     std::vector<ScriptEntry> script = LoadScript();
 
+    HostPADStatus host[4];
+    bool ReadAurora() { return PmPadReadAurora(host); }
+
     int8_t Axis(SHORT v) { return int8_t(int32_t(v) * 100 / 32767); }
+
+    bool useAurora = false;
 
     void Fill(uint32_t s, int port)
     {
@@ -88,7 +100,18 @@ namespace
         bool connected = false;
 
         XINPUT_STATE xs{};
-        if (XInputGetState(port, &xs) == ERROR_SUCCESS)
+        if (useAurora)
+        {
+            const HostPADStatus& h = host[port];
+            if (h.err == 0)
+            {
+                connected = true;
+                buttons = h.button & 0x1F7F; // drop host-only bits; USE_ORIGIN set below
+                sx = h.stickX; sy = h.stickY; cx = h.substickX; cy = h.substickY;
+                tl = h.triggerL; tr = h.triggerR;
+            }
+        }
+        else if (XInputGetState(port, &xs) == ERROR_SUCCESS)
         {
             connected = true;
             const auto& g = xs.Gamepad;
@@ -147,6 +170,10 @@ PPC_FUNC(sub_80215FC4)
 {
     uint32_t s = ctx.r3.u32;
     readCount++;
+    if (std::getenv("PM_PAD_LOG") && readCount % 100 == 0)
+        std::printf("[pad] read %u at gx frame %llu\n", readCount, (unsigned long long)gxbridge::Frames());
+    static const bool forceXInput = std::getenv("PM_PAD_XINPUT") != nullptr;
+    useAurora = !forceXInput && ReadAurora();
     for (int port = 0; port < 4; port++)
         Fill(s + port * 12, port);
     ctx.r3.u64 = 0;

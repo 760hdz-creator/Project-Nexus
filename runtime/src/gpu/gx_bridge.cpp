@@ -725,4 +725,5 @@ namespace gxbridge
     }
 
     uint64_t Frames() { return frameCount; }
+    bool Ready() { return enabled && initialized && !failed; } // Aurora (and its SDL input) is up
 }

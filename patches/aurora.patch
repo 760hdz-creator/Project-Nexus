@@ -1,4 +1,4 @@
-﻿diff --git a/lib/gfx/encoding.cpp b/lib/gfx/encoding.cpp
+diff --git a/lib/gfx/encoding.cpp b/lib/gfx/encoding.cpp
 index 7f05dc6..8f65bf8 100644
 --- a/lib/gfx/encoding.cpp
 +++ b/lib/gfx/encoding.cpp
@@ -15,6 +15,48 @@ index 7f05dc6..8f65bf8 100644
    pass.SetViewport(vp.left, vp.top, vp.width, vp.height, minDepth, maxDepth);
  }
  
+diff --git a/lib/gx/gx.cpp b/lib/gx/gx.cpp
+index 490de4c..f911ab5 100644
+--- a/lib/gx/gx.cpp
++++ b/lib/gx/gx.cpp
+@@ -132,7 +132,36 @@ wgpu::BlendState to_blend_state(GXBlendMode mode, GXBlendFactor srcFac, GXBlendF
+     break;
+   case GX_BM_LOGIC:
+     switch (op) {
+-      DEFAULT_FATAL("unsupported logic op {}", underlying(op));
++    default: {
++      // Project M: WebGPU has no logic ops; approximate the rest with blending (as Dolphin does).
++      using F = wgpu::BlendFactor;
++      struct Approx { bool sub; F src, dst; };
++      static constexpr Approx table[16] = {
++          {false, F::Zero, F::Zero},                  // CLEAR
++          {false, F::Dst, F::Zero},                   // AND
++          {true, F::One, F::OneMinusSrc},             // AND_REVERSE
++          {false, F::One, F::Zero},                   // COPY
++          {true, F::Dst, F::One},                     // AND_INVERTED
++          {false, F::Zero, F::One},                   // NOOP
++          {false, F::OneMinusDst, F::OneMinusSrc},    // XOR
++          {false, F::OneMinusDst, F::One},            // OR
++          {false, F::OneMinusSrc, F::OneMinusDst},    // NOR
++          {false, F::OneMinusSrc, F::Zero},           // EQUIV
++          {false, F::OneMinusDst, F::OneMinusDst},    // INVERT
++          {false, F::One, F::OneMinusDstAlpha},       // OR_REVERSE
++          {false, F::OneMinusSrc, F::OneMinusSrc},    // COPY_INVERTED
++          {false, F::OneMinusSrc, F::One},            // OR_INVERTED
++          {false, F::OneMinusDst, F::OneMinusSrc},    // NAND
++          {false, F::One, F::One},                    // SET
++      };
++      const auto& a = table[underlying(op) & 15];
++      colorBlendComponent = {
++          .operation = a.sub ? wgpu::BlendOperation::ReverseSubtract : wgpu::BlendOperation::Add,
++          .srcFactor = a.src,
++          .dstFactor = a.dst,
++      };
++      break;
++    }
+     case GX_LO_CLEAR:
+       colorBlendComponent = {
+           .operation = wgpu::BlendOperation::Add,
 diff --git a/lib/gx/pipeline.cpp b/lib/gx/pipeline.cpp
 index aaf7c60..1c31ad2 100644
 --- a/lib/gx/pipeline.cpp
