@@ -2917,6 +2917,26 @@ bool Recompiler::EmitSplice(const Function& fn, uint32_t site, uint32_t end, con
             csrState = CSRState::Unknown;
             continue;
         }
+        if (w == 0x4E800020) // blr: a block-local subroutine ("bl sub ... sub: ... blr") returns to
+        {                    // its in-block bl; any other lr is a real return from the function
+            bool printed = false;
+            for (size_t j = 0; j < sp.words.size(); j++)
+            {
+                uint32_t wj = ByteSwap(sp.words[j]), aj = sp.block + uint32_t(j) * 4;
+                if (PPC_OP(wj) == PPC_OP_B && (wj & 3) == 1 && aj + PPC_BI(wj) >= sp.block && aj + PPC_BI(wj) < blockEnd)
+                {
+                    if (!printed)
+                        println("\tswitch (uint32_t(ctx.lr)) {{");
+                    printed = true;
+                    println("\tcase 0x{:X}: goto loc_{:X};", aj + 4, aj + 4);
+                }
+            }
+            if (printed)
+                println("\tdefault: return;\n\t}}");
+            else
+                println("\treturn;");
+            continue;
+        }
         if (EmitSpliceRaw(fn, site, end, at, w, toSitePlus4))
         {
             if (op == PPC_OP_BC || (op == 31 && ((w >> 1) & 0x3FF) == 144))
