@@ -20,6 +20,7 @@
   - Diagnostics env: PM_WATCHDOG=<s> (host stacks + guest thread dump with sleptFrom), PM_SCHED_LOG, PM_IOS_LOG, PM_DVD_LOG. `HLE_ORIG(name)` + `HLE_DECLARE_ORIG(name)` call the original body.
   - TEMP: GXDrawDone/GXPixModeSync return immediately (hle/gx_fifo.cpp) until the GX bridge exists.
 - 2026-11-09 REACHES scBoot (start -> scStrap -> scMemoryChange -> scBoot; Boot.pac/info.pac loaded, no save data). OSLink HLE at homes (`hle/os_module.cpp`, assets/brawl.layout.bin from prelink, pristine section reset). IOS36 memory map (MEM2 arena hi 0x935E0000, IPC 0x935E0000-0x93600000; Project+ relies on it). MEM1 arena end 0x80003110 = FST addr. SC getters (English/16:9). IOS_Read/Write = unnamed fn_80212730/fn_80212938. File cache writes to nand/tmp. psq scale tables (was ldexpf per op). PM_ARENA_LOG traces arenas.
+- 2026-11-09 REACHES CHARACTER SELECT headless (PM_AUTOPRESS=1): scTitle (opening THP movie decodes) -> main menu -> VS Melee -> scSelctCharacter. PAD HLE via XInput (`hle/pad.cpp`; unnamed PADInit fn_80215E68, PADRead fn_80215FC4, PADReset fn_80215C54, PADControlMotor fn_802162A4). Locked cache LC* HLE + HID2 LCE bit (THPVideoDecode checks PPCMfhid2). `hle/thp_debug.cpp` logs THP prepare/decode.
 ## Notes for runtime
 - GQRs are per-thread ctx: new thread ctx must zero gqr[] and set GQR2-5 like OSInitFastCast (GQR0 must be 0 or psq_st prologues corrupt).
 - Locked cache: mtspr 922/923 (DMA_U/L) ignored, dcbz_l targets 0xE0000000. Check LCLoadBlocks/LCStoreBlocks callers; may need memcpy on DMA_L + 0xE0000000 mapped.
