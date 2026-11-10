@@ -172,26 +172,37 @@ namespace sched
         for (;;)
         {
             Write32(G_RESCHEDULE, Read32(G_RESCHEDULE) + 1);
+            // Interrupt work must leave the scheduler lock balanced; report the source if not.
+            auto checked = [](const char* what, auto&& fn) {
+                uint32_t before = Read32(G_RESCHEDULE);
+                fn();
+                uint32_t after = Read32(G_RESCHEDULE);
+                if (after != before)
+                {
+                    std::fprintf(stderr, "[sched] %s changed Reschedule %d -> %d (restored)\n", what, int32_t(before), int32_t(after));
+                    Write32(G_RESCHEDULE, before);
+                }
+            };
             auto now = clock::now();
             if (now >= nextRetrace)
             {
                 nextRetrace += RETRACE_PERIOD;
                 if (nextRetrace < now)
                     nextRetrace = now + RETRACE_PERIOD; // fell behind (load, debugger): no burst
-                RunRetrace();
+                checked("retrace", [] { RunRetrace(); });
             }
             if (decArmed && now >= decDeadline)
             {
                 decArmed = false;
                 if (logSched) std::printf("[sched] decrementer fires\n");
                 // DecrementerExceptionCallback(__OSException exception, OSContext* context)
-                GuestCall(HLE_ADDR(DecrementerExceptionCallback), { 8, G_EXC_CONTEXT });
+                checked("decrementer", [] { GuestCall(HLE_ADDR(DecrementerExceptionCallback), { 8, Read32(OS_CURRENT_CONTEXT) }); });
             }
             while (!deferred.empty())
             {
                 auto fn = std::move(deferred.front());
                 deferred.pop_front();
-                fn();
+                checked("deferred", fn);
             }
             Write32(G_RESCHEDULE, Read32(G_RESCHEDULE) - 1);
 

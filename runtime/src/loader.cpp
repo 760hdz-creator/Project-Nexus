@@ -6,6 +6,8 @@
 #include "loader.h"
 #include "memory.h"
 
+std::vector<PristineSection> g_pristineModules;
+
 static std::vector<uint8_t> ReadFile(const std::filesystem::path& p)
 {
     std::ifstream in(p, std::ios::binary);
@@ -35,6 +37,8 @@ bool LoadGameImage(const std::filesystem::path& root, uint32_t& entry)
             continue;
         memcpy(mem::Host(addr), &elf[off], size);
         loaded += size;
+        if (addr >= mem::HOMES_BASE && addr < mem::HOMES_BASE + mem::HOMES_SIZE)
+            g_pristineModules.push_back({ addr, std::vector<uint8_t>(&elf[off], &elf[off] + size) });
     }
     std::printf("loader: %zu bytes from brawl.elf, entry %08X\n", loaded, entry);
     return true;
@@ -72,7 +76,7 @@ bool SetupLowMemory(const std::filesystem::path& root)
     mem::Write32(0x80003100, mem::MEM1_SIZE);
     mem::Write32(0x80003104, mem::MEM1_SIZE);
     mem::Write32(0x80003108, 0x81800000);
-    mem::Write32(0x80003110, 0x81800000);             // MEM1 arena end
+    // 0x80003110 = MEM1 arena end on Wii (OSInit uses it as ArenaHi): keep the FST above it.
     mem::Write32(0x80003118, mem::MEM2_SIZE);
     mem::Write32(0x8000311C, mem::MEM2_SIZE);
     mem::Write32(0x80003120, 0x93400000);             // MEM2 end (sim)
@@ -83,6 +87,7 @@ bool SetupLowMemory(const std::filesystem::path& root)
     mem::Write32(0x80003138, 0x00000011);             // Hollywood version
     mem::Write32(0x80003140, 0x00240000);             // IOS36 (Brawl's title IOS)
     mem::Write32(0x80003188, 0x00240000);
+    mem::Write32(0x80003110, fstAddr);                // MEM1 arena end (below the FST)
     memcpy(mem::Host(0x80003180), boot.data(), 4);    // game ID (Wii)
     std::printf("loader: low memory set, FST %08X (%zu bytes)\n", fstAddr, fst.size());
     return true;

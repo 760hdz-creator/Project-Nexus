@@ -109,3 +109,13 @@ HLE(DVDCancel) { ctx.r3.s64 = 0; }
 HLE(DVDCancelAsync) { ctx.r3.s64 = 1; }
 HLE(DVDGetCurrentDiskID) { ctx.r3.u64 = 0x80000000; }
 HLE(__DVDGetCoverStatus) { ctx.r3.s64 = 2; } // closed
+
+HLE_DECLARE_ORIG(DVDConvertPathToEntrynum);
+
+HLE(DVDConvertPathToEntrynum)
+{
+    std::string path = (const char*)mem::Host(ctx.r3.u32);
+    HLE_ORIG(DVDConvertPathToEntrynum)(ctx, base);
+    if (logDvd)
+        std::printf("[dvd] path %s -> entry %d\n", path.c_str(), ctx.r3.s32);
+}

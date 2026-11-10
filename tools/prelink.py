@@ -323,6 +323,15 @@ def main():
             "unresolved": addr_of(rel["unres_sec"], rel["unresolved"]),
         })
     out.with_suffix(".layout.json").write_text(json.dumps(layout, indent=1))
+    # Binary layout for the runtime's OSLink HLE (big-endian u32s):
+    #   count, then per module: id, prolog, epilog, unresolved, nsec, nsec * (index, home, size, flags[1=exec,2=bss])
+    with open(out.with_suffix(".layout.bin"), "wb") as f:
+        f.write(struct.pack(">I", len(layout["modules"])))
+        for m in layout["modules"]:
+            f.write(struct.pack(">5I", m["id"], m["prolog"], m["epilog"], m["unresolved"], len(m["sections"])))
+            for sec in m["sections"]:
+                flags = (1 if sec["exec"] else 0) | (2 if sec["bss"] else 0)
+                f.write(struct.pack(">4I", sec["index"], sec["home"], sec["size"], flags))
 
     with open(out.with_suffix(".functions.toml"), "w") as f:
         f.write("functions = [\n")
