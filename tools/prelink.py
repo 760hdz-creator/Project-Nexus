@@ -349,6 +349,32 @@ def main():
             else:
                 rel24_targets.add(t)  # mid-function call / cross-function jump: split there (below)
 
+    # --- --extra modules (Syringe plugins): constant `lis rX,hi; ori|addi rX,rX,lo; mtctr rX;
+    # bctr(l)` into the middle of a game function = the hook jumping back: split there ---
+    if gecko and "--extra" in sys.argv:
+        import bisect as _bisect
+        fstarts = sorted(funcs)
+        extra = {p.stem for p in Path(sys.argv[sys.argv.index("--extra") + 1]).glob("*.rel")}
+        for name in extra & set(modules):
+            for x in modules[name]["sections"]:
+                if not (x["size"] and x["exec"] and not x["bss"]):
+                    continue
+                d = x["data"]
+                for k in range(0, len(d) - 15, 4):
+                    w0, w1, w2, w3 = (u32(d, k + j) for j in (0, 4, 8, 12))
+                    r = (w0 >> 21) & 31
+                    if w0 >> 26 != 15 or (w0 >> 16) & 31 or (w1 >> 26) not in (24, 14) or (w1 >> 21) & 31 != r \
+                            or (w1 >> 16) & 31 != r or w2 != (0x7C0903A6 | (r << 21)) or w3 not in (0x4E800420, 0x4E800421):
+                        continue
+                    lo = w1 & 0xFFFF
+                    if w1 >> 26 == 14 and lo & 0x8000:
+                        lo -= 0x10000
+                    t = ((((w0 & 0xFFFF) << 16) + lo) if w1 >> 26 == 14 else (((w0 & 0xFFFF) << 16) | lo)) & 0xFFFFFFFF
+                    i = _bisect.bisect_right(fstarts, t) - 1
+                    if i >= 0 and fstarts[i] < t < fstarts[i] + funcs[fstarts[i]]:
+                        rel24_targets.add(t)
+                        print(f"syringe: {name} bctr into {t:08X} (mid-function): split")
+
     import bisect
     # --- MWCC register save/restore entry points (_savegpr_N etc. are labels inside one function) ---
     helper_re = re.compile(r"^_(save|rest)(gpr|fpr)_\d+$")
@@ -647,6 +673,17 @@ def apply_gecko(dol, modules):
         if locate(site)[0] is None:
             stubs.append(site)
         splices.append((site, blk, gct_words(blk, lines * 2)))
+    # --syringe <record>: Syringe hooks (tools/syringe_rec.py "S <site> <tramp> <words>"): the
+    # trampoline is spliced like a C2 block (it ends in `b site+4`).
+    if "--syringe" in sys.argv:
+        for line in Path(sys.argv[sys.argv.index("--syringe") + 1]).read_text().splitlines():
+            f = line.split()
+            if f and f[0] == "S":
+                site = int(f[1], 16)
+                if site in c2:
+                    raise SystemExit(f"syringe: {site:08X} also has a C2")
+                splices.append((site, int(f[2], 16), [int(x, 16) for x in f[3:]]))
+        splices.sort()
 
     # Constant indirect branches in the blocks: `lis rX,hi; ori|addi rX,rX,lo; mtctr rX; bctr(l)`.
     # P+ asm enters game code mid-function: bctrl calls (gfFileIO::readFile +0x208) need a function
@@ -744,6 +781,18 @@ def apply_gecko(dol, modules):
                     embedded.setdefault(addr + start * 4, (k + 1 - start) * 4)
                 start = k + 1 if k + 1 < len(words) and words[k + 1] != 0 else None
         code_writes.setdefault(addr, data)
+    # Syringe original-function stubs ("O <stub> <insn> <b site+4>"): functions in the heap that
+    # the replacement calls through a pointer; the hooked function is split after its first insn.
+    if "--syringe" in sys.argv:
+        for line in Path(sys.argv[sys.argv.index("--syringe") + 1]).read_text().splitlines():
+            f = line.split()
+            if f and f[0] == "O":
+                stub, w0, w1 = int(f[1], 16), int(f[2], 16), int(f[3], 16)
+                d = w1 & 0x03FFFFFC
+                d -= 0x04000000 if d & 0x02000000 else 0
+                code_writes[stub] = struct.pack(">II", w0, w1)
+                embedded[stub] = 8
+                jumps.append((None, (stub + 4 + d) & 0xFFFFFFFF))
     c0 = {}
     for ct, po, a, v, off, raw in gctmod.codes(gct_dir / "RSBE01.GCT")[0]:
         if ct == 0xC0:

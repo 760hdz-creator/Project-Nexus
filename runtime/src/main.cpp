@@ -2,6 +2,7 @@
 // function table, then run the game's own __start (_xstart) on the main guest thread.
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <csignal>
 #include <filesystem>
 #include "ppc_recomp_shared.h"
@@ -18,6 +19,33 @@
 
 static PPCContext g_mainCtx;
 std::filesystem::path g_root;
+
+// PM_RAMDUMP=<path>: MEM1 (+ <path>.mem2) at exit or crash (tools/syringe_rec.py diffs it against the image)
+static void DumpRam()
+{
+    if (const char* rd = std::getenv("PM_RAMDUMP"))
+        if (FILE* f = std::fopen(rd, "wb"))
+        {
+            std::fwrite(mem::Host(mem::MEM1_BASE), 1, mem::MEM1_SIZE, f);
+            std::fclose(f);
+            if (FILE* f2 = std::fopen((std::string(rd) + ".mem2").c_str(), "wb"))
+            {
+                std::fwrite(mem::Host(mem::MEM2_BASE), 1, mem::MEM2_SIZE, f2);
+                std::fclose(f2);
+            }
+        }
+}
+
+static uint32_t g_watchPage = 0, g_watchAt = 0;
+// Called each VI retrace (scheduler) and at boot: arms PM_WATCH_PAGE.
+void PmArmWatchPage(uint32_t retrace)
+{
+    if (!g_watchPage || retrace != g_watchAt)
+        return;
+    DWORD old;
+    VirtualProtect(mem::Host(g_watchPage), 0x1000, PAGE_READONLY, &old);
+    std::printf("watching guest page %08X\n", g_watchPage);
+}
 
 // Host fault -> recompiled function + generated source line (its comment is the PPC instruction).
 static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
@@ -50,7 +78,22 @@ static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
     if (SymGetLineFromAddr64(proc, rip, &ldisp, &line))
         std::fprintf(stderr, "    %s:%lu\n", line.FileName, line.LineNumber);
     std::fprintf(stderr, "    guest lr=%08llX r1=%08X r3=%08X r4=%08X\n", (unsigned long long)g_mainCtx.lr, g_mainCtx.r1.u32, g_mainCtx.r3.u32, g_mainCtx.r4.u32);
+    std::fprintf(stderr, "    r24-r31:");
+    for (const PPCRegister* r : { &g_mainCtx.r24, &g_mainCtx.r25, &g_mainCtx.r26, &g_mainCtx.r27, &g_mainCtx.r28, &g_mainCtx.r29, &g_mainCtx.r30, &g_mainCtx.r31 })
+        std::fprintf(stderr, " %08X", r->u32);
+    std::fprintf(stderr, "\n");
+    // host call chain = recompiled guest call chain
+    CONTEXT c = *ep->ContextRecord;
+    STACKFRAME64 f{};
+    f.AddrPC.Offset = c.Rip; f.AddrPC.Mode = AddrModeFlat;
+    f.AddrFrame.Offset = c.Rbp; f.AddrFrame.Mode = AddrModeFlat;
+    f.AddrStack.Offset = c.Rsp; f.AddrStack.Mode = AddrModeFlat;
+    for (int depth = 0; depth < 16 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, GetCurrentThread(), &f, &c,
+        nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr); depth++)
+        if (SymFromAddr(proc, f.AddrPC.Offset, &disp, sym))
+            std::fprintf(stderr, "      %s\n", sym->Name);
     std::fflush(stderr);
+    DumpRam();
     std::fflush(stdout); TerminateProcess(proc, 3);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -99,6 +142,19 @@ static void StartWatchdog(HANDLE mainThread)
             Sleep(500);
         }
         sched::DumpThreads();
+        DumpRam();
+        // PM_DUMP=<hex addr>:<words>,... prints guest words at exit (e.g. runtime code patches)
+        if (const char* d = std::getenv("PM_DUMP"))
+            for (const char* p = d; *p;)
+            {
+                char* end;
+                uint32_t a = uint32_t(std::strtoul(p, &end, 16)), n = *end == ':' ? uint32_t(std::strtoul(end + 1, &end, 10)) : 8;
+                for (uint32_t i = 0; i < n; i++)
+                    std::fprintf(stderr, "%s%08X", i % 8 ? " " : i ? "\n  " : "dump ", mem::Read32(a + i * 4));
+                std::fprintf(stderr, "  (from %08X)\n", a);
+                p = *end == ',' ? end + 1 : end;
+                if (end == p && *p) break;
+            }
         std::fflush(stderr);
         std::fflush(stdout); TerminateProcess(GetCurrentProcess(), 4);
         return 0;
@@ -178,13 +234,15 @@ int main(int argc, char** argv)
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &mainThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
     StartWatchdog(mainThread);
 
-    // PM_WATCH_PAGE=<guest hex>: make that 4 KB page read-only; the first guest write crashes with its location.
+    // PM_WATCH_PAGE=<guest hex>[@<retrace>]: make that 4 KB page read-only (from VI retrace n);
+    // the first guest write crashes with its location.
     if (const char* w = std::getenv("PM_WATCH_PAGE"))
     {
-        DWORD old;
-        uint32_t page = uint32_t(std::strtoul(w, nullptr, 16)) & ~0xFFFu;
-        VirtualProtect(mem::Host(page), 0x1000, PAGE_READONLY, &old);
-        std::printf("watching guest page %08X\n", page);
+        g_watchPage = uint32_t(std::strtoul(w, nullptr, 16)) & ~0xFFFu;
+        const char* at = std::strchr(w, '@');
+        g_watchAt = at ? uint32_t(std::strtoul(at + 1, nullptr, 10)) : 0;
+        if (!g_watchAt)
+            PmArmWatchPage(0);
     }
 
     g_mainCtx = {};

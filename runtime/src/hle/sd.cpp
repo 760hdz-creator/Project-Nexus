@@ -5,12 +5,19 @@
 //   FAFopen(path, mode) -> handle or 0 (guest struct: [[h+8]+0x264] = length)   FAFclose(h) -> 0
 //   FAFstat(path, stat*) -> 0, stat+0 = size  FAFseek(h, offset, origin) -> 0
 //   FAFread(buf, size, count, h) -> count     FAFwrite(buf, size, count, h) -> count
+//   FAFsfirst(pattern, attr, info) / FAFsnext(info) -> 0 while an entry is found ('*' wildcards in
+//   the last path part; attr 0x10 includes directories). info+557 = 8.3 name, info+570 = long name
+//   (Syringe plugin scan "<mod>pf/plugins/*.rel", gfFileIO directory listing).
 #ifdef PM_PPLUS
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <string>
+#include <vector>
 #include "ppc_recomp_shared.h"
 #include "brawl_symbols.h"
 #include "../memory.h"
@@ -132,4 +139,63 @@ HLE(FAFwrite)
     }
     ctx.r3.u64 = std::fwrite(mem::Host(ctx.r3.u32), ctx.r4.u32, ctx.r5.u32, it->second);
 }
+
+namespace
+{
+    std::map<uint32_t, std::pair<std::vector<std::string>, size_t>> finds; // info -> names, next
+
+    bool Match(const char* pat, const char* s)
+    {
+        if (*pat == '*')
+            return Match(pat + 1, s) || (*s && Match(pat, s + 1));
+        if (!*pat)
+            return !*s;
+        return *s && (std::tolower((unsigned char)*pat) == std::tolower((unsigned char)*s) || *pat == '?') && Match(pat + 1, s + 1);
+    }
+
+    int32_t FindNext(uint32_t info)
+    {
+        auto it = finds.find(info);
+        if (it == finds.end() || it->second.second >= it->second.first.size())
+            return -1;
+        const std::string& n = it->second.first[it->second.second++];
+        memset(mem::Host(info + 557), 0, 13 + 256);
+        std::string shortName = n.substr(0, 12);
+        for (auto& c : shortName)
+            c = char(std::toupper((unsigned char)c));
+        memcpy(mem::Host(info + 557), shortName.c_str(), shortName.size());
+        memcpy(mem::Host(info + 570), n.c_str(), (std::min)(n.size(), size_t(255)));
+        return 0;
+    }
+}
+
+HLE(FAFsfirst)
+{
+    std::string pattern = (const char*)mem::Host(ctx.r3.u32);
+    uint32_t attr = ctx.r4.u32, info = ctx.r5.u32;
+    size_t slash = pattern.find_last_of("/\\");
+    std::string dir = slash == std::string::npos ? "" : pattern.substr(0, slash);
+    std::string pat = pattern.substr(slash == std::string::npos ? 0 : slash + 1);
+    std::vector<std::string> names;
+    uint32_t dirAddr = HANDLE_BASE - 0x200; // scratch for HostPath (guest string)
+    memset(mem::Host(dirAddr), 0, 0x200);
+    memcpy(mem::Host(dirAddr), dir.c_str(), (std::min)(dir.size(), size_t(0x1FF)));
+    std::error_code ec;
+    for (auto& e : fs::directory_iterator(HostPath(dirAddr), ec))
+    {
+        bool isDir = e.is_directory(ec);
+        if (isDir && !(attr & 0x10))
+            continue;
+        std::string n = e.path().filename().string();
+        if (Match(pat.c_str(), n.c_str()))
+            names.push_back(n);
+    }
+    std::sort(names.begin(), names.end());
+    if (logSd)
+        std::printf("[sd] sfirst %s -> %zu entries\n", pattern.c_str(), names.size());
+    finds[info] = { std::move(names), 0 };
+    ctx.r3.s64 = FindNext(info);
+}
+
+HLE(FAFsnext) { ctx.r3.s64 = FindNext(ctx.r3.u32); }
 #endif

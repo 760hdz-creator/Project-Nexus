@@ -26,3 +26,16 @@ HLE(exchangeMuSelchkind2MuStockchkind__6muMenuFi)
     if (arcLog)
         std::printf("[arc] selchkind %d -> stockchkind %d, lr %08X\n", in, ctx.r3.s32, lr);
 }
+
+HLE_DECLARE_ORIG(CXUncompressLZ);
+HLE(CXUncompressLZ)
+{
+    uint32_t src = ctx.r3.u32, dst = ctx.r4.u32, lr = uint32_t(ctx.lr);
+    if (arcLog)
+    {
+        uint32_t hdr = PPC_LOAD_U32(src);
+        uint32_t size = ((hdr & 0xFF) << 16) | (hdr & 0xFF00) | ((hdr >> 16) & 0xFF);
+        std::printf("[arc] CXUncompressLZ(%08X type %02X -> %08X, %X bytes), lr %08X\n", src, hdr >> 24, dst, size, lr);
+    }
+    HLE_ORIG(CXUncompressLZ)(ctx, base);
+}

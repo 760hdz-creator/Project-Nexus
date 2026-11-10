@@ -13,6 +13,7 @@
 #include "scheduler.h"
 #include "guest_call.h"
 extern "C" uint64_t PpcGuestTimebase();
+void PmArmWatchPage(uint32_t retrace); // main.cpp
 #include "memory.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -249,6 +250,7 @@ namespace
         vi::retraceCount++;
         if (logSchedFrom > 1 && vi::retraceCount == uint32_t(logSchedFrom))
             logSched = true;
+        PmArmWatchPage(vi::retraceCount);
         GuestCall(vi::preCallback, { vi::retraceCount });
         GuestCall(vi::postCallback, { vi::retraceCount });
         GuestCall(HLE_ADDR(OSWakeupThread), { G_RETRACE_QUEUE });
