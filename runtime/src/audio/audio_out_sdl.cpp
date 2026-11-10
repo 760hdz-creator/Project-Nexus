@@ -1,0 +1,94 @@
+// Host audio sink over SDL3 (all platforms; SDL converts 32 kHz s16 stereo to the device format).
+// PM_AUDIO_WAV=<path> also dumps everything submitted to a WAV file (headless verification).
+#include "audio_out.h"
+#include <cstdio>
+#include <cstdlib>
+#include <SDL3/SDL.h>
+
+namespace
+{
+    constexpr int RATE = 32000;
+    constexpr size_t MAX_QUEUED_FRAMES = RATE / 5; // 200 ms: past this the device fell behind, drop
+
+    SDL_AudioStream* stream = nullptr;
+
+    FILE* wav = nullptr;
+    uint32_t wavFrames = 0;
+
+    void WriteWavHeader()
+    {
+        uint32_t dataBytes = wavFrames * 4;
+        struct { char riff[4]; uint32_t size; char wave[4]; char fmt[4]; uint32_t fmtSize; uint16_t format, channels;
+                 uint32_t rate, byteRate; uint16_t align, bits; char data[4]; uint32_t dataSize; } h = {
+            {'R','I','F','F'}, 36 + dataBytes, {'W','A','V','E'}, {'f','m','t',' '}, 16, 1, 2, RATE, RATE * 4, 4, 16,
+            {'d','a','t','a'}, dataBytes };
+        std::fseek(wav, 0, SEEK_SET);
+        std::fwrite(&h, sizeof(h), 1, wav);
+        std::fseek(wav, 0, SEEK_END);
+    }
+}
+
+namespace audio_out
+{
+    bool Init()
+    {
+        if (const char* path = std::getenv("PM_AUDIO_WAV"))
+        {
+            wav = std::fopen(path, "wb");
+            if (wav)
+                WriteWavHeader();
+        }
+        if (std::getenv("PM_NO_AUDIO"))
+            return true;
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
+        {
+            std::fprintf(stderr, "[audio] SDL audio init failed (%s); running silent\n", SDL_GetError());
+            return false;
+        }
+        SDL_AudioSpec spec{ SDL_AUDIO_S16LE, 2, RATE };
+        stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+        if (!stream)
+        {
+            std::fprintf(stderr, "[audio] SDL_OpenAudioDeviceStream failed (%s); running silent\n", SDL_GetError());
+            return false;
+        }
+        SDL_ResumeAudioStreamDevice(stream);
+        return true;
+    }
+
+    void Submit(const int16_t* frames, size_t count)
+    {
+        if (wav)
+        {
+            std::fwrite(frames, 4, count, wav);
+            wavFrames += uint32_t(count);
+            if ((wavFrames & 0x3FFF) < count)
+                WriteWavHeader(); // keep the file valid if the process is killed
+        }
+        if (stream && QueuedFrames() < MAX_QUEUED_FRAMES)
+            SDL_PutAudioStreamData(stream, frames, int(count * 4));
+    }
+
+    size_t QueuedFrames()
+    {
+        if (!stream)
+            return 0;
+        int bytes = SDL_GetAudioStreamQueued(stream);
+        return bytes > 0 ? size_t(bytes) / 4 : 0;
+    }
+
+    void Shutdown()
+    {
+        if (wav)
+        {
+            WriteWavHeader();
+            std::fclose(wav);
+            wav = nullptr;
+        }
+        if (stream)
+        {
+            SDL_DestroyAudioStream(stream);
+            stream = nullptr;
+        }
+    }
+}

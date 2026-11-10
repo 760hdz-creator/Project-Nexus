@@ -15,6 +15,7 @@ namespace mem
     extern uint8_t* base;
 
     bool Init(uint32_t funcTableSize);
+    bool Protect(uint32_t guest, uint32_t size, bool writable); // page granular (debug watches)
 
     inline uint8_t* Host(uint32_t guest) { return base + guest; }
 

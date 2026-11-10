@@ -81,7 +81,12 @@ namespace mem
         // The write-gather pipe (0xCC008000) must only be reached through the recompiler's
         // PpcWgpipeWrite* routing; a store that slips past it would silently drop GX bytes.
         // Read-only makes it fault, and the crash handler names the generated code line.
+        return ok && Protect(0xCC008000, 0x1000, false);
+    }
+
+    bool Protect(uint32_t guest, uint32_t size, bool writable)
+    {
         DWORD old;
-        return ok && VirtualProtect(base + 0xCC008000, 0x1000, PAGE_READONLY, &old);
+        return VirtualProtect(base + guest, size, writable ? PAGE_READWRITE : PAGE_READONLY, &old) != 0;
     }
 }

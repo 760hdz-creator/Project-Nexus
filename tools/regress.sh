@@ -1,0 +1,51 @@
+#!/bin/sh
+# Headless regression gate. Each case boots the built runtime with an input script from tools/regress/,
+# runs for a fixed wall time (PM_WATCHDOG exits rc 4) and passes when the log reached the expected
+# scene with no crash (rc 3), abort (rc 5) or OSPanic. Scripts are scene-relative (see hle/pad.cpp).
+# A case that only misses its scene (script timing) is retried once; a crash fails at once.
+# Usage: sh tools/regress.sh [case...]   (default: all; ~13 min). Logs: regress_out/<case>.log
+# Cases (name, build dir, seconds, expected "[pad] scene" text, extra env):
+#   vanilla_match   vanilla VS: CSS -> Mario + CPU -> random stage -> match
+#   pplus_vs        P+ full cycle: CSS -> stage -> match -> results -> prize -> CSS #2 -> match #2
+#   pplus_training  P+ CSS -> main menu -> Solo -> Training -> CSS -> stage -> match
+#   pplus_sse       P+ SSE: new file -> movie -> fight 1 to its end (mash win -> cutscene, or loss -> game
+#                   over; the CPU fight outcome varies run to run)
+cd "$(dirname "$0")/.." || exit 1
+OUT="${PM_REGRESS_OUT:-regress_out}"
+mkdir -p "$OUT"
+fail=0
+
+run() # name build seconds expected [env...]
+{
+    name=$1 build=$2 secs=$3 want=$4
+    shift 4
+    for c in $CASES; do [ "$c" = "$name" ] && break; done
+    [ "$c" = "$name" ] || return 0
+    log="$OUT/$name.log"
+    script=$(cat "tools/regress/$name.script")
+    echo "== $name (${secs}s)"
+    for attempt in 1 2; do
+        env PM_WATCHDOG="$secs" PM_NO_AUDIO=1 PM_INPUT_SCRIPT="$script" "$@" "runtime/$build/projectm.exe" > "$log" 2>&1
+        rc=$?
+        last=$(grep -a '^\[pad\] scene' "$log" | tail -1)
+        if [ $rc -ne 4 ] || grep -aq 'OSPanic\|OSFatal\|^\*\*\*' "$log"; then
+            echo "   FAIL rc=$rc (crash/abort/panic) last: $last"
+            fail=1
+            return
+        fi
+        if grep -aq "^\[pad\] scene $want" "$log"; then
+            [ $attempt -eq 1 ] && echo "   ok   last: $last" || echo "   ok (retry) last: $last"
+            return
+        fi
+        # Scene not reached: the input script missed a menu slot (CSS timing varies with async loads); retry once.
+        echo "   miss (attempt $attempt) last: $last"
+    done
+    fail=1
+}
+
+CASES="${*:-vanilla_match pplus_vs pplus_training pplus_sse}"
+run vanilla_match build 70 "scMelee" PM_AUTOPRESS=1
+run pplus_vs build_pplus 280 "scMelee #2"
+run pplus_training build_pplus 100 "scMelee #1"
+run pplus_sse build_pplus 340 "\(scAdvVisual #2\|scAdvGameover #1\)"
+exit $fail

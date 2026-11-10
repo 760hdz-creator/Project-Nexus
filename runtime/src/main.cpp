@@ -124,21 +124,38 @@ static void StartWatchdog(HANDLE mainThread)
     CreateThread(nullptr, 0, [](void* p) -> DWORD {
         auto* args = (std::pair<HANDLE, int>*)p;
         Sleep(DWORD(args->second) * 1000);
+        // Backstop: if a dump below deadlocks (the main thread can be suspended holding a lock it
+        // needs), still exit with the watchdog code.
+        CreateThread(nullptr, 0, [](void*) -> DWORD { Sleep(10000); TerminateProcess(GetCurrentProcess(), 4); return 0; }, nullptr, 0, nullptr);
         for (int sample = 0; sample < 3; sample++)
         {
+            // While suspended only unwind (no heap: the main thread may hold the heap lock, and
+            // dbghelp/printf allocate); symbolize after resuming.
+            uintptr_t pcs[12];
+            int n = 0;
             SuspendThread(args->first);
             CONTEXT c{};
             c.ContextFlags = CONTEXT_FULL;
             GetThreadContext(args->first, &c);
-            std::fprintf(stderr, "watchdog sample %d: guest lr=%08llX r1=%08X r3=%08X\n", sample, (unsigned long long)g_mainCtx.lr, g_mainCtx.r1.u32, g_mainCtx.r3.u32);
-            STACKFRAME64 f{};
-            f.AddrPC.Offset = c.Rip; f.AddrPC.Mode = AddrModeFlat;
-            f.AddrFrame.Offset = c.Rbp; f.AddrFrame.Mode = AddrModeFlat;
-            f.AddrStack.Offset = c.Rsp; f.AddrStack.Mode = AddrModeFlat;
-            for (int depth = 0; depth < 12 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, GetCurrentProcess(), args->first, &f, &c,
-                nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr); depth++)
-                PrintHostLocation(uintptr_t(f.AddrPC.Offset));
+            while (n < 12 && c.Rip)
+            {
+                pcs[n++] = uintptr_t(c.Rip);
+                DWORD64 imageBase;
+                PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &imageBase, nullptr);
+                if (!fn)
+                {
+                    c.Rip = *(DWORD64*)c.Rsp; // leaf function
+                    c.Rsp += 8;
+                    continue;
+                }
+                void* handlerData;
+                DWORD64 establisher;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, c.Rip, fn, &c, &handlerData, &establisher, nullptr);
+            }
             ResumeThread(args->first);
+            std::fprintf(stderr, "watchdog sample %d: guest lr=%08llX r1=%08X r3=%08X\n", sample, (unsigned long long)g_mainCtx.lr, g_mainCtx.r1.u32, g_mainCtx.r3.u32);
+            for (int i = 0; i < n; i++)
+                PrintHostLocation(pcs[i]);
             Sleep(500);
         }
         sched::DumpThreads();

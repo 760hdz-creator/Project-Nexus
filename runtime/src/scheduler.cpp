@@ -16,8 +16,7 @@ extern "C" uint64_t PpcGuestTimebase();
 void PmArmWatchPage(uint32_t retrace); // main.cpp
 #include "memory.h"
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "fiber.h"
 
 using mem::Read32;
 using mem::Write32;
@@ -78,7 +77,7 @@ namespace
         Write32(G_RUN_QUEUE_HINT, 1);
     }
 
-    void CALLBACK ThreadEntry(void* param);
+    void ThreadEntry(void* param);
 
     GuestThread* FiberFor(uint32_t t)
     {
@@ -88,13 +87,13 @@ namespace
         auto* g = new GuestThread();
         g->thread = t;
         g->ctx = new PPCContext{};
-        g->fiber = CreateFiber(256 * 1024, ThreadEntry, g);
+        g->fiber = fiber::Create(256 * 1024, ThreadEntry, g);
         threads[t] = g;
         return g;
     }
 
     // First run of a guest thread: registers from the OSContext that OSCreateThread built.
-    void CALLBACK ThreadEntry(void* param)
+    void ThreadEntry(void* param)
     {
         auto* g = (GuestThread*)param;
         PPCContext& c = *g->ctx;
@@ -116,7 +115,7 @@ namespace
         if (exitFn)
             (PPC_LOOKUP_FUNC(mem::base, exitFn))(c, mem::base); // OSExitThread(result): never returns
         for (;;)
-            SwitchToFiber(mainFiber);
+            fiber::Switch(mainFiber);
     }
 
     void SwitchTo(uint32_t t)
@@ -126,7 +125,7 @@ namespace
             return;
         running = g;
         g_currentCtx = g->ctx;
-        SwitchToFiber(g->fiber);
+        fiber::Switch(g->fiber);
     }
 
     void RunRetrace();
@@ -160,7 +159,7 @@ namespace sched
 
     void InitMainThread()
     {
-        mainFiber = ConvertThreadToFiber(nullptr);
+        mainFiber = fiber::FromThread();
         // The main guest thread (DefaultThread) is registered on the first SelectThread call.
         running = new GuestThread();
         running->fiber = mainFiber;
@@ -333,7 +332,7 @@ HLE(OSCreateThread)
     if (it != threads.end() && it->second != running)
     {
         if (it->second->fiber != mainFiber)
-            DeleteFiber(it->second->fiber);
+            fiber::Delete(it->second->fiber);
         delete it->second->ctx;
         delete it->second;
         threads.erase(it);

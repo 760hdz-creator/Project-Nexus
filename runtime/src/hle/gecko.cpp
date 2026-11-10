@@ -31,7 +31,6 @@
 #include "../guest_call.h"
 #include "brawl_symbols.h"
 #include "../memory.h"
-#include <windows.h>
 
 namespace fs = std::filesystem;
 extern fs::path g_root;
@@ -186,8 +185,7 @@ namespace
             std::printf("gecko: RSBE01.GCT at %08X\n", GCT_BASE);
         if (std::getenv("PM_WATCH_GCT")) // debugging: the first guest write into the list faults
         {
-            DWORD prot;
-            VirtualProtect(mem::Host((GCT_BASE + 0xFFF) & ~0xFFFu), 0x80580000 - ((GCT_BASE + 0xFFF) & ~0xFFFu), PAGE_READONLY, &prot);
+            mem::Protect((GCT_BASE + 0xFFF) & ~0xFFFu, 0x80580000 - ((GCT_BASE + 0xFFF) & ~0xFFFu), false);
         }
         // The launcher (hooktype 1) patches the VBI slot before the game starts.
         mem::Write32(VI_SLOT, BranchTo(VI_SLOT, CODEHANDLER));
@@ -469,12 +467,11 @@ namespace
         runPoint = point;
         runs++;
         static const bool watch = std::getenv("PM_WATCH_GCT") != nullptr;
-        DWORD prot;
         if (watch)
-            VirtualProtect(mem::Host((GCT_BASE + 0xFFF) & ~0xFFFu), 0x80580000 - ((GCT_BASE + 0xFFF) & ~0xFFFu), PAGE_READWRITE, &prot);
+            mem::Protect((GCT_BASE + 0xFFF) & ~0xFFFu, 0x80580000 - ((GCT_BASE + 0xFFF) & ~0xFFFu), true);
         RunList(GCT_BASE + 8);
         if (watch)
-            VirtualProtect(mem::Host((GCT_BASE + 0xFFF) & ~0xFFFu), 0x80580000 - ((GCT_BASE + 0xFFF) & ~0xFFFu), PAGE_READONLY, &prot);
+            mem::Protect((GCT_BASE + 0xFFF) & ~0xFFFu, 0x80580000 - ((GCT_BASE + 0xFFF) & ~0xFFFu), false);
     }
 }
 

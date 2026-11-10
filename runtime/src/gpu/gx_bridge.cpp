@@ -19,9 +19,11 @@
 #include "../memory.h"
 #include "icon_rgba.h"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#endif
 
 extern "C" void GXCallDisplayList(const void* data, uint32_t nbytes); // Aurora (host)
 extern "C" uint64_t pm_aurora_draws(int which);
@@ -555,6 +557,7 @@ namespace
         char arg0[] = "projectm";
         char* argv[] = { arg0, nullptr };
         aurora_initialize(1, argv, &cfg);
+#ifdef _WIN32
         // Crisp title-bar/taskbar icons: let Windows pick the matching size from the exe's .ico
         // (SDL only has the single 128 px RGBA image and scales it down).
         if (HWND hwnd = FindWindowA(nullptr, "Project M"))
@@ -566,6 +569,7 @@ namespace
             if (HICON small = load(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)))
                 SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)small);
         }
+#endif
         aurora_update();
         aurora_begin_frame();
         if (std::getenv("PM_GX_BLOCKING"))
@@ -590,6 +594,23 @@ namespace
             shotKey = 0;
     }
 
+    // Top-down 32-bit BMP from BGRA pixels.
+    void WriteBmp(const char* path, const uint8_t* bgra, uint32_t w, uint32_t h)
+    {
+        FILE* f = std::fopen(path, "wb");
+        if (!f)
+            return;
+        uint32_t px = w * h * 4;
+        uint8_t hdr[54] = { 'B', 'M' };
+        auto put32 = [&](int o, uint32_t v) { for (int i = 0; i < 4; i++) hdr[o + i] = uint8_t(v >> (i * 8)); };
+        put32(2, 54 + px); put32(10, 54); put32(14, 40); put32(18, w); put32(22, uint32_t(-int32_t(h)));
+        hdr[26] = 1; hdr[28] = 32; put32(34, px);
+        std::fwrite(hdr, 1, sizeof(hdr), f);
+        std::fwrite(bgra, 1, px, f);
+        std::fclose(f);
+    }
+
+#ifdef _WIN32
     // Debug: PM_WINDOW_SHOT=1 grabs the presented window (topmost for ~100 ms, then restored).
     void CaptureWindowTop(uint64_t frame)
     {
@@ -612,15 +633,11 @@ namespace
         std::vector<uint8_t> px(size_t(w) * h * 4);
         GetDIBits(mdc, bmp, 0, h, px.data(), (BITMAPINFO*)&bi, DIB_RGB_COLORS);
         SelectObject(mdc, old); DeleteObject(bmp); DeleteDC(mdc); ReleaseDC(nullptr, sdc);
-        BITMAPFILEHEADER fh{ 0x4D42, DWORD(sizeof(fh) + sizeof(bi) + px.size()), 0, 0, sizeof(fh) + sizeof(bi) };
         char path[512];
         std::snprintf(path, sizeof(path), "%s/window_%06llu.bmp", shotDir, (unsigned long long)frame);
-        if (FILE* f = std::fopen(path, "wb"))
-        {
-            std::fwrite(&fh, sizeof(fh), 1, f); std::fwrite(&bi, sizeof(bi), 1, f); std::fwrite(px.data(), 1, px.size(), f);
-            std::fclose(f);
-        }
+        WriteBmp(path, px.data(), uint32_t(w), uint32_t(h));
     }
+#endif
 
     void PollCapture()
     {
@@ -633,17 +650,9 @@ namespace
         // RGBA8 -> top-down 32-bit BMP (BGRA)
         for (size_t i = 0; i < rgba.size(); i += 4)
             std::swap(rgba[i], rgba[i + 2]);
-        BITMAPINFOHEADER bi{ sizeof(bi), LONG(shotW), -LONG(shotH), 1, 32, BI_RGB };
-        BITMAPFILEHEADER fh{ 0x4D42, DWORD(sizeof(fh) + sizeof(bi) + rgba.size()), 0, 0, sizeof(fh) + sizeof(bi) };
         char path[512];
         std::snprintf(path, sizeof(path), "%s/frame_%06llu.bmp", shotDir, (unsigned long long)shotKey);
-        if (FILE* f = std::fopen(path, "wb"))
-        {
-            std::fwrite(&fh, sizeof(fh), 1, f);
-            std::fwrite(&bi, sizeof(bi), 1, f);
-            std::fwrite(rgba.data(), 1, rgba.size(), f);
-            std::fclose(f);
-        }
+        WriteBmp(path, rgba.data(), shotW, shotH);
         shotKey = 0;
     }
 
@@ -709,8 +718,10 @@ namespace gxbridge
         if (shotDir)
         {
             PollCapture();
+#ifdef _WIN32
             if (std::getenv("PM_WINDOW_SHOT") && shotEvery > 0 && frameCount % shotEvery == 0)
                 CaptureWindowTop(frameCount);
+#endif
             if (shotEvery > 0 && (frameCount + 1) % shotEvery == 0 && !shotKey)
                 shotWanted = true; // capture the next frame's EFB before its display copy
         }

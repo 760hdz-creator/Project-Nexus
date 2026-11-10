@@ -29,3 +29,4 @@ nand/
 Project+.v3.2.1.Wii/
 generated_pplus/
 runtime/build_pplus/
+regress_out/

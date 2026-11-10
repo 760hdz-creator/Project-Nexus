@@ -19,10 +19,12 @@
 #include "ppc_recomp_shared.h"
 #include "../memory.h"
 
+#ifdef _WIN32 // XInput fallback (PM_PAD_XINPUT / no GPU); other hosts use Aurora's SDL3 pads only
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <xinput.h>
 #pragma comment(lib, "xinput.lib")
+#endif
 
 // Aurora host PADStatus (TARGET_PC layout); filled by pad_aurora.cpp.
 struct HostPADStatus { uint16_t button; int8_t stickX, stickY, substickX, substickY; uint8_t triggerL, triggerR, analogA, analogB; int8_t err; uint32_t extButton; };
@@ -108,7 +110,7 @@ namespace
     HostPADStatus host[4];
     bool ReadAurora() { return PmPadReadAurora(host); }
 
-    int8_t Axis(SHORT v) { return int8_t(int32_t(v) * 100 / 32767); }
+    int8_t Axis(int16_t v) { return int8_t(int32_t(v) * 100 / 32767); }
 
     bool useAurora = false;
 
@@ -120,7 +122,6 @@ namespace
         uint8_t tl = 0, tr = 0;
         bool connected = false;
 
-        XINPUT_STATE xs{};
         if (useAurora)
         {
             const HostPADStatus& h = host[port];
@@ -132,7 +133,8 @@ namespace
                 tl = h.triggerL; tr = h.triggerR;
             }
         }
-        else if (XInputGetState(port, &xs) == ERROR_SUCCESS)
+#ifdef _WIN32
+        else if (XINPUT_STATE xs{}; XInputGetState(port, &xs) == ERROR_SUCCESS)
         {
             connected = true;
             const auto& g = xs.Gamepad;
@@ -152,6 +154,7 @@ namespace
             if (tl > 200) buttons |= PAD_L;
             if (tr > 200) buttons |= PAD_R;
         }
+#endif
         if (port == 0 && autoPress && (script.empty() || readCount < script.front().from))
         {
             connected = true;
