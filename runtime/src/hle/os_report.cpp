@@ -52,10 +52,21 @@ std::string GuestFormat(PPCContext& ctx, uint32_t fmtAddr, int firstGpr)
     return out;
 }
 
+void PmPadScene(const std::string& scene); // pad.cpp: scene-relative input script
+
 HLE(OSReport)
 {
-    std::fputs(GuestFormat(ctx, ctx.r3.u32, 4).c_str(), stdout);
+    std::string s = GuestFormat(ctx, ctx.r3.u32, 4);
+    std::fputs(s.c_str(), stdout);
     std::fflush(stdout);
+    // gfSceneManager logs "scFrom -> scTo"
+    size_t arrow = s.find(" -> sc");
+    if (arrow != std::string::npos)
+    {
+        std::string to = s.substr(arrow + 4);
+        to.erase(to.find_last_not_of(" \r\n") + 1);
+        PmPadScene(to);
+    }
 }
 
 HLE(OSPanic)

@@ -51,7 +51,7 @@ static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
         std::fprintf(stderr, "    %s:%lu\n", line.FileName, line.LineNumber);
     std::fprintf(stderr, "    guest lr=%08llX r1=%08X r3=%08X r4=%08X\n", (unsigned long long)g_mainCtx.lr, g_mainCtx.r1.u32, g_mainCtx.r3.u32, g_mainCtx.r4.u32);
     std::fflush(stderr);
-    TerminateProcess(proc, 3);
+    std::fflush(stdout); TerminateProcess(proc, 3);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -100,7 +100,7 @@ static void StartWatchdog(HANDLE mainThread)
         }
         sched::DumpThreads();
         std::fflush(stderr);
-        TerminateProcess(GetCurrentProcess(), 4);
+        std::fflush(stdout); TerminateProcess(GetCurrentProcess(), 4);
         return 0;
     }, new std::pair<HANDLE, int>(mainThread, seconds), 0, nullptr);
 }
@@ -135,9 +135,9 @@ int main(int argc, char** argv)
     SymInitialize(GetCurrentProcess(), nullptr, TRUE);
     AddVectoredExceptionHandler(1, CrashHandler);
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-    signal(SIGABRT, [](int) { PrintCurrentStack("abort()"); TerminateProcess(GetCurrentProcess(), 5); });
+    signal(SIGABRT, [](int) { PrintCurrentStack("abort()"); std::fflush(stdout); TerminateProcess(GetCurrentProcess(), 5); });
     _set_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned, uintptr_t) {
-        PrintCurrentStack("invalid CRT parameter"); TerminateProcess(GetCurrentProcess(), 6); });
+        PrintCurrentStack("invalid CRT parameter"); std::fflush(stdout); TerminateProcess(GetCurrentProcess(), 6); });
 
     auto root = argc > 1 ? std::filesystem::path(argv[1]) : FindRoot(argv[0]);
     g_root = root;

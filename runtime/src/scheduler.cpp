@@ -12,6 +12,7 @@
 #include "brawl_symbols.h"
 #include "scheduler.h"
 #include "guest_call.h"
+extern "C" uint64_t PpcGuestTimebase();
 #include "memory.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -54,7 +55,9 @@ namespace
     constexpr auto RETRACE_PERIOD = std::chrono::nanoseconds(16683350); // 59.94 Hz
     constexpr auto AUDIO_PERIOD = std::chrono::microseconds(3000);      // one AX frame: 96 samples @ 32 kHz
     clock::time_point nextAudio;
-    bool logSched = std::getenv("PM_SCHED_LOG") != nullptr;
+    // PM_SCHED_LOG=1 logs from boot; PM_SCHED_LOG=<n> > 1 starts at VI retrace n.
+    const long logSchedFrom = std::getenv("PM_SCHED_LOG") ? std::atol(std::getenv("PM_SCHED_LOG")) : -1;
+    bool logSched = logSchedFrom == 1;
 
     uint16_t Read16(uint32_t a) { return mem::Read16(a); }
     void Write16(uint32_t a, uint16_t v) { mem::Write16(a, v); }
@@ -147,6 +150,11 @@ namespace sched
                 it != threads.end() && it->second->ctx ? (unsigned long long)it->second->ctx->lr : 0ull,
                 it != threads.end() ? it->second->sleepCaller : 0u);
         }
+        // OSAlarm queue (AlarmQueue .sbss 0x805A0678: head, tail; alarm: handler 0, tag 4, fire 8, prev 0x10, next 0x14, period 0x18)
+        auto ms = [](clock::time_point t) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(t - clock::now()).count(); };
+        std::fprintf(stderr, "alarms (dec armed %d in %lld ms, tb %llu):\n", decArmed, ms(decDeadline), (unsigned long long)PpcGuestTimebase());
+        for (uint32_t a = Read32(0x805A0678), n = 0; a && n < 64; a = Read32(a + 0x14), n++)
+            std::fprintf(stderr, "  %08X handler=%08X fire=%08X%08X period=%08X%08X\n", a, Read32(a), Read32(a + 8), Read32(a + 12), Read32(a + 0x18), Read32(a + 0x1C));
     }
 
     void InitMainThread()
@@ -239,6 +247,8 @@ namespace
     void RunRetrace()
     {
         vi::retraceCount++;
+        if (logSchedFrom > 1 && vi::retraceCount == uint32_t(logSchedFrom))
+            logSched = true;
         GuestCall(vi::preCallback, { vi::retraceCount });
         GuestCall(vi::postCallback, { vi::retraceCount });
         GuestCall(HLE_ADDR(OSWakeupThread), { G_RETRACE_QUEUE });

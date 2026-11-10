@@ -8,6 +8,8 @@
 // PM_INPUT_SCRIPT="<from>[-<to>]:<tok>+<tok>,..." drives port 1 by PADRead count (one per frame).
 //   Tokens: A B X Y Z L R START UP DOWN LEFT RIGHT SX<n> SY<n> (stick -100..100). Without -<to> an
 //   entry holds 3 reads. PM_AUTOPRESS stops at the first script entry.
+//   "<scene>@<from>[-<to>]:..." counts reads since that scene started (OSReport "x -> <scene>"),
+//   e.g. scSelctCharacter@60:A; load timing then does not shift the script.
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -37,7 +39,9 @@ namespace
     bool autoPress = std::getenv("PM_AUTOPRESS") != nullptr;
     uint32_t readCount = 0;
 
-    struct ScriptEntry { uint32_t from, to; uint16_t buttons; int8_t sx, sy; bool stick; };
+    struct ScriptEntry { std::string scene; uint32_t from, to; uint16_t buttons; int8_t sx, sy; bool stick; };
+    std::string curScene;
+    uint32_t sceneStart = 0;
     std::vector<ScriptEntry> LoadScript()
     {
         std::vector<ScriptEntry> v;
@@ -55,6 +59,13 @@ namespace
             if (colon == std::string::npos)
                 continue;
             ScriptEntry s{};
+            size_t at = e.find('@');
+            if (at != std::string::npos && at < colon)
+            {
+                s.scene = e.substr(0, at);
+                e = e.substr(at + 1);
+                colon = e.find(':');
+            }
             s.from = uint32_t(std::strtoul(e.c_str(), nullptr, 10));
             size_t dash = e.find('-');
             s.to = dash != std::string::npos && dash < colon ? uint32_t(std::strtoul(e.c_str() + dash + 1, nullptr, 10)) : s.from + 2;
@@ -141,11 +152,16 @@ namespace
         {
             connected = true;
             for (const auto& e : script)
-                if (readCount >= e.from && readCount <= e.to)
+            {
+                if (!e.scene.empty() && e.scene != curScene)
+                    continue;
+                uint32_t t = e.scene.empty() ? readCount : readCount - sceneStart;
+                if (t >= e.from && t <= e.to)
                 {
                     buttons |= e.buttons;
                     if (e.stick) { sx = e.sx; sy = e.sy; }
                 }
+            }
         }
 
         uint8_t* p = mem::Host(s);
@@ -159,6 +175,14 @@ namespace
         p[6] = tl; p[7] = tr;
         p[10] = uint8_t(PAD_ERR_NONE);
     }
+}
+
+void PmPadScene(const std::string& scene)
+{
+    curScene = scene;
+    sceneStart = readCount;
+    if (!script.empty())
+        std::printf("[pad] scene %s at read %u\n", scene.c_str(), readCount);
 }
 
 PPC_FUNC(sub_80215E68) { ctx.r3.u64 = 1; }   // PADInit
