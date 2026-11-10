@@ -471,6 +471,26 @@ namespace
             {
             case 0x08: HandleCP(c[1], be32(i + 2)); break;
             case 0x60: HandleBP(be32(i + 1)); break;
+            case 0x10:
+            {
+                // Viewport origin: the SDK adds 342 (GXSetViewport), Aurora's xf_load_viewport
+                // subtracts 340. Move ox/oy (XF 0x101D/0x101E) by -2 so the image is not shifted.
+                uint32_t h = be32(i + 1), first = h & 0xFFFF, count = (h >> 16) + 1;
+                size_t at = out.size();
+                out.insert(out.end(), c, c + need);
+                for (uint32_t r = 0x101D; r <= 0x101E; r++)
+                    if (r >= first && r < first + count)
+                    {
+                        uint8_t* p = out.data() + at + 5 + (r - first) * 4;
+                        uint32_t u = (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+                        float f;
+                        std::memcpy(&f, &u, 4);
+                        f -= 2.0f;
+                        std::memcpy(&u, &f, 4);
+                        p[0] = uint8_t(u >> 24); p[1] = uint8_t(u >> 16); p[2] = uint8_t(u >> 8); p[3] = uint8_t(u);
+                    }
+                break;
+            }
             case 0x40:
             {
                 uint32_t addr = be32(i + 1), size = be32(i + 5);
