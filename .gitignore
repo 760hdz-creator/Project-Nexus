@@ -1,0 +1,24 @@
+# Game data: never commit
+*.wbfs
+*.iso
+*.ciso
+*.rvz
+*.dol
+*.rel
+*.gct
+*.img
+Super Smash Bros*/
+Disc/
+assets/
+projectplus/
+# Secrets
+.env
+# Generated / third-party
+generated/
+external/
+build/
+_install/
+_run/
+*.bin
+__pycache__/
+BRIDGE_LOG.md
