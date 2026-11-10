@@ -39,3 +39,35 @@ HLE(CXUncompressLZ)
     }
     HLE_ORIG(CXUncompressLZ)(ctx, base);
 }
+
+// PM_HEAP_LOG=<lo>-<hi> (hex): MEM expanded-heap allocs/frees whose block lies in that range,
+// with size, alignment and caller (allocation order / free holes behind heap overlaps).
+namespace
+{
+    uint32_t heapLo = 0, heapHi = 0;
+    const bool heapLog = [] {
+        const char* e = std::getenv("PM_HEAP_LOG");
+        return e && std::sscanf(e, "%x-%x", &heapLo, &heapHi) == 2;
+    }();
+}
+
+HLE_DECLARE_ORIG(alloc__12gfMemoryPoolFPvUli);
+HLE(alloc__12gfMemoryPoolFPvUli)
+{
+    uint32_t pool = ctx.r3.u32, size = ctx.r4.u32, lr = uint32_t(ctx.lr);
+    int32_t align = ctx.r5.s32;
+    HLE_ORIG(alloc__12gfMemoryPoolFPvUli)(ctx, base);
+    if (heapLog && ctx.r3.u32 >= heapLo && ctx.r3.u32 < heapHi)
+        std::printf("[heap] alloc pool %08X size %X align %d -> %08X..%08X lr %08X\n", pool, size, align,
+            ctx.r3.u32, ctx.r3.u32 + size, lr);
+}
+
+HLE_DECLARE_ORIG(free__FPv);
+HLE(free__FPv)
+{
+    uint32_t p = ctx.r3.u32;
+    if (heapLog && p >= heapLo && p < heapHi)
+        std::printf("[heap] free %08X lr %08X\n", p, uint32_t(ctx.lr));
+    HLE_ORIG(free__FPv)(ctx, base);
+}
+

@@ -691,6 +691,11 @@ bool Recompiler::Recompile(
         if (!config.skipLr)
             println("\tctx.lr = 0x{:X};", base + 4);
         println("\tPPC_CALL_INDIRECT_FUNC({}.u32);", ctr());
+        // A callee returns here only with lr = this call + 4. Code that bctrl's into another
+        // function's body to jump back (Syringe plugin hooks) ends in that function's own blr with
+        // its caller's lr: on hardware this call never returns, so neither do we.
+        if (!config.skipLr)
+            println("\tif (ctx.lr != 0x{:X}) return;", base + 4);
         csrState = CSRState::Unknown; // the call could change it
         break;
 

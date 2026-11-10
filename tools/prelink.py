@@ -349,6 +349,14 @@ def main():
             else:
                 rel24_targets.add(t)  # mid-function call / cross-function jump: split there (below)
 
+    # --- --split <file>: entry points found at run time (PM_MISSING_FUNC "call to a guest address
+    # with no function: ctr=X"), one hex address per line, '#' comments: split there ---
+    if "--split" in sys.argv:
+        for line in Path(sys.argv[sys.argv.index("--split") + 1]).read_text().splitlines():
+            line = line.split("#")[0].strip()
+            if line:
+                rel24_targets.add(int(line, 16))
+
     # --- --extra modules (Syringe plugins): constant `lis rX,hi; ori|addi rX,rX,lo; mtctr rX;
     # bctr(l)` into the middle of a game function = the hook jumping back: split there ---
     if gecko and "--extra" in sys.argv:
@@ -645,6 +653,32 @@ def apply_gecko(dol, modules):
                 c2[site] = (order, blk, int(f[3]))
         elif f[0] == "C6":
             c6[int(f[1], 16)] = int(f[2], 16)
+
+    # Several values at one address from unconditional 04 writes only (outside any if): the engine
+    # applies them in list order every run, so the last one stands (P+ 50CC nops 800E2188 after
+    # the Code Menu wrote a bl there).
+    last04, all04, cond04 = {}, {}, set()
+    for name in ("RSBE01.GCT", "BOOST.GCT"):
+        depth = 0
+        for ct, po, a, v, off, raw in gctmod.codes(gct_dir / name)[0]:
+            if 0x20 <= ct <= 0x2E or 0xA0 <= ct <= 0xAE:
+                if a & 1:
+                    depth = max(0, depth - 1)
+                depth += 1
+            elif ct == 0xE2:
+                depth = max(0, depth - (a & 0xFF))
+            elif ct == 0xE0:
+                depth = 0
+            elif ct == 0x04 and not po:
+                ad = 0x80000000 | (a & 0x01FFFFFF)
+                if depth:
+                    cond04.add(ad)
+                else:
+                    last04[ad] = v
+                    all04.setdefault(ad, set()).add(v)
+    for a, vals in writes.items():
+        if len(vals) > 1 and a in last04 and a not in cond04 and all(n == 4 and v in all04[a] for n, v in vals):
+            writes[a] = {(4, last04[a])}
 
     applied = dynamic = outside = 0
     patched_branches = []  # b/bl P+ wrote into game code

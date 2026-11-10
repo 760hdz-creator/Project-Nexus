@@ -1,0 +1,3 @@
+# Indirect jump/call targets inside functions, seen at run time (PM_MISSING_FUNC=1).
+801C7484  # P+ Gecko block 80574884 bctr via table at 801C75A4 (match start)
+8087431C  # sora_melee bctrl from 8077E8F0 (match)
