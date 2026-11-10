@@ -663,6 +663,22 @@ bool Recompiler::Recompile(
         }
         else
         {
+            // Broadway: MWCC jump tables. The index register is usually clobbered before bctr,
+            // so switch on the target address itself; anything else is a real indirect tail call.
+            std::vector<uint32_t> targets;
+            for (uint32_t a = fn.base; a < fn.base + fn.size; a += 4)
+            {
+                if (config.jumpTargets.count(a))
+                    targets.push_back(a);
+            }
+            if (!targets.empty())
+            {
+                println("\tswitch ({}.u32) {{", ctr());
+                for (auto t : targets)
+                    println("\tcase 0x{:X}: goto loc_{:X};", t, t);
+                println("\tdefault: break;");
+                println("\t}}");
+            }
             println("\tPPC_CALL_INDIRECT_FUNC({}.u32);", ctr());
             println("\treturn;");
         }
@@ -2786,6 +2802,9 @@ bool Recompiler::Recompile(const Function& fn)
                 labels.emplace(label);
         }
 
+        if (config.jumpTargets.count(uint32_t(addr)))
+            labels.emplace(addr);
+
         auto midAsmHook = config.midAsmHooks.find(addr);
         if (midAsmHook != config.midAsmHooks.end())
         {
@@ -3048,6 +3067,8 @@ void Recompiler::Recompile(const std::filesystem::path& headerFilePath)
 
         println("#define PPC_CODE_BASE 0x{:X}ull", codeMin);
         println("#define PPC_CODE_SIZE 0x{:X}ull", codeMax - codeMin);
+        if (config.broadway)
+            println("#define PPC_FUNC_TABLE_BASE 0xA0000000ull // outside MEM1/MEM2/module homes");
 
         println("");
 

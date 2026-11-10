@@ -8,6 +8,7 @@ ELF32 the recompiler loads. Also writes:
   - <out>.branches.bin : (addr, target) BE u32 pairs for REL24 branches whose
     target is out of +-32MB from the home address; the instruction keeps its
     original displacement bits and the recompiler must use this table
+  - <out>.jumptargets.bin : BE u32 list of every switch jump-table entry (bctr targets)
 
 Usage: python -I tools/prelink.py <Disc/DATA> <decomp config dir RSBE01_02> <out.elf>
 """
@@ -208,6 +209,52 @@ def main():
             if s["type"] == "function" and s["size"]:
                 funcs[by_name[s["section"]]["home"] + s["addr"]] = s["size"]
 
+    # --- MWCC register save/restore entry points (_savegpr_N etc. are labels inside one function) ---
+    helper_re = re.compile(r"^_(save|rest)(gpr|fpr)_\d+$")
+    func_starts = sorted(funcs)
+    import bisect
+    for s in read_symbols(cfg / "symbols.txt"):
+        if s["type"] == "label" and helper_re.match(s["name"]):
+            i = bisect.bisect_right(func_starts, s["addr"]) - 1
+            start = func_starts[i]
+            end = start + funcs[start]
+            if not (start <= s["addr"] < end):
+                raise SystemExit(f"{s['name']} not inside a function")
+            funcs[s["addr"]] = end - s["addr"]
+
+    # --- switch jump tables: every entry (already relocated) is a bctr target ---
+    def read_u32_at(addr):
+        for sec in dol["sections"]:
+            if sec["addr"] <= addr < sec["addr"] + len(sec["data"]):
+                return u32(sec["data"], addr - sec["addr"])
+        for rel in modules.values():
+            for sec in rel["sections"]:
+                if sec["size"] and not sec["bss"] and sec["home"] <= addr < sec["home"] + sec["size"]:
+                    return u32(sec["data"], addr - sec["home"])
+        raise SystemExit(f"jump table address {addr:08X} not in any section")
+
+    tables = []
+    for s in read_symbols(cfg / "symbols.txt"):
+        if s["name"].startswith("jumptable_"):
+            tables.append((s["addr"], s["size"]))
+    for mid, rel in modules.items():
+        by_name = {x["name"]: x for x in rel["sections"] if x["size"]}
+        for s in read_symbols(cfg / "rels" / rel["name"] / "symbols.txt"):
+            if s["name"].startswith("jumptable_"):
+                tables.append((by_name[s["section"]]["home"] + s["addr"], s["size"]))
+    jump_targets = set()
+    func_starts = sorted(funcs)
+    for addr, size in tables:
+        for k in range(size // 4):
+            t = read_u32_at(addr + k * 4)
+            i = bisect.bisect_right(func_starts, t) - 1
+            if i < 0 or not (func_starts[i] <= t < func_starts[i] + funcs[func_starts[i]]):
+                raise SystemExit(f"jump table {addr:08X}[{k}] -> {t:08X} not inside a function")
+            jump_targets.add(t)
+    with open(out.with_suffix(".jumptargets.bin"), "wb") as f:
+        for t in sorted(jump_targets):
+            f.write(struct.pack(">I", t))
+
     # --- write ELF ---
     elf_secs = [(s["name"], s["addr"], s["data"], s["code"]) for s in dol["sections"]]
     for mid, rel in sorted(modules.items()):
@@ -240,7 +287,7 @@ def main():
         for a in sorted(FAR_BRANCHES):
             f.write(struct.pack(">II", a, FAR_BRANCHES[a]))
 
-    print(f"far_branches={len(FAR_BRANCHES)} modules={len(modules)} home=0x{HOME_BASE:08X}-0x{cursor:08X} functions={len(funcs)} "
+    print(f"jump_tables={len(tables)} jump_targets={len(jump_targets)} far_branches={len(FAR_BRANCHES)} modules={len(modules)} home=0x{HOME_BASE:08X}-0x{cursor:08X} functions={len(funcs)} "
           f"elf_sections={len(elf_secs)} relocs={dict(sorted(counts.items()))}")
 
 

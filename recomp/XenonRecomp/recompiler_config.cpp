@@ -58,6 +58,15 @@ void RecompilerConfig::Load(const std::string_view& configFilePath)
             }
         }
 
+        std::string jumpFile = main["jump_target_file_path"].value_or<std::string>("");
+        if (!jumpFile.empty())
+        {
+            std::ifstream in(directoryPath + jumpFile, std::ios::binary);
+            uint32_t v;
+            while (in.read(reinterpret_cast<char*>(&v), sizeof(v)))
+                jumpTargets.insert(ByteSwap(v));
+        }
+
         std::string farFile = main["far_branch_file_path"].value_or<std::string>("");
         if (!farFile.empty())
         {

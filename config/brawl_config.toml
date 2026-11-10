@@ -6,6 +6,7 @@ broadway = true
 file_path = "../assets/brawl.elf"
 functions_file_path = "../assets/brawl.functions.toml"
 far_branch_file_path = "../assets/brawl.branches.bin"
+jump_target_file_path = "../assets/brawl.jumptargets.bin"
 out_directory_path = "../generated"
 
 # Optimizations off until the recomp runs.

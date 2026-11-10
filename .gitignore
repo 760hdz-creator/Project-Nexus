@@ -22,3 +22,4 @@ _run/
 *.bin
 __pycache__/
 BRIDGE_LOG.md
+runtime/build/
