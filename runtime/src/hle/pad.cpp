@@ -10,8 +10,10 @@
 //   entry holds 3 reads. PM_AUTOPRESS stops at the first script entry.
 //   "<scene>@<from>[-<to>]:..." counts reads since that scene started (OSReport "x -> <scene>"),
 //   e.g. scSelctCharacter@60:A; load timing then does not shift the script.
+//   "<scene>#<n>@..." applies only on the n-th visit of that scene (1-based).
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 #include "ppc_recomp_shared.h"
@@ -39,9 +41,11 @@ namespace
     bool autoPress = std::getenv("PM_AUTOPRESS") != nullptr;
     uint32_t readCount = 0;
 
-    struct ScriptEntry { std::string scene; uint32_t from, to; uint16_t buttons; int8_t sx, sy; bool stick; };
+    struct ScriptEntry { std::string scene; uint32_t visit; uint32_t from, to; uint16_t buttons; int8_t sx, sy; bool stick; };
     std::string curScene;
     uint32_t sceneStart = 0;
+    uint32_t sceneVisit = 0;
+    std::map<std::string, uint32_t> visits;
     std::vector<ScriptEntry> LoadScript()
     {
         std::vector<ScriptEntry> v;
@@ -63,6 +67,12 @@ namespace
             if (at != std::string::npos && at < colon)
             {
                 s.scene = e.substr(0, at);
+                size_t hash = s.scene.find('#');
+                if (hash != std::string::npos)
+                {
+                    s.visit = uint32_t(std::strtoul(s.scene.c_str() + hash + 1, nullptr, 10));
+                    s.scene.resize(hash);
+                }
                 e = e.substr(at + 1);
                 colon = e.find(':');
             }
@@ -153,7 +163,7 @@ namespace
             connected = true;
             for (const auto& e : script)
             {
-                if (!e.scene.empty() && e.scene != curScene)
+                if (!e.scene.empty() && (e.scene != curScene || (e.visit && e.visit != sceneVisit)))
                     continue;
                 uint32_t t = e.scene.empty() ? readCount : readCount - sceneStart;
                 if (t >= e.from && t <= e.to)
@@ -181,8 +191,9 @@ void PmPadScene(const std::string& scene)
 {
     curScene = scene;
     sceneStart = readCount;
+    sceneVisit = ++visits[scene];
     if (!script.empty())
-        std::printf("[pad] scene %s at read %u\n", scene.c_str(), readCount);
+        std::printf("[pad] scene %s #%u at read %u\n", scene.c_str(), sceneVisit, readCount);
 }
 
 PPC_FUNC(sub_80215E68) { ctx.r3.u64 = 1; }   // PADInit
