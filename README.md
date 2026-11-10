@@ -87,6 +87,31 @@ Requirements: VS 2022 Build Tools, LLVM (clang-cl), CMake, Ninja, Python 3.
 Controls (keyboard, port 1): WASD stick, numpad C-stick, arrows D-pad, J/K/L/Space = A/B/X/Y,
 I = Z, Q/E = L/R, Enter = Start. Gamepads work through SDL3.
 
+## Legal
+
+- **Not affiliated with Nintendo.** This is a fan-made, non-commercial preservation and research
+  project. It is not affiliated with, endorsed by or sponsored by Nintendo, HAL Laboratory, Sora
+  Ltd., Game Freak, Creatures Inc. or any other rights holder. *Super Smash Bros. Brawl*, *Wii* and
+  all related characters, names and marks are trademarks of their respective owners.
+- **No game content is distributed.** This repository contains only original tools and source code.
+  It ships no ROMs, disc images, executables (DOL/REL), assets, audio, textures or code derived from
+  the game's binaries, and no Project+ files. The recompiled C++ (`generated*/`), pre-linked images
+  (`assets/`) and extracted data are produced locally from the user's own copy and must never be
+  committed or shared.
+- **Bring your own copy.** You must own a legitimate copy of *Super Smash Bros. Brawl* and dump it
+  yourself from your own console and disc. Downloading game images you do not own is piracy, and
+  this project does not support or help with it.
+- **Project+.** Project+ is a separate community mod by the Project+ team, obtained from them and
+  used under their terms. This project only provides a way to run it natively.
+- **Screenshots** in `docs/screenshots/` show the software running and are included for
+  documentation (commentary/progress reporting). They remain the property of their owners.
+- **Third-party code** keeps its own licenses: XenonRecomp (MIT), Aurora (MIT), SDL3 (zlib),
+  and the libraries listed in `recomp/THIRDPARTY.txt`. GPL-licensed projects were consulted only as
+  reference; none of their code is included.
+- **No warranty.** Provided "as is", without warranty of any kind. Use at your own risk.
+- **Rights holders:** if you have a concern about this project, open an issue or contact the
+  maintainer, and it will be addressed promptly.
+
 ## Credits
 
 The recompiler and runtime were written for this project. References only, no code copied:
