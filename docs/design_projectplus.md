@@ -35,3 +35,10 @@ Input: `Project+.v3.2.1.Wii/Project+ v3.2.1 (Wii)/` (gitignored). `Project+/RSBE
 - P+ RELs import 27, 1, 16, 11, 18, 6 (vanilla only) and 40, 41, 3, 28 (each has exactly one same-name P+ replacement).
 - P+ build = separate prelink run: `--overlay pf/module`. Same-name file replaces the vanilla module (imports to that ID resolve to it); other files are extra variants of an existing ID (nothing imports them). Output assets/pplus.*, generated_pplus/, runtime built with PM_PPLUS.
 - layout.bin gains a per-module hash (FNV-1a of the first code section's file bytes, unrelocated); OSLink HLE hashes the loaded buffer to pick the variant.
+
+## Codehandler facts (from Project+/Source, 2026-11-09)
+- Codehandler entry 0x800018A8 (Syringe.asm). P+ runs it: after memory init (hook @80016C30), after REL loads (hook @800272B8: module patches must apply before module code runs), and every frame (Hooktype.asm: VBI during boot, AXNextFrame after strap; skip that code host-side).
+- MultiGCT.asm: BOOST.GCT read to 0x80550010 (DOL bss area P+ claims; name ptr at 0x80550000) via game file IO (0x8001CBF4 SD read, disc fallback); chained after RSBE01.
+- lavaInjectLoader (pf/plugins, Syriinge): runs each pf/injects/*.gct ONCE (data writes only; r15 hijack, return addr word at 0x800017F0, GCT ptr 0x800017F4).
+- FilePatchCode.asm = P+ SD file replacement: superseded by the host pf redirect; disable it.
+- Host engine plan: run RSBE01+BOOST at boot, after every OSLink, and once per retrace; injects once after their plugin would run (or at boot). Engine state (ba/po/gecko regs/if-stack) per run as the real handler.
