@@ -1,11 +1,17 @@
 // DVD: the SDK's file-system layer (DVDOpen, DVDConvertPathToEntrynum, DVDReadPrio...) runs as guest
 // code; every read reaches DVDReadAbsAsyncPrio, served here from the extracted DATA partition
 // (Disc/DATA/files) via the FST. Disc offsets in the SDK are word offsets (bytes >> 2).
+// Project+ build: files under pf/ (PM_PF_DIR, default the P+ SD folder) replace or add to the disc
+// without touching the FST (MEM1 has no room for a bigger one): DVDConvertPathToEntrynum returns a
+// fake entry for a pf path, DVDFastOpen gives it a fake disc range above the real disc, reads there
+// come from the pf file.
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <cctype>
 #include <string>
 #include <vector>
 #include "ppc_recomp_shared.h"
@@ -49,9 +55,65 @@ namespace
         std::printf("dvd: %zu files mapped\n", files.size());
     }
 
+#ifdef PM_PPLUS
+    constexpr int32_t PF_ENTRY_BASE = 0x100000;        // fake entry numbers (real FST has ~10k)
+    constexpr uint64_t PF_BYTE_BASE = 0x200000000ull;  // fake disc range: 8 GB (word offset 0x80000000)
+    struct PfFile { fs::path host; uint32_t size; uint64_t offset; };
+    std::vector<PfFile> pf;
+    std::map<std::string, int32_t> pfByPath; // lowercase "/dir/file" -> index
+
+    std::string Lower(std::string s)
+    {
+        for (auto& c : s)
+            c = char(std::tolower((unsigned char)c));
+        return s;
+    }
+
+    void BuildPfMap()
+    {
+        const char* env = std::getenv("PM_PF_DIR");
+        fs::path dir = env ? fs::path(env) : g_root / "Project+.v3.2.1.Wii" / "Project+ v3.2.1 (Wii)" / "Project+" / "pf";
+        std::error_code ec;
+        uint64_t off = PF_BYTE_BASE;
+        for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        {
+            if (!it->is_regular_file())
+                continue;
+            std::string rel = "/" + fs::relative(it->path(), dir).generic_string();
+            uint32_t size = uint32_t(it->file_size());
+            pfByPath[Lower(rel)] = int32_t(pf.size());
+            pf.push_back({ it->path(), size, off });
+            off += (uint64_t(size) + 0x7FFF) & ~0x7FFFull;
+        }
+        std::printf("dvd: %zu Project+ files from %s\n", pf.size(), dir.string().c_str());
+    }
+
+    const PfFile* PfAt(uint64_t offset)
+    {
+        if (offset < PF_BYTE_BASE || pf.empty())
+            return nullptr;
+        auto it = std::upper_bound(pf.begin(), pf.end(), offset, [](uint64_t o, const PfFile& f) { return o < f.offset; });
+        return it == pf.begin() ? nullptr : &*(it - 1);
+    }
+#endif
+
     // Read `size` bytes at disc byte offset into guest memory. Returns bytes read.
     uint32_t DiscRead(uint64_t offset, uint32_t dst, uint32_t size)
     {
+#ifdef PM_PPLUS
+        if (const PfFile* p = PfAt(offset))
+        {
+            if (offset >= p->offset + p->size)
+                return 0;
+            std::ifstream f(p->host, std::ios::binary);
+            f.seekg(std::streamoff(offset - p->offset));
+            uint32_t n = std::min<uint32_t>(size, uint32_t(p->offset + p->size - offset));
+            f.read((char*)mem::Host(dst), n);
+            if (logDvd)
+                std::printf("[dvd] pf %s +%llX %X -> %08X\n", p->host.filename().string().c_str(), (unsigned long long)(offset - p->offset), size, dst);
+            return uint32_t(f.gcount());
+        }
+#endif
         auto it = std::upper_bound(files.begin(), files.end(), offset, [](uint64_t o, const DiscFile& f) { return o < f.offset; });
         if (it == files.begin())
             return 0;
@@ -70,6 +132,7 @@ namespace
         return uint32_t(f.gcount());
     }
 
+
     // DVDCommandBlock fields
     constexpr uint32_t B_STATE = 0x0C, B_OFFSET = 0x10, B_LENGTH = 0x14, B_ADDR = 0x18, B_TRANSFER_TOTAL = 0x20, B_CALLBACK = 0x28;
 }
@@ -79,7 +142,12 @@ HLE_DECLARE_ORIG(__DVDFSInit);
 HLE(DVDInit)
 {
     if (files.empty())
+    {
         BuildFileMap();
+#ifdef PM_PPLUS
+        BuildPfMap();
+#endif
+    }
     HLE_ORIG(__DVDFSInit)(ctx, base); // FST pointers from the boot info (pure RAM)
 }
 
@@ -115,7 +183,42 @@ HLE_DECLARE_ORIG(DVDConvertPathToEntrynum);
 HLE(DVDConvertPathToEntrynum)
 {
     std::string path = (const char*)mem::Host(ctx.r3.u32);
+#ifdef PM_PPLUS
+    {
+        std::string key = Lower(path[0] == '/' ? path : "/" + path);
+        auto it = pfByPath.find(key);
+        if (it != pfByPath.end())
+        {
+            ctx.r3.s64 = PF_ENTRY_BASE + it->second;
+            if (logDvd)
+                std::printf("[dvd] path %s -> Project+ file\n", path.c_str());
+            return;
+        }
+    }
+#endif
     HLE_ORIG(DVDConvertPathToEntrynum)(ctx, base);
     if (logDvd)
         std::printf("[dvd] path %s -> entry %d\n", path.c_str(), ctx.r3.s32);
 }
+
+#ifdef PM_PPLUS
+HLE_DECLARE_ORIG(DVDFastOpen);
+
+// DVDFastOpen(s32 entrynum, DVDFileInfo* fileInfo): fake entries describe a pf file.
+HLE(DVDFastOpen)
+{
+    int32_t entry = ctx.r3.s32;
+    if (entry >= PF_ENTRY_BASE && entry < PF_ENTRY_BASE + int32_t(pf.size()))
+    {
+        const PfFile& p = pf[entry - PF_ENTRY_BASE];
+        uint32_t fi = ctx.r4.u32;
+        mem::Write32(fi + 0x30, uint32_t(p.offset >> 2)); // start (words)
+        mem::Write32(fi + 0x34, p.size);
+        mem::Write32(fi + 0x38, 0);                       // callback
+        mem::Write32(fi + B_STATE, 0);
+        ctx.r3.u64 = 1;
+        return;
+    }
+    HLE_ORIG(DVDFastOpen)(ctx, base);
+}
+#endif
