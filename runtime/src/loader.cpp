@@ -65,7 +65,7 @@ bool SetupLowMemory(const std::filesystem::path& root)
     mem::Write32(0x800000FC, 729000000);              // CPU clock
 
     // FST at the top of MEM1, like the apploader; arena ends below it.
-    uint32_t fstAddr = (0x81800000 - 0x10000 - uint32_t(fst.size())) & ~0x1Fu;
+    uint32_t fstAddr = (0x81800000 - uint32_t(fst.size())) & ~0x1Fu; // flush with MEM1 end: Brawl's melee heap layout needs every byte
     memcpy(mem::Host(fstAddr), fst.data(), fst.size());
     mem::Write32(0x80000038, fstAddr);
     mem::Write32(0x8000003C, uint32_t(fst.size()));

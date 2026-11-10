@@ -237,6 +237,13 @@ namespace
             // Scissor box offset. The SDK writes (x + 342) >> 1 and hardware subtracts it; Aurora's
             // own GXSetScissorBoxOffset writes (x - 342) >> 1 and bp_scissor adds it (signed).
             // Negate both 10-bit fields, or every draw is scissored ~684 px off the EFB.
+            // Exact only near offset 0 (Aurora sign-extends 9 bits, viewport -2 fix assumes 0): flag others.
+            static uint32_t lastOdd = 0x5902ACAB;
+            if (v != 0x5902ACAB && v != lastOdd)
+            {
+                lastOdd = v;
+                std::printf("[gx] unusual scissor box offset %08X (frame %llu)\n", v, (unsigned long long)frameCount);
+            }
             uint32_t ox = (0u - Bits(v, 0, 10)) & 0x3FF, oy = (0u - Bits(v, 10, 10)) & 0x3FF;
             v = (v & 0xFF000000) | (oy << 10) | ox;
             break;
@@ -337,10 +344,10 @@ namespace
         uint32_t need = (maxIndex + 1) * std::max(a.stride, 4u) + 64;
         if (!a.pending && need <= a.sent)
             return;
-        uint32_t size = 4096;
-        while (size < need && size < 0x4000000)
-            size <<= 1;
-        EmitArray(i, std::max(size, a.sent));
+        // Aurora copies the whole array into an 8 MiB per-frame storage buffer on every base
+        // change, so size it from this base's draws only (a new base starts over).
+        uint32_t size = (need + 255) & ~255u;
+        EmitArray(i, a.pending ? size : std::max(size, a.sent + a.sent / 2));
     }
 
     // Before a draw: find the largest index per indexed attribute and size those arrays.

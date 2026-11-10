@@ -3,8 +3,14 @@
 //   fn_80215E68 PADInit (gfPadSystem ctor), fn_80215FC4 PADRead (updateLowGC),
 //   fn_80215C54 PADReset, fn_802162A4 PADControlMotor (motor functions).
 // PM_AUTOPRESS=1 taps A once a second (headless testing through prompts).
+// PM_INPUT_SCRIPT="<from>[-<to>]:<tok>+<tok>,..." drives port 1 by PADRead count (one per frame).
+//   Tokens: A B X Y Z L R START UP DOWN LEFT RIGHT SX<n> SY<n> (stick -100..100). Without -<to> an
+//   entry holds 3 reads. PM_AUTOPRESS stops at the first script entry.
 // TODO(input): SDL3 gamepads (PlayStation/Switch/GC adapter), keyboard, remapping.
 #include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
 #include "ppc_recomp_shared.h"
 #include "../memory.h"
 
@@ -23,6 +29,53 @@ namespace
 
     bool autoPress = std::getenv("PM_AUTOPRESS") != nullptr;
     uint32_t readCount = 0;
+
+    struct ScriptEntry { uint32_t from, to; uint16_t buttons; int8_t sx, sy; bool stick; };
+    std::vector<ScriptEntry> LoadScript()
+    {
+        std::vector<ScriptEntry> v;
+        const char* env = std::getenv("PM_INPUT_SCRIPT");
+        if (!env)
+            return v;
+        std::string all(env);
+        size_t pos = 0;
+        while (pos < all.size())
+        {
+            size_t end = all.find(',', pos);
+            std::string e = all.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+            pos = end == std::string::npos ? all.size() : end + 1;
+            size_t colon = e.find(':');
+            if (colon == std::string::npos)
+                continue;
+            ScriptEntry s{};
+            s.from = uint32_t(std::strtoul(e.c_str(), nullptr, 10));
+            size_t dash = e.find('-');
+            s.to = dash != std::string::npos && dash < colon ? uint32_t(std::strtoul(e.c_str() + dash + 1, nullptr, 10)) : s.from + 2;
+            std::string toks = e.substr(colon + 1);
+            size_t tp = 0;
+            while (tp <= toks.size())
+            {
+                size_t te = toks.find('+', tp);
+                std::string t = toks.substr(tp, te == std::string::npos ? std::string::npos : te - tp);
+                tp = te == std::string::npos ? toks.size() + 1 : te + 1;
+                static const struct { const char* n; uint16_t b; } names[] = {
+                    { "A", PAD_A }, { "B", PAD_B }, { "X", PAD_X }, { "Y", PAD_Y }, { "Z", PAD_Z }, { "L", PAD_L }, { "R", PAD_R },
+                    { "START", PAD_START }, { "UP", PAD_UP }, { "DOWN", PAD_DOWN }, { "LEFT", PAD_LEFT }, { "RIGHT", PAD_RIGHT } };
+                if (t.size() > 2 && t[0] == 'S' && (t[1] == 'X' || t[1] == 'Y'))
+                {
+                    (t[1] == 'X' ? s.sx : s.sy) = int8_t(std::atoi(t.c_str() + 2));
+                    s.stick = true;
+                    continue;
+                }
+                for (auto& n : names)
+                    if (t == n.n)
+                        s.buttons |= n.b;
+            }
+            v.push_back(s);
+        }
+        return v;
+    }
+    std::vector<ScriptEntry> script = LoadScript();
 
     int8_t Axis(SHORT v) { return int8_t(int32_t(v) * 100 / 32767); }
 
@@ -55,11 +108,21 @@ namespace
             if (tl > 200) buttons |= PAD_L;
             if (tr > 200) buttons |= PAD_R;
         }
-        if (port == 0 && autoPress)
+        if (port == 0 && autoPress && (script.empty() || readCount < script.front().from))
         {
             connected = true;
             if (readCount % 60 < 3)
                 buttons |= PAD_A;
+        }
+        if (port == 0 && !script.empty())
+        {
+            connected = true;
+            for (const auto& e : script)
+                if (readCount >= e.from && readCount <= e.to)
+                {
+                    buttons |= e.buttons;
+                    if (e.stick) { sx = e.sx; sy = e.sy; }
+                }
         }
 
         uint8_t* p = mem::Host(s);
