@@ -60,3 +60,12 @@ Input: `Project+.v3.2.1.Wii/Project+ v3.2.1 (Wii)/` (gitignored). `Project+/RSBE
    * One-liner: `sh tools/prelink_pplus.sh` (prelink + recompile) then `tools/build_runtime_pplus.bat` (~10 min).
    Debug envs: PM_MISSING_FUNC=1 (empty table slots report ctr/lr), PM_WATCH_PAGE=<hex>, PM_WATCH_GCT=1, PM_MEMSET_TRACE=<hex>.
  - 2026-11-10 P+ CSS RENDERS (full P+ roster, 4-stock). SD = FA layer HLE (`hle/sd.cpp`: FAFopen/close/stat/seek/read/write on the P+ SD folder; handles are guest structs, [[h+8]+0x264] = length for ReplacementSoundbankEngine). P+ FilePatchCode is spliced unconditionally (its 225664EC "sd mounted" guard is a Gecko if) and now serves pf/ from SD like console; DVD pf redirect stays as fallback.
+
+## Mode scripts (headless, verified 2026-11-10)
+Base: `scBoot@<100..1740 step 60>:A` taps, then `scSelctCharacter#1@300-400:B` (back to muMenuMain, Versus submenu, FIGHT preselected).
+- Top menu: `muMenuMain#1@200:B`. Solo: `@300:RIGHT,@360:A` (Training preselected).
+  Training `@460:A`; Stadium `@460:LEFT,@520:A` (Target preselected; Home-Run +RIGHT, Multi-Man +2 RIGHT then A twice, Boss +3 RIGHT);
+  Events `@460:LEFT,@500:LEFT,@560:A` then `scSelEvent#1` A taps; All-Star `LEFT,LEFT,UP,A`; Classic `LEFT,LEFT,UP,UP,A`.
+- Special Versus (from Versus submenu): `muMenuMain#1@200:RIGHT,@260:DOWN,@320:A`; options rows: RIGHT toggles, 8x DOWN to OK.
+- Single-player CSS (scSelctCharacter#2): `@300-700:SX-100+SY-100,@720-729:SX100,@740-776:SY100,@800:A,@900:START,@1000:START` (Mario).
+Results: every mode reaches its match and end screen (scGameover / scVsResult / scPrizeInfo).
