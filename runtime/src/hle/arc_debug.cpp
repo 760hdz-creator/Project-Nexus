@@ -75,3 +75,30 @@ HLE(free__FPv)
 }
 
 
+
+// PM_TASK_CHECK=1: gfTask::process returning with a callee-saved register (r14-r31) or r1 changed
+// (a recompiled path left a function without its epilogue). Logs the task and the lr it left.
+HLE_DECLARE_ORIG(process__6gfTaskFQ26gfTask11ProcessType);
+HLE(process__6gfTaskFQ26gfTask11ProcessType)
+{
+    static const bool check = std::getenv("PM_TASK_CHECK") != nullptr;
+    if (!check)
+        return HLE_ORIG(process__6gfTaskFQ26gfTask11ProcessType)(ctx, base);
+    uint32_t saved[19], task = ctx.r3.u32, type = ctx.r4.u32;
+    saved[18] = ctx.r1.u32;
+    for (int i = 0; i < 18; i++)
+        saved[i] = (&ctx.r14)[i].u32;
+    HLE_ORIG(process__6gfTaskFQ26gfTask11ProcessType)(ctx, base);
+    bool bad = ctx.r1.u32 != saved[18];
+    for (int i = 0; i < 18; i++)
+        bad |= (&ctx.r14)[i].u32 != saved[i];
+    if (!bad)
+        return;
+    std::printf("[task] process(task %08X, type %u) changed:\n", task, type);
+    for (int i = 0; i < 18; i++)
+        if ((&ctx.r14)[i].u32 != saved[i])
+            std::printf("  r%d %08X -> %08X\n", 14 + i, saved[i], (&ctx.r14)[i].u32);
+    if (ctx.r1.u32 != saved[18])
+        std::printf("  r1 %08X -> %08X\n", saved[18], ctx.r1.u32);
+    std::printf("  lr %08X, task words %08X %08X %08X %08X\n", uint32_t(ctx.lr), PPC_LOAD_U32(task), PPC_LOAD_U32(task + 4), PPC_LOAD_U32(task + 8), PPC_LOAD_U32(task + 0x3C));
+}

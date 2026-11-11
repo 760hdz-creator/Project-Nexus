@@ -69,3 +69,15 @@ REX patches code at run time in three ways; static recompile handles each:
   toggled per scene -> toggles instead of baked words.
 - 2026-11-10: VS cycle runs (title -> menu -> CSS -> stage -> match -> results -> CSS -> match),
   EX fighters as CPU. Regress case `rex_vs` (tools/regress/rex_vs.script).
+- 2026-11-11: Solo modes All-Star, Events (event 1 to its end), Stadium (Target Smash) run; regress
+  cases rex_allstar / rex_events / rex_stadium. All-Star crashed on scSimpleResult: Gecko C2 at
+  800EDD9C calls 80024E40 as `lis/ori r12; mtlr r12 (= site+4); lis/ori r12; mtctr r12; bctr`.
+  The recompiler emitted a tail call + `return`, so fn_800EDAF0 left without its epilogue and
+  gfTaskScheduler::process read its bucket pointer r30 = 4. Splice bctr with a constant mtlr
+  target now = call + 32-bit lr check + goto (only this site; mtlr keeps the sign-extended lis value,
+  so a 64-bit compare always failed and returned). Found with `PM_TASK_CHECK=1` (gfTask::process
+  returning with r14-r31/r1 changed). Also mid-match: block-local `bnel` (80561088 -> 805610D4) was
+  an indirect call to a non-function (host jump to 0); bcl into its own block = lr + goto now, and
+  block blr switches include bcl return points. Regress gate: the game prints
+  bare `*****` banners (All-Star list); only `*** ` lines are runtime fatals.
+- `gfPoolFree Error: Already free` (2 per run in P+ and REX, 0 in vanilla) is pre-existing; not chased.

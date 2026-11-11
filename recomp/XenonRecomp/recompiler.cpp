@@ -2856,6 +2856,14 @@ bool Recompiler::EmitSplice(const Function& fn, uint32_t site, uint32_t end, con
             }
         };
     const uint32_t blockEnd = sp.block + uint32_t(sp.words.size()) * 4;
+    // bl / bcl (relative) into this block: a block-local subroutine call; its blr returns to aj + 4.
+    auto inBlockCall = [&](uint32_t wj, uint32_t aj)
+        {
+            if ((wj & 3) != 1)
+                return false;
+            uint32_t t = PPC_OP(wj) == PPC_OP_B ? aj + PPC_BI(wj) : PPC_OP(wj) == PPC_OP_BC ? aj + PPC_BD(wj) : 0;
+            return t >= sp.block && t < blockEnd;
+        };
     for (size_t k = 0; k < sp.words.size(); k++)
     {
         const uint32_t at = sp.block + uint32_t(k) * 4;
@@ -2928,6 +2936,48 @@ bool Recompiler::EmitSplice(const Function& fn, uint32_t site, uint32_t end, con
             toSitePlus4();
             continue;
         }
+        // bctr after "lis rX,hi; ori rX,rX,lo; mtlr rX" in the block: a call that returns to that
+        // constant (REX 800EDD9C: lr = site + 4, ctr = 80024E40). A tail call + return here would
+        // leave the host function without its epilogue (callee-saved registers leak to its caller).
+        if (w == 0x4E800420)
+        {
+            uint32_t retTo = 0;
+            for (size_t j = k; j-- > 0 && !retTo;)
+            {
+                uint32_t wj = ByteSwap(sp.words[j]);
+                if ((wj & 0xFC1FFFFF) != 0x7C0803A6) // mtlr rX
+                    continue;
+                const uint32_t rx = (wj >> 21) & 31;
+                uint32_t lo = 0, hi = 0;
+                bool haveLo = false, haveHi = false;
+                for (size_t i = j; i-- > 0 && !haveHi;)
+                {
+                    uint32_t wi = ByteSwap(sp.words[i]);
+                    if (!haveLo && (wi & 0xFFFF0000) == ((24u << 26) | (rx << 21) | (rx << 16))) // ori rX,rX,lo
+                        lo = wi & 0xFFFF, haveLo = true;
+                    else if ((wi & 0xFFFF0000) == ((15u << 26) | (rx << 21))) // lis rX,hi
+                        hi = wi & 0xFFFF, haveHi = true;
+                }
+                if (haveHi)
+                    retTo = (hi << 16) | lo;
+                break;
+            }
+            if (retTo == site + 4 || (retTo && IsLocal(fn, retTo) && labelSet->count(retTo)))
+            {
+                println("\tPPC_CALL_INDIRECT_FUNC(ctx.ctr.u32);");
+                if (!config.skipLr)
+                    // 32-bit compare: mtlr copies the sign-extended lis value (0xFFFFFFFF800EDDA0).
+                    println("\tif (uint32_t(ctx.lr) != 0x{:X}) {{ PpcLrMismatch(ctx, 0x{:X}); return; }}", retTo, at);
+                if (retTo == site + 4)
+                    toSitePlus4();
+                else
+                    println("\tgoto loc_{:X};", retTo);
+                csrState = CSRState::Unknown;
+                continue;
+            }
+            if (retTo)
+                fmt::println("WARNING: splice bctr at {:X} (site {:X}) returns to non-local {:X}: emitted as tail call", at, site, retTo);
+        }
         if (w == 0x4E800021) // blrl: P+ "bl X; ... X: blrl" leaves lr = X + 4 (embedded data)
         {
             println("\t{{");
@@ -2937,7 +2987,7 @@ bool Recompiler::EmitSplice(const Function& fn, uint32_t site, uint32_t end, con
             for (size_t j = 0; j < sp.words.size(); j++)
             {
                 uint32_t wj = ByteSwap(sp.words[j]), aj = sp.block + uint32_t(j) * 4;
-                if (PPC_OP(wj) == PPC_OP_B && (wj & 3) == 1 && aj + PPC_BI(wj) >= sp.block && aj + PPC_BI(wj) < blockEnd)
+                if (inBlockCall(wj, aj))
                     println("\t\tcase 0x{:X}: goto loc_{:X};", aj + 4, aj + 4);
             }
             println("\t\tdefault: PPC_CALL_INDIRECT_FUNC(target);");
@@ -2966,7 +3016,7 @@ bool Recompiler::EmitSplice(const Function& fn, uint32_t site, uint32_t end, con
             for (size_t j = 0; j < sp.words.size(); j++)
             {
                 uint32_t wj = ByteSwap(sp.words[j]), aj = sp.block + uint32_t(j) * 4;
-                if (PPC_OP(wj) == PPC_OP_B && (wj & 3) == 1 && aj + PPC_BI(wj) >= sp.block && aj + PPC_BI(wj) < blockEnd)
+                if (inBlockCall(wj, aj))
                 {
                     if (!printed)
                         println("\tswitch (uint32_t(ctx.lr)) {{");
@@ -3035,7 +3085,15 @@ bool Recompiler::EmitSpliceRaw(const Function& fn, uint32_t site, uint32_t end, 
         if (cond.empty())
             cond = "true";
         println("\tif ({}) {{", cond);
-        if (w & 1)
+        bool sameBlock = false; // bcl to a subroutine in this block (REX 80561088 bnel): lr + goto,
+        for (auto& [lo, hi] : spliceRanges) // its blr switches back to at + 4
+            sameBlock |= at >= lo && at < hi && target >= lo && target < hi && !(w & 2);
+        if ((w & 1) && sameBlock)
+        {
+            println("\t\tctx.lr = 0x{:X};", at + 4);
+            println("\t\tgoto loc_{:X};", target);
+        }
+        else if (w & 1)
         {
             println("\t\tctx.lr = 0x{:X};", at + 4);
             auto sym = image.symbols.find(target);
@@ -3220,7 +3278,11 @@ bool Recompiler::Recompile(const Function& fn)
                         labels.emplace(at + 4); // return point of a bl into the block
                 }
                 else if (PPC_OP(w) == PPC_OP_BC)
+                {
                     labels.emplace(at + PPC_BD(w));
+                    if (w & 1)
+                        labels.emplace(at + 4); // return point of a bcl into the block
+                }
             }
             if (addr + 4 < end)
                 labels.emplace(addr + 4);
