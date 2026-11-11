@@ -35,11 +35,21 @@ add_executable(test_broadway tests/test_broadway.cpp)
 target_include_directories(test_broadway PRIVATE "${GENERATED}" "${RECOMP_ROOT}/XenonUtils" "${RECOMP_ROOT}/thirdparty/simde")
 add_test(NAME broadway COMMAND test_broadway)
 
+# App icon: res/local/ (gitignored, user's own art from tools/gen_icon.py) when present, else res/.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/res/local/icon.ico" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/res/local/icon_rgba.h")
+    set(PM_ICON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/local")
+else()
+    set(PM_ICON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res")
+endif()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc" "1 ICON \"${PM_ICON_DIR}/icon.ico\"
+")
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc" PROPERTIES OBJECT_DEPENDS "${PM_ICON_DIR}/icon.ico")
+
 # Runtime executable
 file(GLOB PM_HLE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/hle/*.cpp")
 add_executable(projectm src/main.cpp src/memory_win.cpp src/loader.cpp src/timebase.cpp src/guest_call.cpp src/scheduler.cpp ${PM_HLE_SOURCES}
-    src/audio/axdsp.cpp src/audio/audio_out_sdl.cpp src/gpu/gx_bridge.cpp res/projectm.rc)
-target_include_directories(projectm PRIVATE src res)
+    src/audio/axdsp.cpp src/audio/audio_out_sdl.cpp src/gpu/gx_bridge.cpp "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc")
+target_include_directories(projectm PRIVATE src "${PM_ICON_DIR}")
 target_link_libraries(projectm PRIVATE brawl_ppc winmm)
 
 # Aurora (GX on WebGPU), prebuilt by tools/build_aurora_test.bat into external/aurora/build.
@@ -62,15 +72,14 @@ target_compile_definitions(aurora_quad PRIVATE TARGET_PC)
 target_include_directories(aurora_quad PRIVATE "${AURORA_ROOT}/include" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include")
 target_link_libraries(aurora_quad PRIVATE ${AURORA_LIBS} imm32 version setupapi ole32 oleaut32 uuid advapi32 shell32 user32 gdi32 dwmapi dxgi d3d12 d3d11 dxguid wbemuuid ntdll comsuppw winmm dbghelp)
 
-set_source_files_properties(res/projectm.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico")
 
 
 
 # Launcher (launcher/launcher.cpp): picks Brawl / Project+ / REX and starts runtime/<build>/projectm.
 # SDL3 + Dear ImGui from the Aurora build; lives next to the vanilla projectm.exe (SDL3.dll is copied there).
 set(IMGUI_SRC "${AURORA_BUILD}/_deps/imgui-src")
-add_executable(launcher WIN32 launcher/launcher.cpp res/projectm.rc)
-target_include_directories(launcher PRIVATE res "${AURORA_BUILD}/_deps/tracy-src/profiler/src" "${IMGUI_SRC}" "${IMGUI_SRC}/backends" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include")
+add_executable(launcher WIN32 launcher/launcher.cpp "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc")
+target_include_directories(launcher PRIVATE "${PM_ICON_DIR}" "${AURORA_BUILD}/_deps/tracy-src/profiler/src" "${IMGUI_SRC}" "${IMGUI_SRC}/backends" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include")
 target_link_libraries(launcher PRIVATE "${AURORA_BUILD}/extern/imgui.lib" "${AURORA_BUILD}/extern/imgui_backends.lib"
     "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/lib/SDL3.lib" "${AURORA_BUILD}/_deps/freetype-build/freetype.lib"
     "${AURORA_BUILD}/_deps/png-build/libpng16.lib" "${AURORA_BUILD}/_deps/zlib-build/zlib.lib")

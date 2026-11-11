@@ -534,7 +534,7 @@ namespace
     {
         initialized = true;
         AuroraConfig cfg{};
-        cfg.appName = "Project M";
+        cfg.appName = "Project Nexus";
         cfg.desiredBackend = BACKEND_AUTO;
         cfg.vsync = false;
         cfg.emulateXfb = true;
@@ -561,7 +561,7 @@ namespace
 #ifdef _WIN32
         // Crisp title-bar/taskbar icons: let Windows pick the matching size from the exe's .ico
         // (SDL only has the single 128 px RGBA image and scales it down).
-        if (HWND hwnd = FindWindowA(nullptr, "Project M"))
+        if (HWND hwnd = FindWindowA(nullptr, "Project Nexus"))
         {
             HINSTANCE inst = GetModuleHandleA(nullptr);
             auto load = [&](int cx, int cy) { return (HICON)LoadImageA(inst, MAKEINTRESOURCEA(1), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR); };
@@ -615,7 +615,7 @@ namespace
     // Debug: PM_WINDOW_SHOT=1 grabs the presented window (topmost for ~100 ms, then restored).
     void CaptureWindowTop(uint64_t frame)
     {
-        HWND hwnd = FindWindowA(nullptr, "Project M");
+        HWND hwnd = FindWindowA(nullptr, "Project Nexus");
         if (!hwnd)
             return;
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
