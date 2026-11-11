@@ -197,7 +197,8 @@ def module_self_patches(dol, modules):
     """REX/BrawlEx fighter modules patch code in their _prolog from a table in their own data:
     r6 = [T] (the module's fighter kind, static), entries from T+0x20 (16 bytes: dst, src, u16 esz,
     u16 count, u32 type): type 0xD8A copies `count` bytes src -> dst + esz*r6; a final 0x1D8A
-    stores halfword r6 at each of `count` addresses listed at src. The routine is found by its
+    stores halfword r6 at +d of each of `count` addresses listed at src (d from the routine's sth;
+    layout variants in the body). The routine is found by its
     `cmpwi r3,0xD8A` and the table by its `lis r8 / addi r8` (both relocated). Writes into the
     module's own sections are applied (the prolog repeats them at run time). Returns the aligned
     code words it changes in other modules / the DOL: [(address, new word)], the recompiler emits
@@ -242,21 +243,36 @@ def module_self_patches(dol, modules):
                 if kind is None:
                     continue
                 found += 1
+                # Two routine layouts (words from the lis r8 to past the cmpwi r3,0x1D8A):
+                # A (93+5 modules): r6 = [T]; 0xD8A dst += esz*r6 (mullw r5,r5,r6); one 0x1D8A entry.
+                # B (10, e.g. ft_bayonetta): 0xD8A copies are not indexed; each 0x1D8A entry i
+                #   stores r6 = [T + 4*i]. Both: lwz r4,0(r3); sth r6,d(r4) with d = 0 or 2.
+                code = [int.from_bytes(d[j:j + 4], "big") for j in range(max(o - 0x80, 0), min(o + 0x80, len(d) - 3), 4)]
+                indexed = 0x7CA531D6 in code  # mullw r5,r5,r6
+                sth = [w for w in code if w >> 16 == 0xB0C4]  # sth r6,d(r4)
+                disp = (sth[0] & 0xFFFF) if sth else 0
                 writes = []  # (address, bytes)
                 fmod = {}  # this module's foreign words
                 e = t + 0x20
+                n1d8a = 0
                 while True:
                     typ = rd(e + 12)
                     if typ == 0xD8A:
                         dst, src, esz, cnt = rd(e), rd(e + 4), rd(e + 8, 2), rd(e + 10, 2)
                         sd, so, _ = find(src)
-                        writes.append(((dst + esz * kind) & 0xFFFFFFFF, bytes(sd[so:so + cnt])))
+                        writes.append(((dst + (esz * kind if indexed else 0)) & 0xFFFFFFFF, bytes(sd[so:so + cnt])))
                         e += 16
                         continue
                     if typ == 0x1D8A:
                         lst, cnt = rd(e + 4), rd(e + 10, 2)
+                        v = kind if indexed else rd(t + 4 * n1d8a)
                         for k in range(cnt):
-                            writes.append((rd(lst + 4 * k), (kind & 0xFFFF).to_bytes(2, "big")))
+                            writes.append((rd(lst + 4 * k) + disp, (v & 0xFFFF).to_bytes(2, "big")))
+                        n1d8a += 1
+                        e += 16
+                        if indexed:
+                            break
+                        continue
                     break
                 for a, data in writes:
                     for i, byte in enumerate(data):

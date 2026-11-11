@@ -24,8 +24,10 @@ REX patches code at run time in three ways; static recompile handles each:
 - Syringe hooks (`b tramp` over a site): splices (record `S`/`O` lines).
 - BrawlEx patch sets (sora_melee/DOL words, applied on CSS entry and restored for the match) and
   the fighter modules' `_prolog` self-patch tables (`module_self_patches` in prelink: table at
-  `lis r8/addi r8` before `cmpwi r3,0xD8A`; r6 = [T] = the module's kind, static; 0xD8A entries copy
-  bytes to dst + esz*r6, a final 0x1D8A stores r6 halfwords at listed addresses). Writes into the
+  `lis r8/addi r8` before `cmpwi r3,0xD8A`; two layouts: A (98 modules) r6 = [T] = the module's
+  kind, 0xD8A entries copy bytes to dst + esz*r6, one 0x1D8A entry; B (10, ft_bayonetta) 0xD8A not
+  indexed, 0x1D8A entry i stores [T+4i]. 0x1D8A stores the halfword at listed address + d, d from
+  the routine's `sth r6,d(r4)` (0 in 93 modules, 2 in 5: ft_chief `li r4,kind`). Writes into the
   module itself are baked; code words they change in other modules (every EX fighter patches
   sora_melee its own way) plus the Syringe record `W` code words become toggles: the recompiler
   emits every known version and picks by the word in RAM (`config toggle_file_path`,
@@ -81,3 +83,8 @@ REX patches code at run time in three ways; static recompile handles each:
   block blr switches include bcl return points. Regress gate: the game prints
   bare `*****` banners (All-Star list); only `*** ` lines are runtime fatals.
 - `gfPoolFree Error: Already free` (2 per run in P+ and REX, 0 in vanilla) is pre-existing; not chased.
+- 2026-11-11 EX fighters as P1 (VS, CSS row 5/6 picks: Mega Man 131, Zero 103). Fixes: self-patch
+  0x1D8A displacement/layouts (above; ft_chief's `li r4,0` opcode half was overwritten -> stage select
+  crash); splice `bctr` into its own block (REX 80558930 float-op table via `bl; mflr`) switches over
+  every block word (CPU Bayonetta crash at match start). Cursor: after the corner move, SX100 720-729
+  + SY100 740-776 = Ness (row 2); SY100 740-767 = row 6 (Mega Man); ~6 reads per row.

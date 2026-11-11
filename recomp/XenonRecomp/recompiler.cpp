@@ -2977,6 +2977,13 @@ bool Recompiler::EmitSplice(const Function& fn, uint32_t site, uint32_t end, con
             }
             if (retTo)
                 fmt::println("WARNING: splice bctr at {:X} (site {:X}) returns to non-local {:X}: emitted as tail call", at, site, retTo);
+            // Computed jump into the block itself (REX 80558930: "bl next; mflr r0; ctr = lr + 28 +
+            // 8*op; bctr" into a table of 2-word entries): every word of such a block is a label.
+            println("\tswitch (ctx.ctr.u32) {{");
+            for (size_t j = 0; j < sp.words.size(); j++)
+                if (sp.words[j] != 0)
+                    println("\tcase 0x{:X}: goto loc_{:X};", sp.block + uint32_t(j) * 4, sp.block + uint32_t(j) * 4);
+            println("\tdefault: break;\n\t}}");
         }
         if (w == 0x4E800021) // blrl: P+ "bl X; ... X: blrl" leaves lr = X + 4 (embedded data)
         {
@@ -3253,6 +3260,15 @@ bool Recompiler::Recompile(const Function& fn)
         {
             const auto& sp = splice->second;
             spliceRanges.emplace_back(sp.block, sp.block + uint32_t(sp.words.size()) * 4);
+            for (size_t k = 0; k < sp.words.size(); k++)
+                if (ByteSwap(sp.words[k]) == 0x4E800420)
+                {
+                    // bctr in the block: its target may be any block word (see EmitSplice)
+                    for (size_t j = 0; j < sp.words.size(); j++)
+                        if (sp.words[j] != 0)
+                            labels.emplace(sp.block + uint32_t(j) * 4);
+                    break;
+                }
             for (size_t k = 0; k < sp.words.size(); k++)
             {
                 uint32_t w = ByteSwap(sp.words[k]), at = sp.block + uint32_t(k) * 4;
