@@ -1,7 +1,8 @@
-# Project M — Super Smash Bros. Brawl static recompilation + Project+
+# Project Nexus — Super Smash Bros. Brawl static recompilation + Project+ (+ REX)
 
 A native static recompilation of **Super Smash Bros. Brawl** (Wii, USA `RSBE01` Rev 2), with the
-**Project+ v3.2.1** mod built in. Wii (Broadway PowerPC) code is translated ahead of time to C++
+**Project+ v3.2.1** mod built in and **Super Smash REX** (a Project+ based mod) in progress. A
+launcher picks the version to play. Wii (Broadway PowerPC) code is translated ahead of time to C++
 by our own recompiler and runs on a host runtime. Targets: Windows first, then Linux and mobile
 (Android/iOS, ARM64).
 
@@ -15,16 +16,31 @@ to build or run anything.
 | Recompiler (Broadway: paired singles, `psq_l/st` + GQR quantization, MWCC jump tables, pre-linked RELs) | Done. Acceptance clean: 92.6k vanilla functions, 115k Project+ |
 | Runtime: boot, OS/threads (fibers), IOS/NAND, DVD, VI, REL linking | Done |
 | Graphics: GX FIFO → [Aurora](https://github.com/encounter/aurora) (WebGPU/Dawn) | Menus, CSS, stage select and full matches render at ~60 fps, 1280×720 |
-| Audio: AX command list run host-side → waveOut | Done (music + SFX) |
-| Input: GameCube pads via SDL3 (gamepads + keyboard), XInput fallback | Done (Wii Remote/Classic not yet) |
-| **Vanilla Brawl** | **Playable matches**: Smashville, Yoshi's Island, Lylat Cruise, Corneria verified |
-| **Project+ v3.2.1** | **Boots to the P+ Character Select Screen** (full P+ roster). Entering a match is next |
+| Audio: AX command list run host-side → SDL3 audio | Done (music, SFX, THP movie audio) |
+| Input: GameCube pads via SDL3 (gamepads + keyboard), XInput fallback | Done (Wii Remote/Classic not yet, see `docs/design_wpad.md`) |
+| Movies (THP) | Opening and SSE cutscenes play with picture and sound |
+| **Vanilla Brawl** | **Playable**: full matches on every stage tested |
+| **Project+ v3.2.1** | **Playable offline**: VS (repeated sessions), Training, Classic, All-Star, Events, Target Smash, Home-Run, Multi-Man, Boss Battles, Special Versus, Subspace Emissary (through the first levels) |
+| **Super Smash REX 0½** | Package analysed (same layout as P+); port next |
+| Launcher | Done: pick Brawl / Project+ / REX, fullscreen option, crash report with log |
+| Regression gate | `sh tools/regress.sh`: 4 headless scripted runs (vanilla match, P+ VS cycle, Training, SSE) |
+| Portability | Host-OS code isolated (fibers, memory map, crash handler); Linux backend next |
+
+### Launcher
+![Project Nexus launcher](docs/screenshots/launcher.png)
+
+### Project+ v3.2.1: Solo modes, Subspace Emissary, Events, Stadium
+![Project+ modes](docs/screenshots/pplus_modes.png)
+
+### Opening movie (THP) with audio
+![Opening movie](docs/screenshots/opening_movie.png)
 
 ### Vanilla Brawl: matches running natively
 ![Vanilla Brawl matches](docs/screenshots/vanilla_matches.png)
 
-### Project+ v3.2.1: Character Select Screen
+### Project+ v3.2.1: Character Select Screen and a match
 ![Project+ CSS](docs/screenshots/pplus_css.png)
+![Project+ match](docs/screenshots/pplus_match.png)
 
 ## How Project+ works here
 
@@ -47,7 +63,8 @@ runtime part:
 - **Fixed modules**: the 7 shared menu/game modules P+ patches are pre-linked at their console
   heap addresses (`--fixed`), so P+'s absolute addresses hit the code that runs.
 - **Syringe**: P+'s plugin loader (`sy_core.rel`, from P+ `common2.pac`) is pre-linked with
-  `--extra`. Plugins are not loaded yet.
+  `--extra`. Its plugins (AsyncRSP, lavaInjectLoader, lavaNeutralSpawns) load from the SD folder;
+  their hooks are recorded once and baked into the recompiled image (`tools/syringe_rec.py`).
 - **SD card**: the Revolution VF FAT layer (`FAFopen`/`FAFstat`/`FAFread`…) is served from the
   P+ SD folder (`runtime/src/hle/sd.cpp`). P+'s own FilePatchCode, sound-bank streaming and
   MultiGCT therefore run as on console.
@@ -60,7 +77,8 @@ runtime part:
 | `runtime/` | Host runtime: memory map, loader, scheduler, HLE (`src/hle/`), GX bridge (`src/gpu/`), audio |
 | `tools/` | `prelink.py` (DOL+REL → pre-linked ELF), `relfuncs.py` (function discovery for symbol-less RELs), `gct.py`, `brawl_arc.py`, build scripts |
 | `config/` | Recompiler configs (`brawl_config.toml`, `pplus_config.toml`) |
-| `docs/` | Design docs (`design_runtime.md`, `design_projectplus.md`), recompile logs |
+| `runtime/launcher/` | Launcher (SDL3 + Dear ImGui) |
+| `docs/` | Design docs (`design_runtime.md`, `design_projectplus.md`, `design_wpad.md`), recompile logs |
 | `STATE.md` | Detailed progress log and next steps |
 
 ## Building (Windows)
@@ -83,6 +101,11 @@ Requirements: VS 2022 Build Tools, LLVM (clang-cl), CMake, Ninja, Python 3.
    tools\build_runtime_pplus.bat
    ```
    Output: `runtime/build_pplus/projectm.exe`.
+4. Launcher: `tools\build_runtime.bat --target launcher`, then run `runtime\build\launcher.exe`
+   (`--play brawl|pplus` starts a version directly). Optional local art (not in git):
+   `runtime/res/launcher_bg.jpg` (launcher background) and `runtime/res/local/` (app icon, from
+   `py tools/gen_icon.py <image> runtime/res/local/icon.ico runtime/res/local/icon_rgba.h`).
+5. After any runtime or recompiler change: `sh tools/regress.sh` (about 13 minutes).
 
 Controls (keyboard, port 1): WASD stick, numpad C-stick, arrows D-pad, J/K/L/Space = A/B/X/Y,
 I = Z, Q/E = L/R, Enter = Start. Gamepads work through SDL3.
@@ -102,7 +125,8 @@ I = Z, Q/E = L/R, Enter = Start. Gamepads work through SDL3.
   yourself from your own console and disc. Downloading game images you do not own is piracy, and
   this project does not support or help with it.
 - **Project+.** Project+ is a separate community mod by the Project+ team, obtained from them and
-  used under their terms. This project only provides a way to run it natively.
+  used under their terms. Super Smash REX is by the REX Development Team. This project only
+  provides a way to run them natively and ships none of their files.
 - **Screenshots** in `docs/screenshots/` show the software running and are included for
   documentation (commentary/progress reporting). They remain the property of their owners.
 - **Third-party code** keeps its own licenses: XenonRecomp (MIT), Aurora (MIT), SDL3 (zlib),
@@ -117,4 +141,5 @@ I = Z, Q/E = L/R, Enter = Start. Gamepads work through SDL3.
 The recompiler and runtime were written for this project. References only, no code copied:
 the [Brawl decompilation](https://github.com/doldecomp/brawl) (symbols), BrawlRecompiled (GPLv3,
 read-only reference). Libraries used: XenonRecomp (base of the recompiler fork), Aurora (MIT, GX
-on WebGPU), SDL3. Project+ is by the Project+ team.
+on WebGPU), SDL3, Dear ImGui (MIT), stb_image (public domain). Project+ is by the Project+ team;
+Super Smash REX is by the REX Development Team.
