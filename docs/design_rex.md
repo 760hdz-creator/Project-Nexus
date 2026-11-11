@@ -92,13 +92,18 @@ REX patches code at run time in three ways; static recompile handles each:
   back when the word before is not blr/b. PM_SELFPATCH_LOG=1 prints each table (layout, sth disp,
   kind, 1D8A sites). Layout B (10 modules) stores [T+4] = 0xCCCC (padding) for its 2nd entry as the
   file stands; unverified whether BrawlEx fills [T+4] in RAM before _prolog (check a PM_RAMDUMP).
-- OPEN: CPU Sora (kind 162) crashes ~half of matches: null anim object into nw4r AnmObjChr
-  (fn_80199DF8 r5 = 0, caller sora_melee 80721CE8; reads 0x14) after a KO, or garbage r29 in
-  sub_807143D0 (reads 52C98410) after Sora's own KO. P1 Sora (idle or mashing) is clean; CPU
-  191/184/176/98/145 clean (10 runs). Crash path has no splices/toggles. Repro: `PM_FORCE_SLOT=1=162,3=162`
-  with tools/regress/rex_vs.script (pad.cpp: overrides gmGlobalModeMelee/gmSelCharData player slot
-  ids + costume 0 on entering scSelStage; logs `[pad] css pick`). PM_ANMCHR_LOG=1 logs the null
-  bind. Not guarded: may be REX data (Sora CPU motion without its anim) or a port bug; console behaviour unknown.
+- FIXED 2026-11-11 (guards, REX data gap): CPU Sora (kind 162) crashed ~1 match in 2. Cause: the CPU
+  uses items (items on with a fresh save; REX is normally played items off). REX FitSoraMotionEtc.pac has
+  17 item anims (vanilla ~41: no ItemSwing/ItemShoot 15D/161/162, ItemScope 163/164, ItemLauncher
+  173, ...; names from FitSora.pac subaction table = vanilla order), and the Sora model has 100 bones
+  while common item/effect code asks for node 0x66. Three crash paths: motion change (807216D4) stores
+  anim 0 then AnmObjChr bind (fn_80199DF8) reads 0x14; setUpMtx(0x66) direct -> GetResNode past the
+  node dict (reads past MEM2); setUpMtx with no virtual-node range matching reads an uninitialized
+  stack slot. Guards in hle/pplus_compat.cpp (no effect with complete data): no-anim motion -> motion
+  0's anim (skipping the bind alone left Sora stuck in the motion), null bind skipped, GetResNode
+  bounds, setUpMtx slot pre-set to node 0. P1 Sora (specials, taunts) never hit it. 11 forced runs
+  after: 0 crashes. Repro: `PM_FORCE_SLOT=1=162,3=162` + tools/regress/rex_vs.script, `PM_ANMCHR_LOG=1`
+  logs each guard. Found with `PM_WATCH_ADDR=<guest>@<retrace>` (x64 data breakpoint, main.cpp).
 - `gfPoolFree Error: Already free` (P+/REX): explained in hle/pplus_compat.cpp (sel_char and AsyncRSP
   both free the portrait buffers; gfPoolFree only reports).
 - OPEN: P1 Mega Man (131) vs CPU Blood (71): 1 in 4 matches crash during Blood's Final Smash

@@ -43,9 +43,11 @@ static void DumpRam()
 }
 
 static uint32_t g_watchPage = 0, g_watchAt = 0;
+static void PmArmWatchAddr(uint32_t retrace);
 // Called each VI retrace (scheduler) and at boot: arms PM_WATCH_PAGE.
 void PmArmWatchPage(uint32_t retrace)
 {
+    PmArmWatchAddr(retrace);
     if (!g_watchPage || retrace != g_watchAt)
         return;
     DWORD old;
@@ -53,10 +55,58 @@ void PmArmWatchPage(uint32_t retrace)
     std::printf("watching guest page %08X\n", g_watchPage);
 }
 
+// PM_WATCH_ADDR=<guest hex>[@<retrace>]: x64 data breakpoint (DR0, 4-byte write) on one guest word;
+// every write prints the new value and the host (= recompiled guest) call chain, then continues.
+// Fibers share the main host thread, so one thread's debug registers cover every guest thread.
+static uint32_t g_watchAddr = 0, g_watchAddrAt = 0, g_watchHits = 0;
+static constexpr DWORD kArmWatchAddr = 0xE0504D01;
+static void PrintHostLocation(uintptr_t rip);
+
+static void PmArmWatchAddr(uint32_t retrace)
+{
+    if (g_watchAddr && retrace == g_watchAddrAt)
+        RaiseException(kArmWatchAddr, 0, 0, nullptr);
+}
+
+static LONG WatchAddrHit(EXCEPTION_POINTERS* ep)
+{
+    CONTEXT* c = ep->ContextRecord;
+    if (ep->ExceptionRecord->ExceptionCode == kArmWatchAddr)
+    {
+        c->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
+        c->Dr0 = uintptr_t(mem::Host(g_watchAddr));
+        c->Dr7 = (c->Dr7 & ~0xF0003ull) | 1 | (1ull << 16) | (3ull << 18); // L0, RW0 = write, LEN0 = 4
+        std::printf("watching guest word %08X\n", g_watchAddr);
+        std::fflush(stdout);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (!(c->Dr6 & 1))
+        return EXCEPTION_CONTINUE_SEARCH;
+    c->Dr6 = 0;
+    c->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
+    if (g_watchHits++ < 200)
+    {
+        std::fprintf(stderr, "[watch] %08X = %08X (guest lr %08llX r3 %08X r4 %08X r5 %08X)\n", g_watchAddr, mem::Read32(g_watchAddr),
+            (unsigned long long)g_mainCtx.lr, g_mainCtx.r3.u32, g_mainCtx.r4.u32, g_mainCtx.r5.u32);
+        CONTEXT w = *c;
+        STACKFRAME64 f{};
+        f.AddrPC.Offset = w.Rip; f.AddrPC.Mode = AddrModeFlat;
+        f.AddrFrame.Offset = w.Rbp; f.AddrFrame.Mode = AddrModeFlat;
+        f.AddrStack.Offset = w.Rsp; f.AddrStack.Mode = AddrModeFlat;
+        for (int depth = 0; depth < 8 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, GetCurrentProcess(), GetCurrentThread(), &f, &w,
+            nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr); depth++)
+            PrintHostLocation(uintptr_t(f.AddrPC.Offset));
+        std::fflush(stderr);
+    }
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
 // Host fault -> recompiled function + generated source line (its comment is the PPC instruction).
 static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
 {
     auto code = ep->ExceptionRecord->ExceptionCode;
+    if (code == kArmWatchAddr || code == EXCEPTION_SINGLE_STEP)
+        return WatchAddrHit(ep);
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_BREAKPOINT && code != EXCEPTION_ILLEGAL_INSTRUCTION)
         return EXCEPTION_CONTINUE_SEARCH;
 
@@ -266,6 +316,15 @@ int main(int argc, char** argv)
         g_watchAt = at ? uint32_t(std::strtoul(at + 1, nullptr, 10)) : 0;
         if (!g_watchAt)
             PmArmWatchPage(0);
+    }
+
+    if (const char* w = std::getenv("PM_WATCH_ADDR"))
+    {
+        g_watchAddr = uint32_t(std::strtoul(w, nullptr, 16)) & ~3u;
+        const char* at = std::strchr(w, '@');
+        g_watchAddrAt = at ? uint32_t(std::strtoul(at + 1, nullptr, 10)) : 0;
+        if (!g_watchAddrAt)
+            PmArmWatchAddr(0);
     }
 
     g_mainCtx = {};

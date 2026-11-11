@@ -45,4 +45,96 @@ HLE(create__8MuObjectFPQ34nw4r3g3d7ResFilePCciPQ34nw4r3g3d7ResFileQ25Heaps8HeapT
     }
     HLE_ORIG(create__8MuObjectFPQ34nw4r3g3d7ResFilePCciPQ34nw4r3g3d7ResFileQ25Heaps8HeapType)(ctx, base);
 }
+
+// Mod fighters whose data lacks what common code asks for. REX Sora (kind 162): FitSoraMotionEtc.pac
+// has 17 item anims (vanilla fighters ~41: no ItemSwing/ItemShoot/ItemLauncher/...), its model 100
+// bones while common item/effect code asks for node 0x66. A CPU Sora using such an item crashed
+// ~1 match in 2 (items on; REX is normally played items off). Hardware would fault too (null and
+// past-MEM2 reads). Guards (no effect with complete data):
+// - change motion (sora_melee fn_27_16CC0 807216D4 -> anim lookup 8071FBB8, lr 807217BC) to a motion
+//   without anim: uses motion 0's anim (Wait1) so the motion has a length and its status ends
+//   (skipping the bind alone left Sora stuck in the motion).
+// - nw4r AnmObjChr bind (fn_80199DF8, sora_melee 80721CE8) with a null anim object: skipped (it reads
+//   anim+0x14 and calls anim's vtable). Returns 0 = no previous object.
+// - ResMdl::GetResNode(index) past the node dictionary: null ResNode (callers check it, e.g.
+//   fn_80047A50 from soModelModuleImpl::setUpMtx node 0x66).
+// PM_ANMCHR_LOG=1 logs each skip.
+static bool CompatLog()
+{
+    static const bool log = std::getenv("PM_ANMCHR_LOG") != nullptr;
+    return log;
+}
+
+extern "C" PPC_FUNC(__imp__sub_8071FBB8);
+PPC_FUNC(sub_8071FBB8)
+{
+    const PPCContext in = ctx;
+    __imp__sub_8071FBB8(ctx, base);
+    if (ctx.r3.u32 == 0 && uint32_t(in.lr) == 0x807217BCu && in.r4.u32 != 0)
+    {
+        if (CompatLog())
+            std::printf("[anmchr] motion %X has no anim -> motion 0's anim\n", in.r4.u32);
+        ctx = in;
+        ctx.r4.u64 = 0;
+        __imp__sub_8071FBB8(ctx, base);
+    }
+}
+
+HLE_DECLARE_ORIG(fn_80199DF8);
+HLE(fn_80199DF8)
+{
+    if (ctx.r5.u32 == 0)
+    {
+        if (CompatLog())
+            std::printf("[anmchr] null anim bind skipped (this %08X, slot %u) lr %08X\n", ctx.r3.u32, ctx.r4.u32, uint32_t(ctx.lr));
+        ctx.r3.u64 = 0;
+        return;
+    }
+    HLE_ORIG(fn_80199DF8)(ctx, base);
+}
+
+static bool NodeIndexValid(uint8_t* base, uint32_t mdl, uint32_t index)
+{
+    const uint32_t dic = mdl ? PPC_LOAD_U32(mdl + 20) : 0; // ResMdl node ResDic offset
+    if (dic && index >= PPC_LOAD_U32(mdl + dic + 4))       // ResDic numData
+    {
+        if (CompatLog())
+            std::printf("[anmchr] GetResNode(%u) past %u nodes -> null\n", index, PPC_LOAD_U32(mdl + dic + 4));
+        return false;
+    }
+    return true;
+}
+
+HLE_DECLARE_ORIG(GetResNode__Q34nw4r3g3d6ResMdlCFUl);
+HLE(GetResNode__Q34nw4r3g3d6ResMdlCFUl)
+{
+    if (!NodeIndexValid(base, PPC_LOAD_U32(ctx.r3.u32), ctx.r4.u32))
+    {
+        ctx.r3.u64 = 0;
+        return;
+    }
+    HLE_ORIG(GetResNode__Q34nw4r3g3d6ResMdlCFUl)(ctx, base);
+}
+
+HLE_DECLARE_ORIG(GetResNode__Q34nw4r3g3d6ResMdlCFi);
+HLE(GetResNode__Q34nw4r3g3d6ResMdlCFi)
+{
+    if (ctx.r4.s32 >= 0 && !NodeIndexValid(base, PPC_LOAD_U32(ctx.r3.u32), ctx.r4.u32))
+    {
+        ctx.r3.u64 = 0;
+        return;
+    }
+    HLE_ORIG(GetResNode__Q34nw4r3g3d6ResMdlCFi)(ctx, base);
+}
+
+// soModelModuleImpl::setUpMtx(id) (sora_melee, fixed at 807143D0 in P+/REX): an id >= the model's
+// first virtual id is looked up in its {start, count, table} ranges into 8(r1); with no range
+// matching (REX Sora, id 0x66) 8(r1) stays uninitialized and becomes the node index. Pre-set that
+// slot of the callee frame (r1 - 48 + 8) to node 0 (root).
+extern "C" PPC_FUNC(__imp__sub_807143D0);
+PPC_FUNC(sub_807143D0)
+{
+    PPC_STORE_U32(ctx.r1.u32 - 40, 0);
+    __imp__sub_807143D0(ctx, base);
+}
 #endif
