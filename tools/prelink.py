@@ -12,6 +12,7 @@ ELF32 the recompiler loads. Also writes:
 
 Usage: python -I tools/prelink.py <Disc/DATA> <decomp config dir RSBE01_02> <out.elf> [--overlay <Project+ pf/module>]
 """
+import os
 import json
 import re
 import struct
@@ -218,6 +219,7 @@ def module_self_patches(dol, modules):
         return int.from_bytes(d[o:o + n], "big") if d is not None else None
 
     foreign = []  # (aligned address, new word); several per address (one per fighter module)
+    patched_insns = set()  # instructions named by 0x1D8A lists (data pointers into .text, not entries)
     found = 0
     for rel in modules.values():
         own = [(s["home"], s["home"] + s["size"]) for s in rel["sections"] if s["size"] and not s["bss"]]
@@ -268,12 +270,18 @@ def module_self_patches(dol, modules):
                         v = kind if indexed else rd(t + 4 * n1d8a)
                         for k in range(cnt):
                             writes.append((rd(lst + 4 * k) + disp, (v & 0xFFFF).to_bytes(2, "big")))
+                            patched_insns.add(rd(lst + 4 * k) & ~3)
                         n1d8a += 1
                         e += 16
                         if indexed:
                             break
                         continue
                     break
+                if os.environ.get("PM_SELFPATCH_LOG"):
+                    halves = sorted({int.from_bytes(v, "big") for _, v in writes if len(v) == 2})
+                    print(f"self-patch {rel['name']}: layout {'A' if indexed else 'B'} sth +{disp} kind {kind} "
+                          f"{len(writes)} writes, 1D8A values {halves}")
+                    print(f"self-patch {rel['name']} 1D8A at " + " ".join(f"{a_:08X}" for a_, v in writes if len(v) == 2))
                 for a, data in writes:
                     for i, byte in enumerate(data):
                         x = a + i
@@ -289,7 +297,7 @@ def module_self_patches(dol, modules):
                             fmod[w] = int.from_bytes(cur, "big")
                 foreign += [(w, v) for w, v in fmod.items() if v != rd(w)]
     print(f"self-patch: {found} module patch tables, {len(foreign)} foreign code words")
-    return sorted(set(foreign))
+    return sorted(set(foreign)), patched_insns
 
 
 def same_sections(o, raw):
@@ -496,7 +504,8 @@ def main():
     gecko = apply_gecko(dol, modules) if "--gecko" in sys.argv else None
     if gecko is not None:
         module_data_splices(modules, gecko["splices"])
-        gecko["toggles"] += module_self_patches(dol, modules)
+        sp_toggles, self_patched_insns = module_self_patches(dol, modules)
+        gecko["toggles"] += sp_toggles
 
     # --- function list from decomp symbols ---
     funcs = {}
@@ -518,6 +527,26 @@ def main():
         for s in module_symbols(rel):
             if s["type"] == "function" and s["size"]:
                 funcs[by_name[s["section"]]["home"] + s["addr"]] = s["size"]
+
+    # 0x1D8A lists point at instructions (relocated ADDR32 into .text): discovery took them for
+    # function entries and split there (ft_chief 82B83B74 cut `mr r31,r3 / li r4,kind` apart).
+    if gecko:
+        def word_at(a):
+            for r in modules.values():
+                for x in r["sections"]:
+                    if x["size"] and x["exec"] and not x["bss"] and x["home"] <= a < x["home"] + len(x["data"]):
+                        return u32(x["data"], a - x["home"])
+            return None
+        merged = 0
+        for t in sorted(self_patched_insns):
+            if t not in funcs:
+                continue
+            prev = [f for f in (t - 4 * k for k in range(1, 0x4000)) if f in funcs][:1]
+            before = word_at(t - 4)  # a real entry follows a blr / b; a split mid-flow does not
+            if prev and prev[0] + funcs[prev[0]] == t and before is not None and before != 0x4E800020 and before >> 26 != 18:
+                funcs[prev[0]] += funcs.pop(t)
+                merged += 1
+        print(f"self-patch: merged {merged} functions split at patched immediates")
 
     import bisect
     if gecko:

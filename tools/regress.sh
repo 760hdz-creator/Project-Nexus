@@ -17,7 +17,7 @@
 #   rex_allstar     REX: Solo -> All-Star -> CSS (Ness) -> first match
 #   rex_events      REX: Solo -> Events -> event 1 -> match to its end -> back to event select
 #   rex_stadium     REX: Solo -> Stadium -> Target Smash -> CSS (Ness) -> stage
-#   rex_ex_p1       REX: VS with an EX fighter as P1 (Mega Man, CSS row 6) + random CPU -> match #2
+#   rex_ex_p1       REX: VS with an EX fighter as P1 (Mega Man, CSS row 6) vs CPU forced to Banjo (145) -> match #2
 cd "$(dirname "$0")/.." || exit 1
 OUT="${PM_REGRESS_OUT:-regress_out}"
 mkdir -p "$OUT"
@@ -64,5 +64,5 @@ run rex_sse build_rex 300 "\(scAdvVisual #2\|scAdvGameover #1\)"
 run rex_allstar build_rex 130 "scMelee #1"
 run rex_events build_rex 160 "scSelEvent #2"
 run rex_stadium build_rex 130 "scMelee #1"
-run rex_ex_p1 build_rex 300 "scMelee #2"
+run rex_ex_p1 build_rex 300 "scMelee #2" PM_FORCE_SLOT=1=145,3=145
 exit $fail

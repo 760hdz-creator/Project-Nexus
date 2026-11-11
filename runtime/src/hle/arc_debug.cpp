@@ -102,3 +102,18 @@ HLE(process__6gfTaskFQ26gfTask11ProcessType)
         std::printf("  r1 %08X -> %08X\n", saved[18], ctx.r1.u32);
     std::printf("  lr %08X, task words %08X %08X %08X %08X\n", uint32_t(ctx.lr), PPC_LOAD_U32(task), PPC_LOAD_U32(task + 4), PPC_LOAD_U32(task + 8), PPC_LOAD_U32(task + 0x3C));
 }
+
+// PM_ANMCHR_LOG=1: nw4r g3d AnmObjChr bind/blend (fn_80199DF8, g3d_anmchr.cpp) called with a null
+// anim object (r5): logs the caller and its object (REX CPU Sora post-KO crash reads 0x14).
+HLE_DECLARE_ORIG(fn_80199DF8);
+HLE(fn_80199DF8)
+{
+    static const bool log = std::getenv("PM_ANMCHR_LOG") != nullptr;
+    if (log && ctx.r5.u32 == 0)
+    {
+        std::printf("[anmchr] fn_80199DF8(this %08X, r4 %08X, r5 0) lr %08X r28 %08X r29 %08X r30 %08X r31 %08X\n",
+            ctx.r3.u32, ctx.r4.u32, uint32_t(ctx.lr), ctx.r28.u32, ctx.r29.u32, ctx.r30.u32, ctx.r31.u32);
+        std::fflush(stdout);
+    }
+    HLE_ORIG(fn_80199DF8)(ctx, base);
+}

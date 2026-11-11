@@ -197,6 +197,34 @@ void PmPadScene(const std::string& scene)
     sceneVisit = ++visits[scene];
     if (!script.empty())
         std::printf("[pad] scene %s #%u at read %u\n", scene.c_str(), sceneVisit, readCount);
+    // Debug: on entering stage select, log the CSS picks (gmGlobalModeMelee player init data:
+    // g_GameGlobal 805A00E0 -> +8 modeMelee -> +0x98 + i*0x5C, byte 0 = CSS slot id, +5 color file)
+    // and apply PM_FORCE_SLOT=<player>=<slot id>[,...] (e.g. pick a CPU's fighter deterministically).
+    if (scene == "scSelStage" && !script.empty())
+    {
+        const uint32_t gg = mem::Read32(0x805A00E0), melee = gg ? mem::Read32(gg + 8) : 0;
+        if (melee)
+        {
+            if (const char* f = std::getenv("PM_FORCE_SLOT"))
+                for (const char* p = f; *p;)
+                {
+                    char* e;
+                    unsigned i = std::strtoul(p, &e, 10), id = *e == '=' ? std::strtoul(e + 1, &e, 0) : 0x100;
+                    if (i < 4 && id < 0x100)
+                    {
+                        mem::Host(melee + 0x98 + i * 0x5C)[0] = uint8_t(id), mem::Host(melee + 0x98 + i * 0x5C)[5] = 0, mem::Host(melee + 0x98 + i * 0x5C)[6] = 0;
+                        if (const uint32_t sel = mem::Read32(gg + 0x10)) // gmSelCharData copy (+0xB8)
+                            mem::Host(sel + 0xB8 + i * 0x5C)[0] = uint8_t(id), mem::Host(sel + 0xB8 + i * 0x5C)[5] = 0, mem::Host(sel + 0xB8 + i * 0x5C)[6] = 0; // costume 0
+                    }
+                    p = *e ? e + 1 : e;
+                }
+            for (unsigned i = 0; i < 4; i++)
+            {
+                const uint8_t* d = mem::Host(melee + 0x98 + i * 0x5C);
+                std::printf("[pad] css pick %u: slot %u state %u color file %d\n", i, d[0], d[1], int8_t(d[5]));
+            }
+        }
+    }
 }
 
 PPC_FUNC(sub_80215E68) { ctx.r3.u64 = 1; }   // PADInit

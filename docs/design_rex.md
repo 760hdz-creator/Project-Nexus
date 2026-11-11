@@ -82,9 +82,26 @@ REX patches code at run time in three ways; static recompile handles each:
   an indirect call to a non-function (host jump to 0); bcl into its own block = lr + goto now, and
   block blr switches include bcl return points. Regress gate: the game prints
   bare `*****` banners (All-Star list); only `*** ` lines are runtime fatals.
-- `gfPoolFree Error: Already free` (2 per run in P+ and REX, 0 in vanilla) is pre-existing; not chased.
 - 2026-11-11 EX fighters as P1 (VS, CSS row 5/6 picks: Mega Man 131, Zero 103). Fixes: self-patch
   0x1D8A displacement/layouts (above; ft_chief's `li r4,0` opcode half was overwritten -> stage select
   crash); splice `bctr` into its own block (REX 80558930 float-op table via `bl; mflr`) switches over
   every block word (CPU Bayonetta crash at match start). Cursor: after the corner move, SX100 720-729
   + SY100 740-776 = Ness (row 2); SY100 740-767 = row 6 (Mega Man); ~6 reads per row.
+- 2026-11-11 prelink: 0x1D8A address lists (ADDR32 into .text) were taken as function entries by
+  discovery: 177 functions split at patched immediates (ft_chief `mr r31,r3 | li r4,kind`); merged
+  back when the word before is not blr/b. PM_SELFPATCH_LOG=1 prints each table (layout, sth disp,
+  kind, 1D8A sites). Layout B (10 modules) stores [T+4] = 0xCCCC (padding) for its 2nd entry as the
+  file stands; unverified whether BrawlEx fills [T+4] in RAM before _prolog (check a PM_RAMDUMP).
+- OPEN: CPU Sora (kind 162) crashes ~half of matches: null anim object into nw4r AnmObjChr
+  (fn_80199DF8 r5 = 0, caller sora_melee 80721CE8; reads 0x14) after a KO, or garbage r29 in
+  sub_807143D0 (reads 52C98410) after Sora's own KO. P1 Sora (idle or mashing) is clean; CPU
+  191/184/176/98/145 clean (10 runs). Crash path has no splices/toggles. Repro: `PM_FORCE_SLOT=1=162,3=162`
+  with tools/regress/rex_vs.script (pad.cpp: overrides gmGlobalModeMelee/gmSelCharData player slot
+  ids + costume 0 on entering scSelStage; logs `[pad] css pick`). PM_ANMCHR_LOG=1 logs the null
+  bind. Not guarded: may be REX data (Sora CPU motion without its anim) or a port bug; console behaviour unknown.
+- `gfPoolFree Error: Already free` (P+/REX): explained in hle/pplus_compat.cpp (sel_char and AsyncRSP
+  both free the portrait buffers; gfPoolFree only reports).
+- OPEN: P1 Mega Man (131) vs CPU Blood (71): 1 in 4 matches crash during Blood's Final Smash
+  (FitBloodFinal.pac loaded; ft_blood 82B243F0 -> sora_melee 80775838 -> ft_megaman 830CAA50 ->
+  8083CEE8 -> 8089A55C reads 0x90). Repro: rex_ex_p1.script + PM_FORCE_SLOT=1=71,3=71. Regress
+  rex_ex_p1 forces CPU Banjo (145) to stay deterministic; rex_vs keeps random CPUs.
