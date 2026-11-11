@@ -15,6 +15,9 @@
 #ifdef PM_PPLUS
 #include "ppc_recomp_shared.h"
 #include "brawl_symbols.h"
+#include "../memory.h"
+#include <cstdio>
+#include <cstdlib>
 
 HLE_DECLARE_ORIG(alloc__13gfHeapManagerFQ25Heaps8HeapTypeUll);
 HLE(alloc__13gfHeapManagerFQ25Heaps8HeapTypeUll)
@@ -25,5 +28,21 @@ HLE(alloc__13gfHeapManagerFQ25Heaps8HeapTypeUll)
         ctx.r4.u64 = 0xE0000;
     }
     HLE_ORIG(alloc__13gfHeapManagerFQ25Heaps8HeapTypeUll)(ctx, base);
+}
+
+// PM_MUOBJ_LOG=1: MuObject::create(ResFile*, name, anim, ResFile*, heap) arguments (menu objects
+// built from archive models; a null ResFile data pointer crashes inside create).
+HLE_DECLARE_ORIG(create__8MuObjectFPQ34nw4r3g3d7ResFilePCciPQ34nw4r3g3d7ResFileQ25Heaps8HeapType);
+HLE(create__8MuObjectFPQ34nw4r3g3d7ResFilePCciPQ34nw4r3g3d7ResFileQ25Heaps8HeapType)
+{
+    static const bool log = std::getenv("PM_MUOBJ_LOG") != nullptr;
+    if (log)
+    {
+        uint32_t f1 = ctx.r3.u32, f2 = ctx.r6.u32, name = ctx.r4.u32;
+        std::fprintf(stderr, "[muobj] create res %08X (data %08X) name %s anim %d res2 %08X (data %08X) heap %u lr %08X\n",
+            f1, f1 ? mem::Read32(f1) : 0, name ? (const char*)mem::Host(name) : "(null)", ctx.r5.s32,
+            f2, f2 ? mem::Read32(f2) : 0, ctx.r7.u32, uint32_t(ctx.lr));
+    }
+    HLE_ORIG(create__8MuObjectFPQ34nw4r3g3d7ResFilePCciPQ34nw4r3g3d7ResFileQ25Heaps8HeapType)(ctx, base);
 }
 #endif

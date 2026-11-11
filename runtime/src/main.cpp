@@ -20,7 +20,7 @@
 static PPCContext g_mainCtx;
 std::filesystem::path g_root;
 
-// PM_RAMDUMP=<path>: MEM1 (+ <path>.mem2) at exit or crash (tools/syringe_rec.py diffs it against the image)
+// PM_RAMDUMP=<path>: MEM1 (+ <path>.mem2, <path>.home = module homes) at exit or crash (tools/syringe_rec.py diffs it against the image)
 static void DumpRam()
 {
     if (const char* rd = std::getenv("PM_RAMDUMP"))
@@ -32,6 +32,12 @@ static void DumpRam()
             {
                 std::fwrite(mem::Host(mem::MEM2_BASE), 1, mem::MEM2_SIZE, f2);
                 std::fclose(f2);
+            }
+            // Module homes (REX BrawlEx patches home-resident code and fills tables in its own data).
+            if (FILE* f3 = std::fopen((std::string(rd) + ".home").c_str(), "wb"))
+            {
+                std::fwrite(mem::Host(mem::HOMES_BASE), 1, mem::HOMES_SIZE, f3);
+                std::fclose(f3);
             }
         }
 }
@@ -77,7 +83,7 @@ static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
     DWORD ldisp = 0;
     if (SymGetLineFromAddr64(proc, rip, &ldisp, &line))
         std::fprintf(stderr, "    %s:%lu\n", line.FileName, line.LineNumber);
-    std::fprintf(stderr, "    guest lr=%08llX r1=%08X r3=%08X r4=%08X\n", (unsigned long long)g_mainCtx.lr, g_mainCtx.r1.u32, g_mainCtx.r3.u32, g_mainCtx.r4.u32);
+    std::fprintf(stderr, "    guest lr=%08llX r1=%08X r3=%08X r4=%08X ctr=%08X r12=%08X\n", (unsigned long long)g_mainCtx.lr, g_mainCtx.r1.u32, g_mainCtx.r3.u32, g_mainCtx.r4.u32, g_mainCtx.ctr.u32, g_mainCtx.r12.u32);
     std::fprintf(stderr, "    r24-r31:");
     for (const PPCRegister* r : { &g_mainCtx.r24, &g_mainCtx.r25, &g_mainCtx.r26, &g_mainCtx.r27, &g_mainCtx.r28, &g_mainCtx.r29, &g_mainCtx.r30, &g_mainCtx.r31 })
         std::fprintf(stderr, " %08X", r->u32);

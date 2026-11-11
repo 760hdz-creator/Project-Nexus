@@ -1,4 +1,4 @@
-// PM_ARC_LOG=1: gfArchive::getData lookups that return null (type, index, id, caller), and
+// PM_ARC_LOG=1: gfArchive::getData lookups that return null (=2: every lookup) (type, index, id, caller), and
 // muMenu::exchangeMuSelchkind2MuStockchkind results (CSS portrait index chain).
 #include <cstdio>
 #include <cstdlib>
@@ -13,8 +13,11 @@ HLE(getData__9gfArchiveF11ARCNodeTypeiUs)
     uint32_t arc = ctx.r3.u32, type = ctx.r4.u32, index = ctx.r5.u32, id = ctx.r6.u32;
     uint32_t lr = uint32_t(ctx.lr);
     HLE_ORIG(getData__9gfArchiveF11ARCNodeTypeiUs)(ctx, base);
+    static const bool all = arcLog && std::atoi(std::getenv("PM_ARC_LOG")) >= 2; // 2: every lookup
     if (arcLog && ctx.r3.u32 == 0)
         std::printf("[arc] getData(arc %08X, type %u, index %d, id %04X) = null, lr %08X\n", arc, type, int32_t(index), id & 0xFFFF, lr);
+    else if (all)
+        std::printf("[arc] getData(arc %08X, type %u, index %d, id %04X) = %08X, lr %08X\n", arc, type, int32_t(index), id & 0xFFFF, ctx.r3.u32, lr);
 }
 
 HLE_DECLARE_ORIG(exchangeMuSelchkind2MuStockchkind__6muMenuFi);

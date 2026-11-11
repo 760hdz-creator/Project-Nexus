@@ -155,6 +155,44 @@ def apply_reloc(buf, off, rtype, P, S):
         raise ValueError(f"unhandled reloc type {rtype}")
 
 
+def module_data_splices(modules, splices):
+    """Module code that jumps (plain b) into its own data: REX hides hook blocks in
+    sora_menu_sel_char .data (8068EA54: b 806A2030 ... b 8068EA58). Handled like a Gecko C2
+    splice: the block replaces the site word and runs to its first b/blr. A Gecko C2 at the same
+    site wins (the codehandler patches after the module loads)."""
+    have = {s for s, _, _ in splices}
+    found = 0
+    for rel in modules.values():
+        secs = [s for s in rel["sections"] if s["size"] and not s["bss"]]
+        data_secs = [s for s in secs if not s["exec"]]
+        for s in secs:
+            if not s["exec"]:
+                continue
+            d = s["data"]
+            for o in range(0, len(d) - 3, 4):
+                w = int.from_bytes(d[o:o + 4], "big")
+                if w >> 26 != 18 or w & 3:
+                    continue
+                li = w & 0x3FFFFFC
+                li -= (li & 0x2000000) << 1
+                site = s["home"] + o
+                t = (site + li) & 0xFFFFFFFF
+                host = next((x for x in data_secs if x["home"] <= t < x["home"] + x["size"]), None)
+                if host is None or site in have:
+                    continue
+                words = []
+                for k in range((host["home"] + host["size"] - t) // 4):
+                    q = int.from_bytes(host["data"][t - host["home"] + 4 * k:t - host["home"] + 4 * k + 4], "big")
+                    words.append(q)
+                    if (q >> 26 == 18 and not q & 1) or q == 0x4E800020 or k == 63:
+                        break
+                splices.append((site, t, words))
+                have.add(site)
+                found += 1
+                print(f"module splice: {rel['name']} {site:08X} -> data {t:08X} ({len(words)} words)")
+    return found
+
+
 def same_sections(o, raw):
     """Indices of sections identical in o and raw (vanilla) when every vanilla code section is
     unchanged (same index, bytes, exec bit), else None."""
@@ -171,7 +209,16 @@ def same_sections(o, raw):
         if ok:
             same.add(x["index"])
         elif x["exec"]:
-            return None
+            # Code patched in place (REX sora_menu_sel_char: same .text size, ~1% of words changed):
+            # the vanilla function bounds still hold.
+            if y is None or y["size"] != x["size"] or not y["exec"] or not (x["file_off"] and y["file_off"]):
+                return None
+            va = raw[x["file_off"]:x["file_off"] + x["size"]]
+            vb = o[y["file_off"]:y["file_off"] + y["size"]]
+            changed = sum(va[i:i + 4] != vb[i:i + 4] for i in range(0, len(va), 4))
+            if changed * 50 > len(va) // 4:
+                return None
+            same.add(x["index"])
     return same
 
 
@@ -348,6 +395,8 @@ def main():
                 counts[rtype] = counts.get(rtype, 0) + 1
 
     gecko = apply_gecko(dol, modules) if "--gecko" in sys.argv else None
+    if gecko is not None:
+        module_data_splices(modules, gecko["splices"])
 
     # --- function list from decomp symbols ---
     funcs = {}
@@ -661,6 +710,15 @@ def main():
             "unresolved": addr_of(rel["unres_sec"], rel["unresolved"]),
         })
     out.with_suffix(".layout.json").write_text(json.dumps(layout, indent=1))
+    # Syringe record "H <hash>": its baked values point into module homes (REX BrawlEx tables);
+    # a home layout change makes them stale (re-take the record with this build).
+    if "--syringe" in sys.argv:
+        sys.path.insert(0, str(Path(__file__).parent))
+        import syringe_rec
+        for line in Path(sys.argv[sys.argv.index("--syringe") + 1]).read_text().splitlines():
+            if line.startswith("H ") and int(line.split()[1], 16) != syringe_rec.homes_hash(out.with_suffix(".layout.json")):
+                print("syringe: record was taken with other module homes: STALE, re-take it (PM_RAMDUMP + tools/syringe_rec.py)")
+                sys.exit(2)
     # Binary layout for the runtime's OSLink HLE (big-endian u32s):
     #   count, then per module: id, hash, prolog, epilog, unresolved, nsec, nsec * (index, home, size, flags[1=exec,2=bss])
     #   hash = rel_hash(): non-bss section bytes + relocation lists (unrelocated); picks the variant of an ID.
@@ -713,17 +771,26 @@ def apply_gecko(dol, modules):
     code += [(s["home"], s["data"]) for r in modules.values() if r.get("fixed") for s in r["sections"]
              if s["size"] and s["exec"] and not s["bss"]]
 
+    # Module data: Syringe-record writes of jump tables a module fills at run time (REX BrawlEx).
+    homes_data = [(s["home"], s["data"]) for r in modules.values() for s in r["sections"]
+                  if s["size"] and not s["exec"] and not s["bss"]]
+
     def locate(a):
-        for base, data in code:
+        for base, data in code + homes_data:
             if base <= a < base + len(data):
                 return data, a - base
         return None, 0
 
     writes, c2, c6 = {}, {}, {}
-    for line in rec_path.read_text().splitlines():
+    # Code words other loaded code rewrote (REX BrawlEx), from the Syringe record: same as Gecko writes.
+    lines = rec_path.read_text().splitlines()
+    if "--syringe" in sys.argv:
+        lines += [x for x in Path(sys.argv[sys.argv.index("--syringe") + 1]).read_text().splitlines() if x.startswith("W ")]
+    for line in lines:
         f = line.split()
         if f[0] == "W":
-            writes.setdefault(int(f[1], 16), set()).add((int(f[2]), int(f[3], 16)))
+            n = int(f[2])  # the codehandler aligns 16/32-bit writes (old records kept the raw address)
+            writes.setdefault(int(f[1], 16) & ~(n - 1 if n in (2, 4) else 0), set()).add((n, int(f[3], 16)))
         elif f[0] == "C2":
             site, blk = int(f[1], 16), int(f[2], 16)
             if 0x83F00000 <= blk < 0x83F00000 + len(rsbe):  # recorded with the old host-chosen base
@@ -752,7 +819,7 @@ def apply_gecko(dol, modules):
             elif ct == 0xE0:
                 depth = 0
             elif ct == 0x04 and not po:
-                ad = 0x80000000 | (a & 0x01FFFFFF)
+                ad = 0x80000000 | (a & 0x01FFFFFC)  # the codehandler aligns 32-bit writes
                 if depth:
                     cond04.add(ad)
                 else:
@@ -816,7 +883,18 @@ def apply_gecko(dol, modules):
                 site = int(f[1], 16)
                 if site in c2:
                     raise SystemExit(f"syringe: {site:08X} also has a C2")
-                splices.append((site, int(f[2], 16), [int(x, 16) for x in f[3:]]))
+                tramp, words = int(f[2], 16), [int(x, 16) for x in f[3:]]
+                # Syringe wrote `bl hook` for a plugin at its home (REX: 0x83F0xxxx), >32 MB from the
+                # heap trampoline: the offset wrapped (target 0x7FFxxxxx). On console the plugin sits in
+                # the heap nearby. Use the absolute form (bla 0x03Fxxxxx = 0x83Fxxxxx in splices).
+                for k, w in enumerate(words):
+                    if w >> 26 == 18 and not w & 2:
+                        d = w & 0x03FFFFFC
+                        d -= 0x04000000 if d & 0x02000000 else 0
+                        t = (tramp + 4 * k + d) & 0xFFFFFFFF
+                        if t < 0x80000000 and HOME_BASE <= t + 0x04000000 < 0x84000000:
+                            words[k] = 0x48000002 | (w & 1) | ((t + 0x04000000) & 0x03FFFFFC)
+                splices.append((site, tramp, words))
         splices.sort()
 
     # Constant indirect branches in the blocks: `lis rX,hi; ori|addi rX,rX,lo; mtctr rX; bctr(l)`.
@@ -928,9 +1006,10 @@ def apply_gecko(dol, modules):
                 embedded[stub] = 8
                 jumps.append((None, (stub + 4 + d) & 0xFFFFFFFF))
     c0 = {}
-    for ct, po, a, v, off, raw in gctmod.codes(gct_dir / "RSBE01.GCT")[0]:
-        if ct == 0xC0:
-            c0[GECKO_GCT_BASE + off + 8] = v * 8
+    for name, lbase in (("RSBE01.GCT", GECKO_GCT_BASE), ("BOOST.GCT", GECKO_BOOST_BASE)):  # REX has BOOST C0s
+        for ct, po, a, v, off, raw in gctmod.codes(gct_dir / name)[0]:
+            if ct == 0xC0:
+                c0[lbase + off + 8] = v * 8
     print(f"gecko: {applied} code writes applied ({dynamic} runtime-only, {outside} outside code), "
           f"{len(c6)} C6, {len(splices)} C2 splices ({len(stubs)} custom functions), {len(c0)} C0 functions")
     return {"splices": splices, "c0": c0, "gct": bytearray(rsbe), "boost": bytearray(boost), "stubs": stubs,

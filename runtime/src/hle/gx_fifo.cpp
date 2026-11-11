@@ -8,6 +8,8 @@
 // GPU events: GXSetDrawDone / GXSetDrawSync raise PE finish / token interrupts once the commands
 // before them are consumed (now: at the next interrupt point).
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <vector>
 #include "ppc_recomp_shared.h"
 #include "brawl_symbols.h"
@@ -134,4 +136,12 @@ HLE(GXCopyDisp)
 {
     HLE_ORIG(GXCopyDisp)(ctx, base);
     gxbridge::Present();
+}
+
+// Recompiler hook: a bctrl returned with lr != call + 4 (see recompiler.cpp PPC_INST_BCTRL).
+extern "C" void PpcLrMismatch(PPCContext& ctx, uint32_t site)
+{
+    static const bool log = std::getenv("PM_LR_LOG") != nullptr;
+    if (log)
+        std::printf("[lr] bctrl at %08X (ctr %08X) returned with lr %08X, r1 %08X\n", site, ctx.ctr.u32, uint32_t(ctx.lr), ctx.r1.u32);
 }

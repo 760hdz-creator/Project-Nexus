@@ -695,7 +695,7 @@ bool Recompiler::Recompile(
         // function's body to jump back (Syringe plugin hooks) ends in that function's own blr with
         // its caller's lr: on hardware this call never returns, so neither do we.
         if (!config.skipLr)
-            println("\tif (ctx.lr != 0x{:X}) return;", base + 4);
+            println("\tif (ctx.lr != 0x{:X}) {{ PpcLrMismatch(ctx, 0x{:X}); return; }}", base + 4, base);
         csrState = CSRState::Unknown; // the call could change it
         break;
 
@@ -2882,7 +2882,7 @@ bool Recompiler::EmitSplice(const Function& fn, uint32_t site, uint32_t end, con
         if (op == PPC_OP_B && (w & 2))
         {
             // ba / bla: absolute game address (IBAT alias 0x00xxxxxx = 0x80xxxxxx)
-            uint32_t t = uint32_t(PPC_BI(w)) | 0x80000000;
+            uint32_t t = (w & 0x03FFFFFC) | 0x80000000; // unsigned field: bla 0x03F0xxxx = 0x83F0xxxx (REX plugins)
             insn.operands[0] = t;
             if (w & 1)
             {

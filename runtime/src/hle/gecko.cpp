@@ -227,13 +227,14 @@ namespace
         // Recompiled (prelink registers RSBE01's C0 blocks as functions): call it like the
         // codehandler (r15 = block, r4 = length; it continues at r15 + r4), on the guest stack
         // below the current frame with a copy of the thread context.
-        if (blk >= GCT_BASE && blk < 0x80590000)
+        if (blk >= 0x80550010 && blk < 0x80590000) // BOOST.GCT (0x80550010) or RSBE01.GCT
             if (PPCFunc* fn = PPC_LOOKUP_FUNC(mem::base, blk))
             {
                 PPCContext c = *g_currentCtx;
                 c.r1.u64 = (c.r1.u32 - 0x400) & ~0xFu;
                 c.r15.u64 = blk;
                 c.r4.u64 = len;
+                c.r31.u64 = 0x80000000; // codehandler base (blocks use 0x17F0(r31) / 0x17F4(r31))
                 c.lr = 0;
                 fn(c, mem::base);
                 return c.r15.u32 + c.r4.u32;
@@ -280,11 +281,13 @@ namespace
             case 0x00:
                 if (exec) for (uint32_t i = 0, n = (v >> 16) + 1; i < n; i++) W8(addr + i, v);
                 break;
+            // The codehandler aligns 16/32-bit writes (rlwinm r12,r12,0,0,30 / 0,0,29): REX writes
+            // 04 at 8007935A and the console stores at 80079358.
             case 0x02:
-                if (exec) for (uint32_t i = 0, n = (v >> 16) + 1; i < n; i++) W16(addr + i * 2, v);
+                if (exec) for (uint32_t i = 0, n = (v >> 16) + 1; i < n; i++) W16((addr & ~1u) + i * 2, v);
                 break;
             case 0x04:
-                if (exec) W32(addr, v);
+                if (exec) W32(addr & ~3u, v);
                 break;
             case 0x06:
                 if (exec) for (uint32_t i = 0; i < v; i++) W8(addr + i, mem::base[pc + i]);

@@ -7,28 +7,56 @@ in shape, so prelink --gecko splices it the same way (record line "S <site> <tra
 Replace hooks: "S <site> <tramp> <b replacement>" plus the original-function stub the plugin calls
 through a pointer, "O <stub> <first insn> <b site+4>" (prelink makes it a function).
 
-python -I tools/syringe_rec.py assets/pplus.elf <mem1.bin> >> <record.txt>"""
+Other changed code words (REX: BrawlEx bx_fighter repoints table loads and patches loops in DOL
+and resident-module code when it loads) with --writes <gecko record>: "W <addr> 4 <value>" lines,
+applied to the image like Gecko writes. Skipped: addresses the Gecko record covers (its runtime-only
+writes stay runtime-only), low memory, and REX's data slot inside DOL code (ASLHelper 800B9E9C).
+
+python -I tools/syringe_rec.py assets/pplus.elf <mem1.bin> [--writes <gecko record>] >> <record.txt>"""
 import struct
 import sys
 
 MEM1, MEM1_SIZE = 0x80000000, 0x01800000
+HOMES, HOMES_SIZE = 0x82000000, 0x02000000  # runtime memory.h; PM_RAMDUMP writes <path>.home
 
 
-def elf_code(path):
+def elf_code(path, homes=False):
     d = open(path, "rb").read()
     shoff, = struct.unpack_from(">I", d, 0x20)
     shentsize, shnum = struct.unpack_from(">HH", d, 0x2E)
     out = []
     for i in range(shnum):
         _, typ, flags, addr, off, size = struct.unpack_from(">IIIIII", d, shoff + i * shentsize)
-        if typ == 1 and flags & 4 and MEM1 <= addr < MEM1 + MEM1_SIZE and size:
+        if typ == 1 and flags & 4 and size and (MEM1 <= addr < MEM1 + MEM1_SIZE or homes and HOMES <= addr < HOMES + HOMES_SIZE):
             out.append((addr, d[off:off + size]))
     return out
 
 
+def homes_hash(layout_path):
+    """Hash of every module section home (prelink checks it: baked values point into homes)."""
+    import json
+    import zlib
+    mods = json.load(open(layout_path))["modules"]
+    key = sorted((m["name"], s["index"], s["home"]) for m in mods for s in m["sections"] if s["size"])
+    return zlib.crc32(repr(key).encode())
+
+
 def main():
-    code = elf_code(sys.argv[1])
+    import os
+    home_path = sys.argv[2] + ".home"
+    home = open(home_path, "rb").read() if "--writes" in sys.argv and os.path.exists(home_path) else None
+    code = elf_code(sys.argv[1], home is not None)
     ram = open(sys.argv[2], "rb").read()
+    if home is not None:
+        print("H %08X" % homes_hash(os.path.splitext(sys.argv[1])[0] + ".layout.json"))
+    gecko_addrs = None
+    if "--writes" in sys.argv:
+        gecko_addrs = set()
+        for line in open(sys.argv[sys.argv.index("--writes") + 1]):
+            f = line.split()
+            if f and f[0] in ("W", "C2"):
+                gecko_addrs.add(int(f[1], 16) & ~3)
+    writes = []
 
     def in_code(a):
         return any(b <= a < b + len(x) for b, x in code)
@@ -37,6 +65,8 @@ def main():
         return in_code(a) or 0x82000000 <= a < 0x83000000  # module homes (plugins' text)
 
     def word(a):
+        if home is not None and HOMES <= a < HOMES + HOMES_SIZE:
+            return struct.unpack_from(">I", home, a - HOMES)[0]
         return struct.unpack_from(">I", ram, a - MEM1)[0]
 
     hooks = other = 0
@@ -51,6 +81,8 @@ def main():
             tramp = (site + d) & 0xFFFFFFFF
             if w >> 26 != 18 or w & 3 or in_code(tramp) or not MEM1 <= tramp < MEM1 + MEM1_SIZE:
                 other += 1
+                if gecko_addrs is not None and site >= 0x80004000 and site not in gecko_addrs                         and not 0x800B9E9C <= site < 0x800B9EA4:
+                    writes.append((site, w))
                 continue
             first = word(tramp)
             fd = first & 0x03FFFFFC
@@ -81,7 +113,35 @@ def main():
                 continue
             print("S %08X %08X %s" % (site, tramp, " ".join("%08X" % x for x in words)))
             hooks += 1
-    print(f"syringe: {hooks} hooks, {other} other changed code words", file=sys.stderr)
+    # A rewritten `lis rX,hi; ... addi rX,rX,lo` feeding `lwzx; mtctr; bctr` repoints a jump table
+    # (REX BrawlEx: sora_melee 80896E08 -> its own table in bx_fighter data, filled at run time): bake the
+    # entries (while they stay near the bctr) so prelink can size the table and label the targets.
+    wmap = dict(writes)
+    tables = 0
+    for site, w in writes:
+        if w >> 26 != 14:  # addi
+            continue
+        rx = (w >> 21) & 31
+        if (w >> 16) & 31 != rx:
+            continue
+        hi = next((wmap[site - 4 * k] for k in range(1, 4) if site - 4 * k in wmap
+                   and wmap[site - 4 * k] >> 26 == 15 and (wmap[site - 4 * k] >> 21) & 31 == rx), None)
+        bctr = next((site + 4 * k for k in range(1, 6) if word(site + 4 * k) == 0x4E800420), None)
+        if hi is None or bctr is None:
+            continue
+        lo = w & 0xFFFF
+        tbase = ((hi & 0xFFFF) << 16) + (lo - 0x10000 if lo & 0x8000 else lo) & 0xFFFFFFFF
+        if not (HOMES <= tbase < HOMES + HOMES_SIZE and home is not None or MEM1 <= tbase < MEM1 + MEM1_SIZE):
+            continue
+        n = 0
+        while n < 0x400 and abs(word(tbase + 4 * n) - bctr) < 0x10000:
+            print("W %08X 4 %08X" % (tbase + 4 * n, word(tbase + 4 * n)))
+            n += 1
+        print(f"# jump table {tbase:08X} for bctr {bctr:08X}: {n} entries", file=sys.stderr)
+        tables += 1
+    for site, w in writes:
+        print("W %08X 4 %08X" % (site, w))
+    print(f"syringe: {hooks} hooks, {other} other changed code words ({len(writes)} written as W)", file=sys.stderr)
 
 
 if __name__ == "__main__":
