@@ -631,6 +631,8 @@ inline void ppc_psq_write(uint8_t* base, uint32_t ea, uint32_t type, float m, do
 // A bctrl came back with another lr (a callee jumped back into a body, or lr got clobbered): runtime
 // hook, cold path (PM_LR_LOG=1 logs the call site).
 extern "C" void PpcLrMismatch(PPCContext& ctx, uint32_t site);
+// A runtime-patched code word (prelink toggles) held a version the recompile does not know.
+extern "C" void PpcToggleMiss(uint32_t site, uint32_t word);
 extern "C" void PpcWgpipeWrite8(uint8_t v);
 extern "C" void PpcWgpipeWrite16(uint16_t v);
 extern "C" void PpcWgpipeWrite32(uint32_t v);

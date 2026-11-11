@@ -12,7 +12,7 @@ and resident-module code when it loads) with --writes <gecko record>: "W <addr> 
 applied to the image like Gecko writes. Skipped: addresses the Gecko record covers (its runtime-only
 writes stay runtime-only), low memory, and REX's data slot inside DOL code (ASLHelper 800B9E9C).
 
-python -I tools/syringe_rec.py assets/pplus.elf <mem1.bin> [--writes <gecko record>] >> <record.txt>"""
+python -I tools/syringe_rec.py assets/pplus.elf <mem1.bin> [--writes <gecko record> [--merge <old record>]] > <record.txt>"""
 import struct
 import sys
 
@@ -62,7 +62,11 @@ def main():
         return any(b <= a < b + len(x) for b, x in code)
 
     def in_code_or_home(a):
-        return in_code(a) or 0x82000000 <= a < 0x83000000  # module homes (plugins' text)
+        # module homes (plugins' text); a branch from the heap to a plugin home >32 MB away wrapped
+        # (REX plugins at 0x83F0xxxx): prelink makes it absolute.
+        if a < MEM1:
+            a += 0x04000000
+        return in_code(a) or HOMES <= a < HOMES + HOMES_SIZE
 
     def word(a):
         if home is not None and HOMES <= a < HOMES + HOMES_SIZE:
@@ -116,6 +120,13 @@ def main():
     # A rewritten `lis rX,hi; ... addi rX,rX,lo` feeding `lwzx; mtctr; bctr` repoints a jump table
     # (REX BrawlEx: sora_melee 80896E08 -> its own table in bx_fighter data, filled at run time): bake the
     # entries (while they stay near the bctr) so prelink can size the table and label the targets.
+    # --merge <old record>: the old record wins where both have a word (a module relinked from disc
+    # shows vanilla words again until its patcher runs: REX sora_melee at match load).
+    old_w = []
+    if "--merge" in sys.argv:
+        old_w = [x.rstrip() for x in open(sys.argv[sys.argv.index("--merge") + 1]) if x.startswith("W ")]
+        old_sites = {int(x.split()[1], 16) for x in old_w}
+        writes = [(a, v) for a, v in writes if a not in old_sites]
     wmap = dict(writes)
     tables = 0
     for site, w in writes:
@@ -141,6 +152,11 @@ def main():
         tables += 1
     for site, w in writes:
         print("W %08X 4 %08X" % (site, w))
+    # Writes already baked into this image no longer show in the diff: keep the old record's.
+    for line in old_w:
+        print(line)
+    if old_w:
+        print(f"syringe: {len(old_w)} W lines kept from the old record", file=sys.stderr)
     print(f"syringe: {hooks} hooks, {other} other changed code words ({len(writes)} written as W)", file=sys.stderr)
 
 

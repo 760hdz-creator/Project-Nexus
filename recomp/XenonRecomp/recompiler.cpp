@@ -3159,6 +3159,15 @@ bool Recompiler::Recompile(const Function& fn)
         const uint32_t w = ByteSwap(*(uint32_t*)((char*)data + addr - base));
         if ((w >> 26) == 15 && ((w >> 16) & 31) == 0 && (w & 0xFFFF) == 0xCC01)
             wgpipeRegs[(w >> 21) & 31] = true;
+        // Inlined splice blocks draw too (REX Gecko on-screen text writes the FIFO directly).
+        auto sp = config.splices.find(uint32_t(addr));
+        if (sp != config.splices.end())
+            for (uint32_t sw : sp->second.words)
+            {
+                const uint32_t x = ByteSwap(sw);
+                if ((x >> 26) == 15 && ((x >> 16) & 31) == 0 && (x & 0xFFFF) == 0xCC01)
+                    wgpipeRegs[(x >> 21) & 31] = true;
+            }
     }
 
     for (size_t addr = base; addr < end; addr += 4)
@@ -3328,6 +3337,51 @@ bool Recompiler::Recompile(const Function& fn)
             if (!EmitSplice(fn, base, end, splice->second, switchTable, localVariables, csrState))
                 allRecompiled = false;
             base += 4; // the site instruction itself is replaced by the branch to the block
+            ++data;
+            continue;
+        }
+
+        // Code other modules patch at run time and may restore (REX BrawlEx: sora_melee patched on
+        // CSS entry, vanilla again in a match; each EX fighter's _prolog patches it its own way):
+        // every known version, picked by the word in RAM; an unknown word runs the original.
+        auto toggle = config.toggles.find(base);
+        if (toggle != config.toggles.end())
+        {
+            const uint32_t orig = ByteSwap(*data);
+            std::vector<uint32_t> alts;
+            for (uint32_t w : toggle->second)
+                if (w != orig && std::find(alts.begin(), alts.end(), w) == alts.end())
+                    alts.push_back(w);
+            println("	{{ const uint32_t tw = PPC_LOAD_U32(0x{:X});", base);
+            for (size_t v = 0; v <= alts.size(); v++)
+            {
+                const bool isOrig = v == alts.size();
+                if (isOrig)
+                    println("	{}{{ if (tw != 0x{:X}) PpcToggleMiss(0x{:X}, tw);", v ? "} else " : "", orig, base);
+                else
+                    println("	{}if (tw == 0x{:X}) {{", v ? "} else " : "", alts[v]);
+                uint32_t buf[3] = { *(data - 1), isOrig ? *data : ByteSwap(alts[v]), *(data + 1) };
+                ppc::Disassemble(&buf[1], 4, base, insn);
+                if (insn.opcode == nullptr)
+                    println("	// {:08X} (undecodable)", ByteSwap(buf[1]));
+                else
+                {
+                    if ((insn.opcode->id == PPC_INST_B || insn.opcode->id == PPC_INST_BL) && isOrig)
+                    {
+                        auto farIt = config.farBranches.find(base);
+                        if (farIt != config.farBranches.end())
+                            insn.operands[0] = farIt->second;
+                    }
+                    if (!Recompile(fn, base, insn, &buf[1], switchTable, localVariables, csrState))
+                    {
+                        fmt::println("Unrecognized toggle instruction at 0x{:X}: {:08X}", base, ByteSwap(buf[1]));
+                        allRecompiled = false;
+                    }
+                }
+                csrState = CSRState::Unknown;
+            }
+            println("	}} }}");
+            base += 4;
             ++data;
             continue;
         }

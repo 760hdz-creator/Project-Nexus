@@ -193,6 +193,89 @@ def module_data_splices(modules, splices):
     return found
 
 
+def module_self_patches(dol, modules):
+    """REX/BrawlEx fighter modules patch code in their _prolog from a table in their own data:
+    r6 = [T] (the module's fighter kind, static), entries from T+0x20 (16 bytes: dst, src, u16 esz,
+    u16 count, u32 type): type 0xD8A copies `count` bytes src -> dst + esz*r6; a final 0x1D8A
+    stores halfword r6 at each of `count` addresses listed at src. The routine is found by its
+    `cmpwi r3,0xD8A` and the table by its `lis r8 / addi r8` (both relocated). Writes into the
+    module's own sections are applied (the prolog repeats them at run time). Returns the aligned
+    code words it changes in other modules / the DOL: [(address, new word)], the recompiler emits
+    those per RAM (each EX fighter patches the shared sora_melee its own way)."""
+    spans = [(s["addr"], s["data"], s.get("code", False)) for s in dol["sections"]]
+    for r in modules.values():
+        spans += [(s["home"], s["data"], s["exec"]) for s in r["sections"] if s["size"] and not s["bss"]]
+
+    def find(a):
+        for b, d, x in spans:
+            if b <= a < b + len(d):
+                return d, a - b, x
+        return None, 0, False
+
+    def rd(a, n=4):
+        d, o, _ = find(a)
+        return int.from_bytes(d[o:o + n], "big") if d is not None else None
+
+    foreign = []  # (aligned address, new word); several per address (one per fighter module)
+    found = 0
+    for rel in modules.values():
+        own = [(s["home"], s["home"] + s["size"]) for s in rel["sections"] if s["size"] and not s["bss"]]
+        for s in rel["sections"]:
+            if not (s["size"] and s["exec"] and not s["bss"]):
+                continue
+            d = s["data"]
+            for o in range(0, len(d) - 3, 4):
+                if int.from_bytes(d[o:o + 4], "big") != 0x2C030D8A:  # cmpwi r3,0xD8A
+                    continue
+                hi = lo = None
+                for k in range(o - 4, max(o - 0x80, -1), -4):
+                    w = int.from_bytes(d[k:k + 4], "big")
+                    if lo is None and w >> 16 == 0x3908:  # addi r8,r8,lo
+                        lo = w & 0xFFFF
+                    elif lo is not None and w >> 16 == 0x3D00:  # lis r8,hi
+                        hi = w & 0xFFFF
+                        break
+                if hi is None:
+                    continue
+                t = ((hi << 16) + (lo - 0x10000 if lo & 0x8000 else lo)) & 0xFFFFFFFF
+                kind = rd(t)
+                if kind is None:
+                    continue
+                found += 1
+                writes = []  # (address, bytes)
+                fmod = {}  # this module's foreign words
+                e = t + 0x20
+                while True:
+                    typ = rd(e + 12)
+                    if typ == 0xD8A:
+                        dst, src, esz, cnt = rd(e), rd(e + 4), rd(e + 8, 2), rd(e + 10, 2)
+                        sd, so, _ = find(src)
+                        writes.append(((dst + esz * kind) & 0xFFFFFFFF, bytes(sd[so:so + cnt])))
+                        e += 16
+                        continue
+                    if typ == 0x1D8A:
+                        lst, cnt = rd(e + 4), rd(e + 10, 2)
+                        for k in range(cnt):
+                            writes.append((rd(lst + 4 * k), (kind & 0xFFFF).to_bytes(2, "big")))
+                    break
+                for a, data in writes:
+                    for i, byte in enumerate(data):
+                        x = a + i
+                        dd, oo, is_exec = find(x)
+                        if dd is None:
+                            continue
+                        if any(lo_ <= x < hi_ for lo_, hi_ in own):
+                            dd[oo] = byte  # own code/data: as the prolog leaves it
+                        elif is_exec:
+                            w = x & ~3
+                            cur = bytearray(fmod.get(w, rd(w)).to_bytes(4, "big"))
+                            cur[x - w] = byte
+                            fmod[w] = int.from_bytes(cur, "big")
+                foreign += [(w, v) for w, v in fmod.items() if v != rd(w)]
+    print(f"self-patch: {found} module patch tables, {len(foreign)} foreign code words")
+    return sorted(set(foreign))
+
+
 def same_sections(o, raw):
     """Indices of sections identical in o and raw (vanilla) when every vanilla code section is
     unchanged (same index, bytes, exec bit), else None."""
@@ -397,6 +480,7 @@ def main():
     gecko = apply_gecko(dol, modules) if "--gecko" in sys.argv else None
     if gecko is not None:
         module_data_splices(modules, gecko["splices"])
+        gecko["toggles"] += module_self_patches(dol, modules)
 
     # --- function list from decomp symbols ---
     funcs = {}
@@ -607,6 +691,19 @@ def main():
                 raise SystemExit(f"jump table {addr:08X}[{k}] -> {t:08X} not inside a function")
             jump_targets.add(t)
     jump_targets |= discovered_jumps
+    if gecko is not None:  # entries of jump tables BrawlEx swaps in (Syringe record data words)
+        tog_targets = set()
+        for a, v in gecko["toggles"]:  # branch targets of the patched versions need labels too
+            if v >> 26 == 18 and not v & 3:
+                d = v & 0x03FFFFFC
+                tog_targets.add((a + d - (0x04000000 if d & 0x02000000 else 0)) & 0xFFFFFFFF)
+            elif v >> 26 == 16 and not v & 3:
+                d = v & 0xFFFC
+                tog_targets.add((a + d - (0x10000 if d & 0x8000 else 0)) & 0xFFFFFFFF)
+        for t in gecko["sy_targets"] | tog_targets:
+            i = bisect.bisect_right(func_starts, t) - 1
+            if i >= 0 and func_starts[i] <= t < func_starts[i] + funcs[func_starts[i]]:
+                jump_targets.add(t)
     if gecko:
         jump_targets |= gecko_jumps
     # --- relocated b/bl into the middle of a function (Project+ code entering vanilla functions
@@ -730,6 +827,14 @@ def main():
                 flags = (1 if sec["exec"] else 0) | (2 if sec["bss"] else 0)
                 f.write(struct.pack(">4I", sec["index"], sec["home"], sec["size"], flags))
 
+    # Runtime-patched code words (site, patched word) the recompiler emits both ways.
+    if gecko is not None:
+        with open(out.with_suffix(".toggles.bin"), "wb") as f:
+            for e in sorted(gecko["toggles"]):
+                f.write(struct.pack(">2I", *e))
+        print(f"toggles: {len(gecko['toggles'])} runtime-patched code words")
+
+
     with open(out.with_suffix(".functions.toml"), "w") as f:
         f.write("functions = [\n")
         for a in sorted(funcs):
@@ -772,8 +877,9 @@ def apply_gecko(dol, modules):
              if s["size"] and s["exec"] and not s["bss"]]
 
     # Module data: Syringe-record writes of jump tables a module fills at run time (REX BrawlEx).
+    # Plus code at homes (REX BrawlEx patches fighter modules when they load).
     homes_data = [(s["home"], s["data"]) for r in modules.values() for s in r["sections"]
-                  if s["size"] and not s["exec"] and not s["bss"]]
+                  if s["size"] and not s["bss"] and (not s["exec"] or not r.get("fixed"))]
 
     def locate(a):
         for base, data in code + homes_data:
@@ -782,11 +888,17 @@ def apply_gecko(dol, modules):
         return None, 0
 
     writes, c2, c6 = {}, {}, {}
-    # Code words other loaded code rewrote (REX BrawlEx), from the Syringe record: same as Gecko writes.
-    lines = rec_path.read_text().splitlines()
+    # Words other loaded code rewrote at run time (REX BrawlEx), from the Syringe record "W" lines.
+    # Code: not baked; the recompiler emits both versions, picked by the word in RAM (BrawlEx patches
+    # sora_melee on CSS entry and restores it for the match). Data (jump tables BrawlEx fills):
+    # baked, entries become jump targets.
+    sy_writes = []
     if "--syringe" in sys.argv:
-        lines += [x for x in Path(sys.argv[sys.argv.index("--syringe") + 1]).read_text().splitlines() if x.startswith("W ")]
-    for line in lines:
+        for x in Path(sys.argv[sys.argv.index("--syringe") + 1]).read_text().splitlines():
+            if x.startswith("W "):
+                f = x.split()
+                sy_writes.append((int(f[1], 16), int(f[3], 16)))
+    for line in rec_path.read_text().splitlines():
         f = line.split()
         if f[0] == "W":
             n = int(f[2])  # the codehandler aligns 16/32-bit writes (old records kept the raw address)
@@ -866,6 +978,19 @@ def apply_gecko(dol, modules):
         data, off = locate(a)
         if data is not None:
             data[off:off + 4] = (0x48000000 | ((t - a) & 0x03FFFFFC)).to_bytes(4, "big")
+    toggles, sy_targets = [], set()
+    exec_ranges = [(b, b + len(d)) for b, d in code] + [
+        (s["home"], s["home"] + s["size"]) for r in modules.values() if not r.get("fixed") for s in r["sections"]
+        if s["size"] and s["exec"] and not s["bss"]]
+    for a, v in sy_writes:
+        data, off = locate(a)
+        if data is None:
+            outside += 1
+        elif any(lo <= a < hi for lo, hi in exec_ranges):
+            toggles.append((a, v))
+        else:
+            data[off:off + 4] = v.to_bytes(4, "big")
+            sy_targets.add(v)
 
     # A C2 outside code makes a custom function at the site (P+ "HOOK @ $80003FF0" + `bla 0x3FF0`,
     # slots in DOL data/bss): it becomes a one-word function whose body is the spliced block.
@@ -1010,10 +1135,21 @@ def apply_gecko(dol, modules):
         for ct, po, a, v, off, raw in gctmod.codes(gct_dir / name)[0]:
             if ct == 0xC0:
                 c0[lbase + off + 8] = v * 8
+    # Code-list addresses a 44 code stored as pointers (record "F": REX PSA command table at
+    # 80543000, `.BA<-CmdNN` / `.BA->$80543000`), called through them: functions up to their blr.
+    for line in rec_path.read_text().splitlines():
+        f = line.split()
+        if f and f[0] == "F":
+            t = int(f[1], 16)
+            n = 1
+            while n < 0x400 and gct_words(t, n)[-1] != 0x4E800020:
+                n += 1
+            c0.setdefault(t, n * 4)
     print(f"gecko: {applied} code writes applied ({dynamic} runtime-only, {outside} outside code), "
           f"{len(c6)} C6, {len(splices)} C2 splices ({len(stubs)} custom functions), {len(c0)} C0 functions")
     return {"splices": splices, "c0": c0, "gct": bytearray(rsbe), "boost": bytearray(boost), "stubs": stubs,
             "ctr_branches": ctr_branches, "calls": calls, "code_writes": code_writes, "jumps": jumps,
+            "toggles": toggles, "sy_targets": sy_targets,
             "blocks": blocks, "embedded": embedded}
 
 

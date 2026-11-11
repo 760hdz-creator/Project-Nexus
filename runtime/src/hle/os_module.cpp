@@ -6,6 +6,7 @@
 //   - the header joins the OS module list (OS_MODULE_LIST 0x800030C8/0x800030CC)
 // No relocation happens at runtime; the heap copy of the module is never executed.
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <map>
 #include <vector>
@@ -151,6 +152,14 @@ namespace
                     memcpy(mem::Host(s.home), p.data.data(), p.data.size());
             }
         }
+
+        // PM_WATCH_MODCODE=1 (debug): write-protect home code of modules from ID 40 on (fighters,
+        // REX EX fighters) so the first runtime code patch faults with its writer's stack.
+        static const bool watchCode = std::getenv("PM_WATCH_MODCODE") != nullptr;
+        if (watchCode && id >= 40)
+            for (const auto& s : m.secs)
+                if ((s.flags & 1) && s.home >= mem::HOMES_BASE)
+                    mem::Protect((s.home + 0xFFF) & ~0xFFFu, ((s.home + s.size) & ~0xFFFu) - ((s.home + 0xFFF) & ~0xFFFu), false);
 
         // Header: absolute section table pointing at homes.
         uint32_t info = mem::Read32(hdr + H_SECTION_INFO);

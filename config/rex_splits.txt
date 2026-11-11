@@ -1,3 +1,4 @@
 # Indirect jump/call targets inside functions, seen at run time (PM_MISSING_FUNC=1). Same as P+ where the hook is shared.
 801C7484  # Gecko block 805762A8 (P+ 80574884) bctr via table at 801C75A4 (main menu BGM)
 801C80B0  # P+ hook in impl_GetSoundInfoOffset bctr (results screen)
+8087431C  # sora_melee bctrl from 8077E8F0 (match start, same as P+)

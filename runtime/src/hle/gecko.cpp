@@ -349,7 +349,12 @@ namespace
                     x |= 0x80000000; // load/store address without the 0x80 prefix (GCTRealMate ".BA->$80585520" = 44000000 00585520)
                 if (op == 0x00) { uint32_t m = R32(x); reg = add ? reg + m : m; }
                 else if (op == 0x02) reg = add ? reg + x : x;
-                else W32(x, reg);
+                else
+                {
+                    W32(x, reg);
+                    if (reg >= 0x80550000 && reg < 0x80590000) // pointer into the code lists: a called block
+                        Record(0xF0000000, reg, "F %08X", reg);
+                }
                 break;
             }
             // --- repeat / goto

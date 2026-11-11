@@ -9,6 +9,8 @@ far_branch_file_path = "../assets/rex.branches.bin"
 jump_target_file_path = "../assets/rex.jumptargets.bin"
 out_directory_path = "../generated_rex"
 splice_file_path = "../assets/rex.splices.bin"
+# Code words patched/restored at run time (Syringe record W, fighter _prolog self-patches): all versions, picked by RAM.
+toggle_file_path = "../assets/rex.toggles.bin"
 
 # Optimizations off until the recomp runs.
 skip_lr = false

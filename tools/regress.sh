@@ -10,6 +10,7 @@
 #   pplus_training  P+ CSS -> main menu -> Solo -> Training -> CSS -> stage -> match
 #   pplus_sse       P+ SSE: new file -> movie -> fight 1 to its end (mash win -> cutscene, or loss -> game
 #                   over; the CPU fight outcome varies run to run)
+#   rex_vs          REX: title -> main menu -> VS -> CSS (Ness + random CPU, often an EX fighter) -> match #2
 cd "$(dirname "$0")/.." || exit 1
 OUT="${PM_REGRESS_OUT:-regress_out}"
 mkdir -p "$OUT"
@@ -43,9 +44,10 @@ run() # name build seconds expected [env...]
     fail=1
 }
 
-CASES="${*:-vanilla_match pplus_vs pplus_training pplus_sse}"
+CASES="${*:-vanilla_match pplus_vs pplus_training pplus_sse rex_vs}"
 run vanilla_match build 70 "scMelee" PM_AUTOPRESS=1
 run pplus_vs build_pplus 280 "scMelee #2"
 run pplus_training build_pplus 100 "scMelee #1"
 run pplus_sse build_pplus 340 "\(scAdvVisual #2\|scAdvGameover #1\)"
+run rex_vs build_rex 300 "scMelee #2"
 exit $fail

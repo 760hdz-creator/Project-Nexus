@@ -95,6 +95,18 @@ void RecompilerConfig::Load(const std::string_view& configFilePath)
             fmt::println("{} Gecko C2 splices", splices.size());
         }
 
+        // pairs of big-endian u32 (site, patched word)
+        std::string togFile = main["toggle_file_path"].value_or<std::string>("");
+        if (!togFile.empty())
+        {
+            std::ifstream in(directoryPath + togFile, std::ios::binary);
+            uint32_t pair[2];
+            while (in.read(reinterpret_cast<char*>(pair), sizeof(pair)))
+                toggles[ByteSwap(pair[0])].push_back(ByteSwap(pair[1]));
+            fmt::println("{} runtime-patched code words (both versions)", toggles.size());
+        }
+
+
         if (!broadway && restGpr14Address == 0) fmt::println("ERROR: __restgprlr_14 address is unspecified");
         if (!broadway && saveGpr14Address == 0) fmt::println("ERROR: __savegprlr_14 address is unspecified");
         if (!broadway && restFpr14Address == 0) fmt::println("ERROR: __restfpr_14 address is unspecified");

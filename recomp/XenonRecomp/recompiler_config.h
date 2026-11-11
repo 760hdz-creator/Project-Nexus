@@ -64,6 +64,7 @@ struct RecompilerConfig
     std::unordered_set<uint32_t> jumpTargets; // switch jump-table entries (bctr targets)
     std::unordered_map<uint32_t, uint32_t> farBranches; // b/bl address -> target (pre-linked REL24 out of range)
     std::unordered_map<uint32_t, RecompilerSplice> splices; // site -> C2 block inlined there
+    std::unordered_map<uint32_t, std::vector<uint32_t>> toggles; // code site -> runtime-patched words (all emitted)
 
     void Load(const std::string_view& configFilePath);
 };

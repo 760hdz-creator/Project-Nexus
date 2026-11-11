@@ -145,3 +145,15 @@ extern "C" void PpcLrMismatch(PPCContext& ctx, uint32_t site)
     if (log)
         std::printf("[lr] bctrl at %08X (ctr %08X) returned with lr %08X, r1 %08X\n", site, ctx.ctr.u32, uint32_t(ctx.lr), ctx.r1.u32);
 }
+
+// Recompiler hook: a runtime-patched code word (prelink toggles) holds an unknown version; the
+// original runs. Logged once per site.
+extern "C" void PpcToggleMiss(uint32_t site, uint32_t word)
+{
+    static std::vector<uint32_t> seen;
+    for (uint32_t s : seen)
+        if (s == site)
+            return;
+    seen.push_back(site);
+    std::printf("[toggle] %08X holds unknown %08X (original runs)\n", site, word);
+}
