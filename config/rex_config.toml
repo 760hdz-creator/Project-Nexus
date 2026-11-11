@@ -1,0 +1,25 @@
+# Recompiler config: Super Smash REX image (Brawl RSBE01 Rev 2 DOL + vanilla/REX RELs, tools/prelink.py --overlay).
+# Inputs written by: python -I tools/prelink.py Disc/DATA external/brawl-decomp/config/RSBE01_02 assets/rex.elf
+# Paths are relative to this file.
+[main]
+broadway = true
+file_path = "../assets/rex.elf"
+functions_file_path = "../assets/rex.functions.toml"
+far_branch_file_path = "../assets/rex.branches.bin"
+jump_target_file_path = "../assets/rex.jumptargets.bin"
+out_directory_path = "../generated_rex"
+splice_file_path = "../assets/rex.splices.bin"
+
+# Optimizations off until the recomp runs.
+skip_lr = false
+skip_msr = false
+ctr_as_local = false
+xer_as_local = false
+reserved_as_local = false
+cr_as_local = false
+non_argument_as_local = false
+non_volatile_as_local = false
+
+invalid_instructions = [
+    { data = 0x00000000, size = 4 }, # Padding
+]

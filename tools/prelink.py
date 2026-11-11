@@ -155,6 +155,26 @@ def apply_reloc(buf, off, rtype, P, S):
         raise ValueError(f"unhandled reloc type {rtype}")
 
 
+def same_sections(o, raw):
+    """Indices of sections identical in o and raw (vanilla) when every vanilla code section is
+    unchanged (same index, bytes, exec bit), else None."""
+    a, b = parse_rel(o), parse_rel(raw)
+    sa = {x["index"]: x for x in a["sections"] if x["size"]}
+    same = set()
+    for x in b["sections"]:
+        if not x["size"]:
+            continue
+        y = sa.get(x["index"])
+        ok = y is not None and y["size"] == x["size"] and y["exec"] == x["exec"] and (
+            (x["file_off"] == 0 and y["file_off"] == 0) or
+            (x["file_off"] and y["file_off"] and raw[x["file_off"]:x["file_off"] + x["size"]] == o[y["file_off"]:y["file_off"] + y["size"]]))
+        if ok:
+            same.add(x["index"])
+        elif x["exec"]:
+            return None
+    return same
+
+
 def main():
     sys.path.insert(0, str(Path(__file__).parent))
     global relfuncs
@@ -167,31 +187,55 @@ def main():
     # (it becomes the ID's primary, which imports resolve to); other overlay RELs are extra variants
     # of an existing ID, picked at runtime by content hash. Overlay RELs have no symbols unless
     # byte-identical to vanilla: functions/switch tables come from tools/relfuncs.py.
-    overlay = Path(sys.argv[sys.argv.index("--overlay") + 1]) if "--overlay" in sys.argv else None
+    # --overlay may repeat; a later folder wins for the same file name (REX: pf/module, then the
+    # modules REX ships inside common2.pac, e.g. its modified sora_melee).
+    overlay_dirs = [Path(sys.argv[i + 1]) for i, a in enumerate(sys.argv) if a == "--overlay"]
+    # name -> (section indices byte-identical to vanilla, vanilla raw): symbols only for those.
+    partial_syms = {}
+    overlay_files = {}
+    for d in overlay_dirs:
+        for p in d.glob("*.rel"):
+            overlay_files[p.stem] = p
+    overlay = bool(overlay_dirs)
     sources = []  # (name, raw, rel_dir with symbols or None, primary)
     vanilla_names = set()
     for rel_dir in sorted((cfg / "rels").iterdir()):
         name = rel_dir.name
         vanilla_names.add(name)
         raw = (disc / "files" / "module" / f"{name}.rel").read_bytes()
-        if overlay and (overlay / f"{name}.rel").exists():
-            o = (overlay / f"{name}.rel").read_bytes()
+        if name in overlay_files:
+            o = overlay_files[name].read_bytes()
             if parse_rel(o)["id"] == parse_rel(raw)["id"]:
-                sources.append((name, o, rel_dir if o == raw else None, True))
+                same = same_sections(o, raw) if o != raw else None
+                if same is not None:
+                    partial_syms[name] = (same, raw)  # REX sora_melee: .text identical, data resized
+                sources.append((name, o, rel_dir if o == raw or same is not None else None, True))
             else:  # same name, other ID (P+ st_config): variant of that ID, vanilla stays for its own
                 sources.append((name, raw, rel_dir, True))
                 sources.append((name + "@pplus", o, None, False))
         else:
             sources.append((name, raw, rel_dir, True))
     if overlay:
-        for p in sorted(overlay.glob("*.rel")):
+        # Extra RELs are variants of an existing ID; a brand-new ID (REX BrawlEx fighters such as
+        # bx_fighter 128, ft_drluigi 137) gets its first file as the primary.
+        known_ids = {parse_rel(raw)["id"] for _, raw, _, prim in sources if prim}
+        for p in sorted(overlay_files.values(), key=lambda q: q.stem):
             if p.stem not in vanilla_names:
-                sources.append((p.stem, p.read_bytes(), None, False))
+                raw = p.read_bytes()
+                rid = parse_rel(raw)["id"]
+                sources.append((p.stem, raw, None, rid not in known_ids))
+                known_ids.add(rid)
     # --extra <dir>: RELs with module IDs of their own (Syringe sy_core.rel from P+ common2.pac,
     # pf/plugins), each the primary of its ID.
+    # Syringe plugins share IDs (REX: AsyncRSP and Physics are both 202): the first of an ID is the
+    # primary, later ones are variants picked by content hash like overlay RELs.
     if "--extra" in sys.argv:
+        extra_ids = set()
         for p in sorted(Path(sys.argv[sys.argv.index("--extra") + 1]).glob("*.rel")):
-            sources.append((p.stem, p.read_bytes(), None, True))
+            raw = p.read_bytes()
+            rid = parse_rel(raw)["id"]
+            sources.append((p.stem, raw, None, rid not in extra_ids))
+            extra_ids.add(rid)
 
     # --fixed ID=HDR:BSS,... : modules that sit at a fixed heap address on console (Project+ OverlayCommon):
     # home = console address (header + section file offset, bss at the console bss address), so
@@ -209,7 +253,13 @@ def main():
     for name, raw, rel_dir, is_primary in sources:
         rel = parse_rel(raw)
         present = [s for s in rel["sections"] if s["size"]]
-        if rel_dir is not None:
+        if rel_dir is not None and name in partial_syms:
+            vpresent = [x for x in parse_rel(partial_syms[name][1])["sections"] if x["size"]]
+            vsplit = dict(zip((x["index"] for x in vpresent), read_splits_sections(rel_dir / "splits.txt")))
+            split_secs = [vsplit.get(x["index"]) if x["index"] in vsplit and (vsplit[x["index"]][1] == "code") == x["exec"]
+                          else ((f".text{x['index']}" if x["exec"] else f".data{x['index']}"), "code" if x["exec"] else "data", SECTION_ALIGN)
+                          for x in present]
+        elif rel_dir is not None:
             split_secs = read_splits_sections(rel_dir / "splits.txt")
             if len(present) != len(split_secs):
                 raise SystemExit(f"{name}: {len(present)} non-empty sections vs {len(split_secs)} in splits")
@@ -248,6 +298,16 @@ def main():
             del modules[name]  # same sections + relocations under another file name: one copy serves both
             continue
         seen[key] = name
+    def module_symbols(rel):
+        # Decomp symbols of a module; for a partial match (overlay with unchanged code, resized
+        # data) only those in sections byte-identical to vanilla.
+        syms = read_symbols(rel["rel_dir"] / "symbols.txt")
+        if rel["name"] not in partial_syms:
+            return syms
+        same = partial_syms[rel["name"]][0]
+        idx = {x["name"]: x["index"] for x in rel["sections"] if x["size"]}
+        return [x for x in syms if idx.get(x["section"]) in same]
+
     by_index = {name: {s["index"]: s for s in m["sections"] if s["size"]} for name, m in modules.items()}
 
     # --- apply relocations ---
@@ -269,7 +329,7 @@ def main():
                     pos = 0
                     continue
                 pos += roff
-                if rtype == R_DOLPHIN_NOP:
+                if rtype == R_DOLPHIN_NOP or rtype == 0:  # 0 = R_PPC_NONE (REX ft_navarre has one)
                     continue
                 if imp_mid == 0:
                     S = addend
@@ -277,6 +337,8 @@ def main():
                     target = mid if imp_mid == rel["id"] else primary.get(imp_mid)
                     if target is None:
                         raise SystemExit(f"{rel['name']} imports unknown module {imp_mid}")
+                    if rsec not in by_index[target]:
+                        raise SystemExit(f"{rel['name']} -> {modules[target]['name']} (id {imp_mid}): reloc type {rtype} into empty/missing section {rsec}, addend {addend:#x}")
                     S = by_index[target][rsec]["home"] + addend
                 if sec["bss"]:
                     raise SystemExit(f"{rel['name']}: relocation into bss")
@@ -304,7 +366,7 @@ def main():
                 discovered_jumps |= {base + off for off in d["jump_targets"]}
             continue
         by_name = {s["name"]: s for s in rel["sections"] if s["size"]}
-        for s in read_symbols(rel["rel_dir"] / "symbols.txt"):
+        for s in module_symbols(rel):
             if s["type"] == "function" and s["size"]:
                 funcs[by_name[s["section"]]["home"] + s["addr"]] = s["size"]
 
@@ -418,7 +480,7 @@ def main():
         if rel["rel_dir"] is None:
             continue
         by_name = {x["name"]: x for x in rel["sections"] if x["size"]}
-        for s in read_symbols(rel["rel_dir"] / "symbols.txt"):
+        for s in module_symbols(rel):
             if s["name"].startswith("jumptable_"):
                 tables.append((by_name[s["section"]]["home"] + s["addr"], s["size"]))
 
@@ -430,7 +492,7 @@ def main():
         if rel["rel_dir"] is None:
             continue
         by_name = {x["name"]: x for x in rel["sections"] if x["size"]}
-        for s in read_symbols(rel["rel_dir"] / "symbols.txt"):
+        for s in module_symbols(rel):
             if s["section"] in by_name:
                 sym_size.setdefault(by_name[s["section"]]["home"] + s["addr"], s["size"])
     code_secs = [(sec["addr"], sec["data"]) for sec in dol["sections"] if sec["code"]]
@@ -467,9 +529,23 @@ def main():
             tbase = ((hi << 16) + (lo - 0x10000 if lo & 0x8000 else lo)) & 0xFFFFFFFF
             if tbase in known:
                 continue
-            if not sym_size.get(tbase):
-                raise SystemExit(f"switch at {sec_addr + off:08X}: table {tbase:08X} has no sized symbol")
-            tables.append((tbase, sym_size[tbase]))
+            size = sym_size.get(tbase)
+            if not size:
+                # No symbol (table in a data section a mod resized, e.g. REX sora_melee): entries
+                # run while they target the function that holds the bctr.
+                site = sec_addr + off
+                starts = sorted(funcs)
+                i = bisect.bisect_right(starts, site) - 1
+                if i < 0 or not starts[i] <= site < starts[i] + funcs[starts[i]]:
+                    raise SystemExit(f"switch at {site:08X}: table {tbase:08X} has no sized symbol")
+                f0, f1 = starts[i], starts[i] + funcs[starts[i]]
+                n = 0
+                while f0 <= (read_u32_at(tbase + n * 4) or 0) < f1:
+                    n += 1
+                if n == 0:
+                    raise SystemExit(f"switch at {site:08X}: table {tbase:08X} has no sized symbol")
+                size = n * 4
+            tables.append((tbase, size))
             known.add(tbase)
 
     jump_targets = set()

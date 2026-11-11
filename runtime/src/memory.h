@@ -11,6 +11,9 @@ namespace mem
     constexpr uint32_t HOMES_BASE = 0x82000000, HOMES_SIZE = 0x02000000; // pre-linked REL modules (P+ build: ~20 MB)
     constexpr uint32_t FUNC_TABLE_BASE = 0xA0000000;                       // PPC_FUNC_TABLE_BASE
     constexpr uint32_t LOCKED_CACHE = 0xE0000000, LOCKED_CACHE_SIZE = 0x10000;
+    // Runtime-owned guest scratch (retrace queue, exception context, SD handles, irq stack), outside
+    // the module homes (REX fills them to ~0x83F0E000).
+    constexpr uint32_t SCRATCH_BASE = 0x84000000, SCRATCH_SIZE = 0x00100000;
 
     extern uint8_t* base;
 

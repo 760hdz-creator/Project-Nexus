@@ -751,6 +751,30 @@ bool Recompiler::Recompile(
         csrState = CSRState::Unknown; // the call could change it
         break;
 
+    case PPC_INST_BLA:
+    {
+        // Absolute call (REX bx_fighter: bla 0x0000C8B8). Low effective addresses alias MEM1
+        // (0x0xxxxxxx -> 0x8xxxxxxx), as in Gecko splices.
+        uint32_t target = insn.operands[0];
+        if (target < 0x01800000)
+            target |= 0x80000000;
+        if (!config.skipLr)
+            println("	ctx.lr = 0x{:X};", base + 4);
+        printFunctionCall(target);
+        csrState = CSRState::Unknown;
+        break;
+    }
+
+    case PPC_INST_BA:
+    {
+        uint32_t target = insn.operands[0];
+        if (target < 0x01800000)
+            target |= 0x80000000;
+        printFunctionCall(target);
+        println("	return;");
+        break;
+    }
+
     case PPC_INST_BLE:
         printConditionalBranch(true, "gt");
         break;
@@ -955,6 +979,11 @@ bool Recompiler::Recompile(
     case PPC_INST_FCTIDZ:
         printSetFlushMode(false);
         println("\t{}.s64 = ({}.f64 > double(LLONG_MAX)) ? LLONG_MAX : simde_mm_cvttsd_si64(simde_mm_load_sd(&{}.f64));", f(insn.operands[0]), f(insn.operands[1]), f(insn.operands[1]));
+        break;
+
+    case PPC_INST_FCTIW: // round to nearest (FPSCR RN is never changed by the game); REX ft_bayonetta
+        printSetFlushMode(false);
+        println("\t{}.s64 = int32_t(std::clamp(std::nearbyint({}.f64), -2147483648.0, 2147483647.0));", f(insn.operands[0]), f(insn.operands[1]));
         break;
 
     case PPC_INST_FCTIWZ:
@@ -3161,7 +3190,20 @@ bool Recompiler::Recompile(const Function& fn)
             {
                 uint32_t w = ByteSwap(sp.words[k]), at = sp.block + uint32_t(k) * 4;
                 if (w & 2)
-                    continue; // absolute (ba/bla/bca): a game address
+                {
+                    // absolute (ba/bla/bca): a game address, 0x0xxxxxxx aliasing 0x8xxxxxxx. A ba back
+                    // into the host function (REX 80043DD8: ba 0x43DF4) is emitted as a local goto.
+                    if (PPC_OP(w) == PPC_OP_B && !(w & 1))
+                    {
+                        uint32_t t = uint32_t(PPC_BI(w)) & 0x03FFFFFC;
+                        if (t & 0x02000000)
+                            t |= 0xFC000000;
+                        if (t < 0x01800000)
+                            t |= 0x80000000;
+                        labels.emplace(t);
+                    }
+                    continue;
+                }
                 if (PPC_OP(w) == PPC_OP_B)
                 {
                     labels.emplace(at + PPC_BI(w));
@@ -3581,7 +3623,13 @@ void Recompiler::SaveCurrentOutData(const std::string_view& name)
 
         if (shouldWrite)
         {
+            std::filesystem::create_directories(std::filesystem::path(filePath).parent_path());
             f = fopen(filePath.c_str(), "wb");
+            if (!f)
+            {
+                fprintf(stderr, "ERROR: cannot write %s\n", filePath.c_str());
+                std::exit(1);
+            }
             fwrite(out.data(), 1, out.size(), f);
             fclose(f);
         }

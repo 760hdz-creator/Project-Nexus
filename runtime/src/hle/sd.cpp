@@ -21,6 +21,7 @@
 #include "ppc_recomp_shared.h"
 #include "brawl_symbols.h"
 #include "../memory.h"
+#include "../mod_paths.h"
 
 namespace fs = std::filesystem;
 extern fs::path g_root;
@@ -28,8 +29,8 @@ extern fs::path g_root;
 namespace
 {
     // Handles are guest structs (P+ ReplacementSoundbankEngine reads the length at [[h+8]+0x264]),
-    // in the free top of the homes region: h + 0x40 is the inner object.
-    constexpr uint32_t HANDLE_BASE = 0x83F00000, HANDLE_SIZE = 0x400, HANDLE_COUNT = 256;
+    // in the runtime scratch page (mem::SCRATCH_BASE): h + 0x40 is the inner object.
+    constexpr uint32_t HANDLE_BASE = 0x84010000, HANDLE_SIZE = 0x400, HANDLE_COUNT = 256;
     std::map<uint32_t, FILE*> files;
     const bool logSd = std::getenv("PM_SD_LOG") != nullptr;
 
@@ -42,9 +43,7 @@ namespace
             p = p.substr(2);
         while (!p.empty() && (p[0] == '/' || p[0] == '\\'))
             p = p.substr(1);
-        const char* env = std::getenv("PM_SD_DIR");
-        fs::path root = env ? fs::path(env) : g_root / "Project+.v3.2.1.Wii" / "Project+ v3.2.1 (Wii)";
-        return root / fs::path(p).make_preferred();
+        return modpaths::SdRoot() / fs::path(p).make_preferred();
     }
 }
 

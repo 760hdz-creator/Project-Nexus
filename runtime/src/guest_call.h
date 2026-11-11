@@ -4,8 +4,8 @@
 #include "ppc_recomp_shared.h"
 
 // Interrupt-time guest calls (VI/AX/DVD/alarm callbacks) run on their own guest stack at the
-// top of the module-home region (unused above 0x82F23000).
-constexpr uint32_t GUEST_IRQ_STACK_TOP = 0x82FFFF00;
+// top of the runtime scratch page (mem::SCRATCH_BASE 0x84000000 + 1 MB; grows down to ~0x84050000).
+constexpr uint32_t GUEST_IRQ_STACK_TOP = 0x840FFF00;
 
 extern PPCContext* g_currentCtx; // context of the guest thread that is running
 

@@ -128,6 +128,10 @@ namespace
                 if (where != s.home)
                 {
                     std::fprintf(stderr, "OSLink: FATAL module %u section %u loaded at %08X, pre-linked for %08X\n", id, s.index, where, s.home);
+                    for (uint32_t i = 0; i < n; i++)
+                        std::fprintf(stderr, "  section %u: RAM table %08X size %08X\n", i, mem::Read32(hdr + inf + i * 8), mem::Read32(hdr + inf + i * 8 + 4));
+                    for (const auto& t : m.secs)
+                        std::fprintf(stderr, "  pre-linked section %u home %08X size %08X\n", t.index, t.home, t.size);
                     std::abort();
                 }
             }

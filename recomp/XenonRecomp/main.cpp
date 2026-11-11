@@ -1,7 +1,23 @@
 #include "pch.h"
 #include "test_recompiler.h"
 
+static int Run(int argc, char* argv[]);
+
+// Report uncaught exceptions (toml parse errors, bad_alloc) instead of a silent fail-fast exit.
 int main(int argc, char* argv[])
+{
+    try
+    {
+        return Run(argc, argv);
+    }
+    catch (const std::exception& e)
+    {
+        fprintf(stderr, "XenonRecomp: uncaught exception: %s\n", e.what());
+        return 2;
+    }
+}
+
+static int Run(int argc, char* argv[])
 {
 #ifndef XENON_RECOMP_CONFIG_FILE_PATH
     if (argc < 3)

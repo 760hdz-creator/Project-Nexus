@@ -9,9 +9,15 @@ set(PM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(RECOMP_ROOT "${PM_ROOT}/recomp")
 # PM_PPLUS=ON: Project+ build (assets/pplus.*, generated_pplus/ from config/pplus_config.toml).
 option(PM_PPLUS "Build the Project+ image" OFF)
-if(PM_PPLUS)
+# PM_REX=ON: Super Smash REX (Project+ based; same mod runtime, assets/rex.*, generated_rex/).
+option(PM_REX "Build the Super Smash REX image" OFF)
+if(PM_REX)
+    set(GENERATED "${PM_ROOT}/generated_rex")
+    add_compile_definitions(PM_IMAGE="rex" PM_PPLUS=1 PM_REX=1 PM_MOD_DIR="rex_")
+    add_compile_definitions("PM_MOD_SD=\"REX Release 0\\xC2\\xBD Hotfix 1 - Wii/REX Release 0\\xC2\\xBD Hotfix 1 - Wii\"") # 0½, UTF-8
+elseif(PM_PPLUS)
     set(GENERATED "${PM_ROOT}/generated_pplus")
-    add_compile_definitions(PM_IMAGE="pplus" PM_PPLUS=1)
+    add_compile_definitions(PM_IMAGE="pplus" PM_PPLUS=1 PM_MOD_DIR="Project+" "PM_MOD_SD=\"Project+.v3.2.1.Wii/Project+ v3.2.1 (Wii)\"")
 else()
     set(GENERATED "${PM_ROOT}/generated")
     add_compile_definitions(PM_IMAGE="brawl")

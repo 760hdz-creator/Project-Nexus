@@ -72,6 +72,7 @@ namespace mem
             && Commit(HOMES_BASE, HOMES_SIZE)
             && Commit(FUNC_TABLE_BASE, funcTableSize)
             && Commit(LOCKED_CACHE, LOCKED_CACHE_SIZE)
+            && Commit(SCRATCH_BASE, SCRATCH_SIZE)
             // Hardware register window as plain RAM: SDK code that is not HLE'd reads 0 instead of
             // faulting. Real behaviour lives in the HLE layer (VI/DVD/IOS/AX/SI by function name).
             // The whole 0xCC000000-0xCDFFFFFF window: on console a stray uncached pointer there does

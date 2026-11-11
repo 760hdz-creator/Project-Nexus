@@ -31,6 +31,7 @@
 #include "../guest_call.h"
 #include "brawl_symbols.h"
 #include "../memory.h"
+#include "../mod_paths.h"
 
 namespace fs = std::filesystem;
 extern fs::path g_root;
@@ -166,9 +167,7 @@ namespace
 
     fs::path GctDir()
     {
-        const char* env = std::getenv("PM_PF_DIR");
-        fs::path pf = env ? fs::path(env) : g_root / "Project+.v3.2.1.Wii" / "Project+ v3.2.1 (Wii)" / "Project+" / "pf";
-        return pf.parent_path();
+        return modpaths::Pf().parent_path();
     }
 
     void EnsureLoaded()
@@ -495,8 +494,22 @@ PPC_FUNC(sub_800018A8) { GuestCodehandler(ctx, base); }
 
 namespace gecko
 {
-    void Install() { PPC_LOOKUP_FUNC(mem::base, CODEHANDLER) = sub_800018A8; }
-    void OnRetraceHookSlot() { if (mem::Read32(VI_SLOT) == BranchTo(VI_SLOT, CODEHANDLER)) Run("vbi"); }
+    // The table slot exists once prelink --gecko adds the low code range (0x80001800); a first
+    // bootstrap run (no Gecko record yet, code from 0x80004000) runs the engine from the hook slots only.
+    void Install()
+    {
+        if (CODEHANDLER >= PPC_CODE_BASE)
+            PPC_LOOKUP_FUNC(mem::base, CODEHANDLER) = sub_800018A8;
+    }
+    void OnRetraceHookSlot()
+    {
+        // Bootstrap build (no baked boot hook calls the codehandler yet): start the engine on the
+        // first retrace; loading presets the VI slot, so it then runs every frame and records.
+        if (!loaded && CODEHANDLER < PPC_CODE_BASE)
+            Run("boot");
+        if (mem::Read32(VI_SLOT) == BranchTo(VI_SLOT, CODEHANDLER))
+            Run("vbi");
+    }
     void OnAxHookSlot() { if (mem::Read32(AX_SLOT) == BranchTo(AX_SLOT, CODEHANDLER)) Run("ax"); }
 
 }

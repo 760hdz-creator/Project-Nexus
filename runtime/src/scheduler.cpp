@@ -30,8 +30,8 @@ constexpr uint32_t T_STATE = 0x2C8, T_PRIORITY = 0x2D0, T_QUEUE = 0x2DC, T_NEXT 
 constexpr uint16_t STATE_READY = 1, STATE_RUNNING = 2;
 // OSContext fields
 constexpr uint32_t C_GPR = 0x0, C_LR = 0x84, C_SRR0 = 0x198, C_SRR1 = 0x19C, C_GQR = 0x1A4;
-// Our own guest scratch area (top of the module-home region, below the irq stack).
-constexpr uint32_t G_RETRACE_QUEUE = 0x82FE0000, G_EXC_CONTEXT = 0x82FE0100;
+// Our own guest scratch area (mem::SCRATCH_BASE page, below the SD handles and the irq stack).
+constexpr uint32_t G_RETRACE_QUEUE = 0x84000000, G_EXC_CONTEXT = 0x84000100;
 
 namespace
 {

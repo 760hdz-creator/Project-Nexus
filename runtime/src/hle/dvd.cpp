@@ -18,6 +18,7 @@
 #include "brawl_symbols.h"
 #include "../guest_call.h"
 #include "../memory.h"
+#include "../mod_paths.h"
 #include "../scheduler.h"
 
 namespace fs = std::filesystem;
@@ -71,8 +72,7 @@ namespace
 
     void BuildPfMap()
     {
-        const char* env = std::getenv("PM_PF_DIR");
-        fs::path dir = env ? fs::path(env) : g_root / "Project+.v3.2.1.Wii" / "Project+ v3.2.1 (Wii)" / "Project+" / "pf";
+        fs::path dir = modpaths::Pf();
         std::error_code ec;
         uint64_t off = PF_BYTE_BASE;
         for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
