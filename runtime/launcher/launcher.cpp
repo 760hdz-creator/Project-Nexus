@@ -2,8 +2,7 @@
 // SDL3 + Dear ImGui (both from the Aurora build). The game's stdout/stderr go to logs/<id>.log;
 // while it runs the launcher hides, and it comes back when the game closes (with the exit code
 // if it crashed). Settings persist in launcher.ini next to the repo root. Background art:
-// runtime/res/launcher_bg.jpg (local, not in git), else runtime/res/launcher_default.jpg (original,
-// tools/gen_launcher_art.py).
+// runtime/res/launcher_bg.jpg (local, not in git); without it the panel is plain.
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include "imgui.h"
@@ -224,12 +223,8 @@ namespace
     void LoadArt(SDL_Renderer* r, int targetH)
     {
         fs::path path;
-        // Local art (launcher_bg.jpg, gitignored) wins over the committed original default
-        // (launcher_default.jpg, tools/gen_launcher_art.py).
-        fs::path base = fs::u8path(SDL_GetBasePath() ? SDL_GetBasePath() : ".");
-        for (fs::path p : { root / "runtime" / "res" / "launcher_bg.jpg", base / "launcher_bg.jpg",
-                            root / "runtime" / "res" / "launcher_default.jpg", base / "launcher_default.jpg" })
-            if (path.empty() && fs::exists(p))
+        for (fs::path p : { root / "runtime" / "res" / "launcher_bg.jpg", fs::u8path(SDL_GetBasePath() ? SDL_GetBasePath() : ".") / "launcher_bg.jpg" })
+            if (fs::exists(p))
                 path = p;
         if (path.empty())
             return;
