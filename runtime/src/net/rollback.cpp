@@ -121,9 +121,13 @@ const Range kAdd[] = {
 // gfApplication's retrace count (VI post-retrace callback), gfFrameBuffer time stamps (+0x40..+0x77).
 // Kept through a rewind and left out of hashes. 8062314C (System heap, vanilla): a sound value (r4 0x2C2) that
 // sora_melee fn_27_110540 copies from the Sound heap (out of the set, differs per instance), 2026-11-12.
-const Range kExcludeWords[] = { { 0x805B5014, 0x4 }, { 0x805B5070, 0x38 },
-#if !defined(PM_PPLUS) && !defined(PM_REX)
-    { 0x8062314C, 0x4 },
+// REX (2026-11-12): its neighbours are the only diffs at its DESYNCs too (80623148 0001931C vs 0001920F,
+// 80623150 0000FC0F vs 0000F017): a 4-word array of sound handle ids (counter << 8 | slot) from the Sound
+// heap's id counter, which re-simulated frames advance. Whole array, all builds, until the sound heaps step.
+// 935F0938 (P+ code variables, seen in REX: 0001711F vs 0001771E): another handle id of that form.
+const Range kExcludeWords[] = { { 0x805B5014, 0x4 }, { 0x805B5070, 0x38 }, { 0x80623148, 0x10 },
+#ifdef PM_PPLUS
+    { 0x935F0938, 0x4 },
 #endif
 };
 const Range kExclude[] = { { 0x804A3E90, 0x578 }, { 0x80611F40, 0x20 }, { 0x805B7660, 0x20 }, { 0x805B5034, 0x20 },
@@ -656,6 +660,11 @@ void SessionStop()
 void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out, bool startSync)
 {
     BuildSet(startSync);
+    // Desync checksums leave the Tmp heap out (still rewound): per-frame scratch whose struct copies carry
+    // stale stack bytes (8105DBCC vanilla, 8105C38C REX) that can differ two checkpoints in a row, then heal.
+    uint32_t tmpLo = 0, tmpSize = 0;
+    if (auto t = g_heaps.find("Tmp"); !startSync && t != g_heaps.end())
+        tmpLo = t->second.first, tmpSize = t->second.second - t->second.first;
     std::vector<uint8_t> page(kPage);
     for (uint32_t i = 0; i < 0x40000u; ++i)
     {
@@ -664,7 +673,7 @@ void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out, bool startSync)
             continue;
         std::memcpy(page.data(), Host(guest), kPage);
         for (uint32_t b = 0; b < kPage; ++b)
-            if (!g_set[(ofs + b) >> kGranuleShift] || ExcludedWord(guest + b))
+            if (!g_set[(ofs + b) >> kGranuleShift] || ExcludedWord(guest + b) || guest + b - tmpLo < tmpSize)
                 page[b] = 0;
         out.push_back({ guest, Fnv(page.data(), kPage) });
     }

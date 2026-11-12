@@ -12,6 +12,8 @@
 //   e.g. scSelctCharacter@60:A; load timing then does not shift the script.
 //   "<scene>#<n>@..." applies only on the n-th visit of that scene (1-based).
 //   "P<n>/..." drives port n (1-4) instead of port 1, e.g. P2/scSelctCharacter@100:A.
+//   Token DUMP: at the entry's first read, write MEM1 to <PM_RAMDUMP>.<n> (n = 1, 2, ... in dump order),
+//   e.g. to find a menu cursor by diffing dumps taken on different tiles.
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -31,6 +33,7 @@
 struct HostPADStatus { uint16_t button; int8_t stickX, stickY, substickX, substickY; uint8_t triggerL, triggerR, analogA, analogB; int8_t err; uint32_t extButton; };
 static_assert(sizeof(HostPADStatus) == 16);
 bool PmPadReadAurora(void* status4);
+void PmDumpMem1(); // main.cpp
 namespace gxbridge { uint64_t Frames(); }
 
 namespace
@@ -44,7 +47,7 @@ namespace
     bool autoPress = std::getenv("PM_AUTOPRESS") != nullptr;
     uint32_t readCount = 0;
 
-    struct ScriptEntry { std::string scene; uint32_t visit; uint32_t from, to; uint16_t buttons; int8_t sx, sy; bool stick; int port; };
+    struct ScriptEntry { std::string scene; uint32_t visit; uint32_t from, to; uint16_t buttons; int8_t sx, sy; bool stick; bool dump; int port; };
     std::string curScene;
     uint32_t sceneStart = 0;
     uint32_t sceneVisit = 0;
@@ -98,6 +101,8 @@ namespace
                 static const struct { const char* n; uint16_t b; } names[] = {
                     { "A", PAD_A }, { "B", PAD_B }, { "X", PAD_X }, { "Y", PAD_Y }, { "Z", PAD_Z }, { "L", PAD_L }, { "R", PAD_R },
                     { "START", PAD_START }, { "UP", PAD_UP }, { "DOWN", PAD_DOWN }, { "LEFT", PAD_LEFT }, { "RIGHT", PAD_RIGHT } };
+                if (t == "DUMP")
+                    s.dump = true;
                 if (t.size() > 2 && t[0] == 'S' && (t[1] == 'X' || t[1] == 'Y'))
                 {
                     (t[1] == 'X' ? s.sx : s.sy) = int8_t(std::atoi(t.c_str() + 2));
@@ -186,6 +191,8 @@ namespace
                 if (!e.scene.empty() && (e.scene != curScene || (e.visit && e.visit != sceneVisit)))
                     continue;
                 uint32_t t = e.scene.empty() ? readCount : readCount - sceneStart;
+                if (e.dump && t == e.from)
+                    PmDumpMem1();
                 if (t >= e.from && t <= e.to)
                 {
                     buttons |= e.buttons;
@@ -292,7 +299,7 @@ PPC_FUNC(sub_80215C54) { ctx.r3.u64 = 1; }   // PADReset(mask)
 PPC_FUNC(sub_802162A4) {}                     // PADControlMotor(chan, cmd)
 
 // PADRead(PADStatus status[4])
-// In-game Online menu (net/online_overlay.cpp). Vanilla main menu: the top-level cursor is at 815313A0
+// In-game Online menu (net/online_overlay.cpp; P+ "Play Online" tile too, see below). Vanilla main menu: the top-level cursor is at 815313A0
 // (mirrored at 815250C0): 0 Group, 1 Solo, 2 Nintendo Wi-Fi Connection (found by RAM diffs, 2026-11-12). A on the
 // Wi-Fi tile opens our overlay instead of the game's WFC flow; while the overlay is open every port reads
 // neutral (its widgets take the pad through SDL/ImGui).
@@ -301,11 +308,17 @@ static void OnlineMenuPads(uint32_t s)
 {
     static bool prevA = false;
     const bool a = (mem::Read16(s) & PAD_A) != 0;
-#if !defined(PM_PPLUS) && !defined(PM_REX)
-    if (a && !prevA && !online::Open() && curScene == "muMenuMain" && mem::Read32(0x815313A0) == 2 &&
-        mem::Read32(0x815250C0) == 2)
-        online::OpenMenu();
+#if defined(PM_PPLUS)
+    // P+ top menu: 0 Versus, 1 Solo, 2 Play Online, 3 Vault, 4 Options, 5 Data; cursor 81531020, the word at
+    // 8153105C holds cursor + 1 (RAM diffs, 2026-11-12). REX uses the same words but has no online tile.
+    const bool onWifi = mem::Read32(0x81531020) == 2 && mem::Read32(0x8153105C) == 3;
+#elif !defined(PM_REX)
+    const bool onWifi = mem::Read32(0x815313A0) == 2 && mem::Read32(0x815250C0) == 2;
+#else
+    const bool onWifi = false; // REX: no online tile; the launcher's Online panel arms the session
 #endif
+    if (a && !prevA && !online::Open() && curScene == "muMenuMain" && onWifi)
+        online::OpenMenu();
     prevA = a;
     // Neutral while the overlay is open and after it closes until every button is up (the B/Esc that closed
     // it, or the A on "Start match", must not reach the menu as a fresh press).

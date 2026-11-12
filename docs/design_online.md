@@ -210,3 +210,23 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   session barrier.
 - Tests: `RELAY=1 sh tools/net_test.sh` runs both games through two pm_net relays with a TCP peer link (the
   Steam path with the link swapped). The real Steam hop needs two PCs/accounts: not tested yet.
+
+## Project+ and REX sessions (2026-11-12)
+- Menu cursor (RAM diffs with the script token `DUMP`, hle/pad.cpp: MEM1 to `<PM_RAMDUMP>.<n>`): P+ and REX
+  keep the top-menu cursor at 81531020 (8153105C = cursor + 1). P+: 0 Versus, 1 Solo, 2 Play Online, 3 Vault,
+  4 Options, 5 Data; A on Play Online opens the overlay (hle/pad.cpp OnlineMenuPads). REX has no online tile
+  (Versus, Solo, Vault, Options, Data): REX sessions start from the launcher's Online panel. The overlay
+  text says "Versus" instead of "Group > Brawl" in both mods.
+- Loopback: `BUILD=build_pplus|build_rex sh tools/net_test.sh` (scripts tools/regress/net_<pplus|rex>_*.script:
+  the regress CSS picks, a retry pass 1300 reads later, the vanilla scMelee inputs). P+ worked unchanged.
+- REX DESYNCs were all in one System object: 80623148..80623157, 4 sound handle ids (counter << 8 | slot;
+  vanilla's 8062314C was one of them). The id counter lives in the Sound heap, out of the set, and
+  re-simulated frames advance it. The array is in kExcludeWords for every build until the sound heaps step.
+  One more id of that form sits in the P+ code variables at 935F0938 (excluded under PM_PPLUS).
+- Desync checksums skip the Tmp heap (it is still rewound): its stale stack bytes (8105C38C REX, 8105DBCC
+  vanilla) differed two checkpoints in a row in REX, then healed.
+- Result after the exclusions (lag 100 ms, no delay): REX 2 of 3 runs clean through the match. The third
+  diverged only at the session end (file IO 805BF370, match-exit loads). One run had a single healed diff at
+  System 80614AF4, another handle id. These ids sit in many objects, so the real fix is the Sound heap id
+  counter in the set (sound heaps step). P+ 7/7 started sessions in sync. Vanilla 1/1 started in sync.
+  Runs that never start are the CSS scripts missing a pick.

@@ -43,6 +43,22 @@ static void DumpRam()
         }
 }
 
+// Script token DUMP (hle/pad.cpp): MEM1 to <PM_RAMDUMP>.<n>.
+void PmDumpMem1()
+{
+    static int n = 0;
+    const char* rd = std::getenv("PM_RAMDUMP");
+    if (!rd)
+        return;
+    const std::string path = std::string(rd) + "." + std::to_string(++n);
+    if (FILE* f = std::fopen(path.c_str(), "wb"))
+    {
+        std::fwrite(mem::Host(mem::MEM1_BASE), 1, mem::MEM1_SIZE, f);
+        std::fclose(f);
+        std::printf("[dump] %s\n", path.c_str());
+    }
+}
+
 static uint32_t g_watchPage = 0, g_watchAt = 0;
 static void PmArmWatchAddr(uint32_t retrace);
 // Called each VI retrace (scheduler) and at boot: arms PM_WATCH_PAGE.

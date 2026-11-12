@@ -39,6 +39,13 @@ std::filesystem::path ExeDir()
 // runtime/<build>/projectm.exe -> <root>; pm_net.exe lives in runtime/build (built with the vanilla runtime).
 std::filesystem::path Root() { return ExeDir().parent_path().parent_path(); }
 
+// Where to pick: vanilla's top tile is Group (> Brawl), P+/REX open their CSS from Versus.
+#if defined(PM_PPLUS) || defined(PM_REX)
+#define PM_VS_PATH "Versus"
+#else
+#define PM_VS_PATH "Group > Brawl"
+#endif
+
 const char* GameId()
 {
 #if defined(PM_REX)
@@ -80,7 +87,7 @@ void Draw()
         if (!m || !*m)
             return false;
         g_armed = true;
-        g_armedText = "Online match (lobby from the launcher): Group > Brawl, pick your fighter as P1 and add a CPU.";
+        g_armedText = "Online match (lobby from the launcher): " PM_VS_PATH ", pick your fighter as P1 and add a CPU.";
         return true;
     }();
     (void)fromEnv;
@@ -91,7 +98,7 @@ void Draw()
         session::Arm(g_client.goRole == "host" ? 1 : 2); // pm_net relays port 28100 (session default)
         g_armed = true;
         g_armedText = std::string("Online match with ") + (g_client.peerName.empty() ? "the host" : g_client.peerName) +
-                      ": Group > Brawl, pick your fighter as P1 and add a CPU" + (g_client.goRole == "host" ? ", then pick the stage." : ".");
+                      ": " PM_VS_PATH ", pick your fighter as P1 and add a CPU" + (g_client.goRole == "host" ? ", then pick the stage." : ".");
         std::printf("[online] session armed as %s\n", g_client.goRole.c_str());
         std::fflush(stdout);
         g_client.goRole.clear();
