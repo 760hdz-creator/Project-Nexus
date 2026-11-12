@@ -119,7 +119,13 @@ const Range kAdd[] = {
 // Out of the set: nw4r::ef draw strategies, GX FIFO ring tail, a stack word, gfFrameBuffer slot bookkeeping.
 // Word-exact exclusions inside set granules, owned by VI/render pacing (kept through a rewind, never compared):
 // gfApplication's retrace count (VI post-retrace callback), gfFrameBuffer time stamps (+0x40..+0x77).
-const Range kExcludeWords[] = { { 0x805B5014, 0x4 }, { 0x805B5070, 0x38 } };
+// Kept through a rewind and left out of hashes. 8062314C (System heap, vanilla): a sound value (r4 0x2C2) that
+// sora_melee fn_27_110540 copies from the Sound heap (out of the set, differs per instance), 2026-11-12.
+const Range kExcludeWords[] = { { 0x805B5014, 0x4 }, { 0x805B5070, 0x38 },
+#if !defined(PM_PPLUS) && !defined(PM_REX)
+    { 0x8062314C, 0x4 },
+#endif
+};
 const Range kExclude[] = { { 0x804A3E90, 0x578 }, { 0x80611F40, 0x20 }, { 0x805B7660, 0x20 }, { 0x805B5034, 0x20 },
     { 0x805BACC0, 0x40 }, { 0x805B85E0, 0x40 } }; // OSAlarms in System FW (pad alarm, a sleep alarm): queue links
 
@@ -464,6 +470,24 @@ void FrameStart(PPCContext& ctx)
     if (!beginning)
     {
         Frame f = Collect(g_frame - 1);
+        // PM_RB_VERIFY=<k>: every k frames, set pages whose live content differs from the shadow right after
+        // Collect = writes that never marked the dirty map (a later rewind would restore stale bytes).
+        static const int verify = std::getenv("PM_RB_VERIFY") ? std::atoi(std::getenv("PM_RB_VERIFY")) : 0;
+        if (verify > 0 && g_frame % uint32_t(verify) == 0)
+            for (uint32_t i = 0, shown = 0; i < 0x40000u && shown < 8; ++i)
+            {
+                uint32_t ofs, guest;
+                if (!g_pageInSet[i] || !PageInfo(i, ofs, guest))
+                    continue;
+                for (uint32_t w = 0; w < kPage; w += 4)
+                    if (g_set[(ofs + w) >> kGranuleShift] && std::memcmp(Host(guest + w), g_shadow.data() + ofs + w, 4))
+                    {
+                        std::printf("[rb] unmarked write: frame %u %08X shadow %08X live %08X\n", g_frame, guest + w,
+                            Word(g_shadow.data() + ofs + w), Read32(guest + w));
+                        std::memcpy(g_shadow.data() + ofs + w, Host(guest + w), 4);
+                        ++shown;
+                    }
+            }
         f.updates = g_updatesNow;
         f.retrace = g_retraceNow;
         f.regs = g_regsNow;

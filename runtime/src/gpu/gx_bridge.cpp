@@ -624,7 +624,17 @@ namespace
     // Debug: PM_WINDOW_SHOT=1 grabs the presented window (topmost for ~100 ms, then restored).
     void CaptureWindowTop(uint64_t frame)
     {
-        HWND hwnd = FindWindowA(nullptr, "Project Nexus");
+        // This process's own window (several instances share the title in netplay tests).
+        struct Find { HWND hwnd = nullptr; } find;
+        EnumWindows([](HWND w, LPARAM p) -> BOOL {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(w, &pid);
+            if (pid != GetCurrentProcessId() || !IsWindowVisible(w))
+                return TRUE;
+            reinterpret_cast<Find*>(p)->hwnd = w;
+            return FALSE;
+        }, reinterpret_cast<LPARAM>(&find));
+        HWND hwnd = find.hwnd;
         if (!hwnd)
             return;
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -688,6 +698,7 @@ namespace
     }
 }
 
+namespace online { void Draw(); }
 namespace gxbridge
 {
     bool enabled = std::getenv("PM_NO_GPU") == nullptr;
@@ -718,6 +729,7 @@ namespace gxbridge
         if (!enabled || failed)
             return;
         Submit();
+        online::Draw(); // in-game Online menu overlay (ImGui frame is open here)
         aurora_end_frame();
         frameCount++;
         traceGx = frameCount == traceFrame;

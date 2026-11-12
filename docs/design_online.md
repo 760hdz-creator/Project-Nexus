@@ -188,8 +188,17 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   launcher starts the game with PM_NET=host|join, PM_NET_PORT=28100.
 - SDK: Steamworks public/ + redistributable_bin/ in external/steamworks (copied from the user's TTT2 SDK, not
   in git). steam_api64.dll is delay-loaded and copied next to pm_net.exe. Without the SDK, pm_net is TCP-only.
-- Launcher: an "Online..." button opens the panel (Connect to Steam, Host, lobby list + Join, Start match,
-  Leave). Friend "Join Game" invites (GameLobbyJoinRequested_t) join directly.
+- In-game Online menu (user's choice, 2026-11-12; replaces a first launcher panel): in muMenuMain, A on the
+  "Nintendo Wi-Fi Connection" tile is swallowed in PADRead (hle/pad.cpp OnlineMenuPads) and opens an ImGui
+  overlay (net/online_overlay.cpp, drawn in gx_bridge Present before aurora_end_frame; guest pads read neutral
+  while it is open). Top-menu cursor: 815313A0 (mirror 815250C0) = 0 Group, 1 Solo, 2 Wi-Fi, found by RAM dump
+  diffs; vanilla only (P+/REX addresses not checked). The overlay starts pm_net --control through
+  net/lobby_client.h: Connect, Host, lobby list + Join, Start match, Leave; friend "Join Game" invites join
+  directly. GO -> session::Arm(host|join); a badge says "Group > Brawl, pick as P1 and add a CPU".
+- Sound-derived word: System 8062314C is written by sora_melee fn_27_110540 (via fn_27_130808/fn_27_12FE9C from
+  gfTaskScheduler::process) with a value read from the Sound heap (r5 9034E4C8), which is out of the set and
+  differs per instance. With the two-in-a-row rule it made every run DESYNC from ~frame 360-1440. It is now
+  in kExcludeWords (vanilla). The real fix is the sound heaps step.
 - Picks (net/session.cpp MatchSetup, called as scMelee starts, before any load): each player picks on its own
   CSS with its pad as P1. The joiner sends its port-1 record (gmGlobalModeMelee +0x98, 0x5C bytes). The host
   makes it port 2's human and sends its gmGlobalModeMelee head (0x208 bytes: rules, stage +0x1A, 4 records).

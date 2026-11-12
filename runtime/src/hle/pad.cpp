@@ -290,6 +290,26 @@ PPC_FUNC(sub_80215C54) { ctx.r3.u64 = 1; }   // PADReset(mask)
 PPC_FUNC(sub_802162A4) {}                     // PADControlMotor(chan, cmd)
 
 // PADRead(PADStatus status[4])
+// In-game Online menu (net/online_overlay.cpp). Vanilla main menu: the top-level cursor is at 815313A0
+// (mirrored at 815250C0): 0 Group, 1 Solo, 2 Nintendo Wi-Fi Connection (found by RAM diffs, 2026-11-12). A on the
+// Wi-Fi tile opens our overlay instead of the game's WFC flow; while the overlay is open every port reads
+// neutral (its widgets take the pad through SDL/ImGui).
+namespace online { bool Open(); void OpenMenu(); }
+static void OnlineMenuPads(uint32_t s)
+{
+    static bool prevA = false;
+    const bool a = (mem::Read16(s) & PAD_A) != 0;
+#if !defined(PM_PPLUS) && !defined(PM_REX)
+    if (a && !prevA && !online::Open() && curScene == "muMenuMain" && mem::Read32(0x815313A0) == 2 &&
+        mem::Read32(0x815250C0) == 2)
+        online::OpenMenu();
+#endif
+    prevA = a;
+    if (online::Open())
+        for (int port = 0; port < 4; port++)
+            std::memset(mem::Host(s + port * 12), 0, 10); // buttons, sticks, triggers (err byte kept)
+}
+
 PPC_FUNC(sub_80215FC4)
 {
     uint32_t s = ctx.r3.u32;
@@ -303,6 +323,7 @@ PPC_FUNC(sub_80215FC4)
     useAurora = !forceXInput && ReadAurora();
     for (int port = 0; port < 4; port++)
         Fill(s + port * 12, port);
+    OnlineMenuPads(s);
     session::OnPads(base, s, rollback::LiveFrame());
     rollback::RecordPads(base, s);
 }

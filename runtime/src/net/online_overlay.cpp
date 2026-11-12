@@ -1,0 +1,177 @@
+// In-game Online menu (docs/design_online.md): choosing the main menu's "Nintendo Wi-Fi Connection" tile
+// opens this overlay instead of the game's Wi-Fi flow (Nintendo WFC is gone). It hosts / lists / joins Steam
+// lobbies through pm_net (net/lobby_client.h). On GO the session is armed in this running game
+// (session::Arm): both players then pick in Group > Brawl as P1 and the match runs online (MatchSetup at
+// scMelee takes the picks). Drawn with Aurora's Dear ImGui between begin/end frame (gx_bridge Present).
+// While it is open the guest's pads read neutral.
+#include "lobby_client.h"
+#include <imgui.h>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+
+namespace session { void Arm(int mode); }
+
+namespace online
+{
+namespace
+{
+#ifdef _WIN32
+net::LobbyClient g_client;
+#endif
+bool g_open = false;
+bool g_armed = false;
+std::string g_armedText;
+
+std::filesystem::path ExeDir()
+{
+#ifdef _WIN32
+    wchar_t p[MAX_PATH];
+    GetModuleFileNameW(nullptr, p, MAX_PATH);
+    return std::filesystem::path(p).parent_path();
+#else
+    return ".";
+#endif
+}
+
+// runtime/<build>/projectm.exe -> <root>; pm_net.exe lives in runtime/build (built with the vanilla runtime).
+std::filesystem::path Root() { return ExeDir().parent_path().parent_path(); }
+
+const char* GameId()
+{
+#if defined(PM_REX)
+    return "rex";
+#elif defined(PM_PPLUS)
+    return "pplus";
+#else
+    return "brawl";
+#endif
+}
+} // namespace
+
+bool Open() { return g_open; }
+
+void OpenMenu()
+{
+    g_open = true;
+#ifdef _WIN32
+    if (g_client.tag.empty())
+    {
+        wchar_t p[MAX_PATH];
+        GetModuleFileNameW(nullptr, p, MAX_PATH);
+        g_client.tag = net::LobbyClient::MakeTag(GameId(), p);
+    }
+    if (g_client.state == net::LobbyClient::Off && !g_armed)
+        g_client.Start(Root() / "runtime" / "build" / "pm_net.exe", Root() / "logs" / "pm_net.log");
+#endif
+    std::printf("[online] menu opened\n");
+    std::fflush(stdout);
+}
+
+// Each presented frame, between aurora_begin_frame and aurora_end_frame.
+void Draw()
+{
+#ifdef _WIN32
+    g_client.Poll();
+    if (!g_client.goRole.empty())
+    {
+        session::Arm(g_client.goRole == "host" ? 1 : 2); // pm_net relays port 28100 (session default)
+        g_armed = true;
+        g_armedText = std::string("Online match with ") + (g_client.peerName.empty() ? "the host" : g_client.peerName) +
+                      ": Group > Brawl, pick your fighter as P1 and add a CPU" + (g_client.goRole == "host" ? ", then pick the stage." : ".");
+        std::printf("[online] session armed as %s\n", g_client.goRole.c_str());
+        std::fflush(stdout);
+        g_client.goRole.clear();
+        g_open = false;
+    }
+#endif
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NavEnableKeyboard;
+    if (g_armed && !g_open)
+    {
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y - 16), ImGuiCond_Always, ImVec2(0.5f, 1));
+        ImGui::SetNextWindowBgAlpha(0.7f);
+        ImGui::Begin("##online_badge", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::TextUnformatted(g_armedText.c_str());
+        ImGui::End();
+    }
+    if (!g_open)
+        return;
+    const float s = io.DisplaySize.y / 720.f;
+    ImGui::SetNextWindowSize(ImVec2(760 * s, 480 * s), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowFocus();
+    bool keep = true;
+    if (ImGui::Begin("Online", &keep, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings))
+    {
+        ImGui::SetWindowFontScale(1.7f * s);
+#ifdef _WIN32
+        using S = net::LobbyClient;
+        S& c = g_client;
+        ImGui::TextWrapped("1 vs 1 rollback netplay over Steam. Both players need the same build. B or Esc closes.");
+        ImGui::Separator();
+        if (c.state == S::Off)
+        {
+            if (ImGui::Button("Connect to Steam"))
+                c.Start(Root() / "runtime" / "build" / "pm_net.exe", Root() / "logs" / "pm_net.log");
+        }
+        else if (c.state == S::Starting)
+            ImGui::TextUnformatted("Starting Steam...");
+        else
+        {
+            ImGui::Text("Signed in as %s", c.me.c_str());
+            if (c.state == S::Ready)
+            {
+                if (ImGui::Button("Host a lobby"))
+                    c.Host();
+                ImGui::SameLine();
+                ImGui::BeginDisabled(c.listing);
+                if (ImGui::Button(c.listing ? "Searching..." : "Refresh"))
+                    c.Refresh();
+                ImGui::EndDisabled();
+                ImGui::BeginChild("##lobbies", ImVec2(0, 200 * s), ImGuiChildFlags_Borders);
+                if (c.lobbies.empty() && !c.listing)
+                    ImGui::TextDisabled("No open lobbies for this game and build.");
+                for (const S::Lobby& l : c.lobbies)
+                {
+                    ImGui::PushID(l.id.c_str());
+                    ImGui::BeginDisabled(l.members >= 2);
+                    if (ImGui::Button("Join"))
+                        c.Join(l.id);
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    ImGui::Text("%s  (%d/2)", l.name.c_str(), l.members);
+                    ImGui::PopID();
+                }
+                ImGui::EndChild();
+            }
+            else
+            {
+                if (c.state == S::Hosting)
+                {
+                    ImGui::BeginDisabled(c.peerName.empty());
+                    if (ImGui::Button("Start match"))
+                        c.StartMatch();
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                }
+                if (ImGui::Button("Leave lobby"))
+                    c.Leave();
+            }
+        }
+        if (!c.message.empty())
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, c.messageError ? ImVec4(1, 0.55f, 0.48f, 1) : ImVec4(0.75f, 0.8f, 0.9f, 1));
+            ImGui::TextWrapped("%s", c.message.c_str());
+            ImGui::PopStyleColor();
+        }
+#else
+        ImGui::TextUnformatted("Online play is Windows-only for now.");
+#endif
+    }
+    ImGui::End();
+    if (!keep || ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight))
+        g_open = false; // the lobby stays (reopen from the Wi-Fi tile)
+}
+} // namespace online

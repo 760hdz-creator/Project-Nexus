@@ -273,6 +273,15 @@ bool Begin(PPCContext& ctx)
 }
 } // namespace
 
+// The in-game Online menu (net/online_overlay.cpp) got GO from its Steam lobby: run a session as host (1) or
+// joiner (2) from the next scMelee, like PM_NET=host|join.
+void Arm(int mode)
+{
+    Config();
+    g_mode = mode;
+    g_ended = false;
+}
+
 bool Enabled()
 {
     Config();

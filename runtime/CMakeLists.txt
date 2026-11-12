@@ -53,7 +53,7 @@ set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc" PROPERTIES
 
 # Runtime executable
 file(GLOB PM_HLE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/hle/*.cpp")
-add_executable(projectm src/main.cpp src/memory_win.cpp src/net/rollback.cpp src/net/session.cpp src/net/transport.cpp src/loader.cpp src/timebase.cpp src/guest_call.cpp src/scheduler.cpp ${PM_HLE_SOURCES}
+add_executable(projectm src/main.cpp src/memory_win.cpp src/net/rollback.cpp src/net/session.cpp src/net/transport.cpp src/net/online_overlay.cpp src/loader.cpp src/timebase.cpp src/guest_call.cpp src/scheduler.cpp ${PM_HLE_SOURCES}
     src/audio/axdsp.cpp src/audio/audio_out_sdl.cpp src/gpu/gx_bridge.cpp "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc")
 target_include_directories(projectm PRIVATE src "${PM_ICON_DIR}")
 target_link_libraries(projectm PRIVATE brawl_ppc winmm ws2_32)
@@ -63,7 +63,7 @@ set(AURORA_ROOT "${PM_ROOT}/external/aurora")
 set(AURORA_BUILD "${AURORA_ROOT}/build")
 file(GLOB_RECURSE AURORA_LIBS "${AURORA_BUILD}/*.lib")
 list(FILTER AURORA_LIBS EXCLUDE REGEX "glfw3|SDL3_test|aurora_main|imgui-src/examples")
-target_include_directories(projectm PRIVATE "${AURORA_ROOT}/include" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include")
+target_include_directories(projectm PRIVATE "${AURORA_ROOT}/include" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include" "${AURORA_BUILD}/_deps/imgui-src")
 target_link_libraries(projectm PRIVATE ${AURORA_LIBS} imm32 version setupapi ole32 oleaut32 uuid advapi32 shell32 user32 gdi32 dwmapi dxgi d3d12 d3d11 dxguid wbemuuid ntdll comsuppw)
 file(GLOB AURORA_DLLS "${AURORA_BUILD}/_deps/dawn_prebuilt-src/bin/*.dll" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/bin/SDL3.dll"
     "${AURORA_BUILD}/_deps/png-build/libpng16.dll" "${AURORA_BUILD}/_deps/zlib-build/zlib1.dll")
@@ -88,7 +88,7 @@ add_executable(launcher WIN32 launcher/launcher.cpp "${CMAKE_CURRENT_BINARY_DIR}
 target_include_directories(launcher PRIVATE "${PM_ICON_DIR}" "${AURORA_BUILD}/_deps/tracy-src/profiler/src" "${IMGUI_SRC}" "${IMGUI_SRC}/backends" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include")
 target_link_libraries(launcher PRIVATE "${AURORA_BUILD}/extern/imgui.lib" "${AURORA_BUILD}/extern/imgui_backends.lib"
     "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/lib/SDL3.lib" "${AURORA_BUILD}/_deps/freetype-build/freetype.lib"
-    "${AURORA_BUILD}/_deps/png-build/libpng16.lib" "${AURORA_BUILD}/_deps/zlib-build/zlib.lib" ws2_32)
+    "${AURORA_BUILD}/_deps/png-build/libpng16.lib" "${AURORA_BUILD}/_deps/zlib-build/zlib.lib")
 
 # Online relay helper (netrelay/relay.cpp, docs/design_online.md phase 3): the game's TCP stream to a peer over
 # Steam (SteamNetworkingMessages, app 480) or TCP. Steamworks SDK is user-supplied in external/steamworks
