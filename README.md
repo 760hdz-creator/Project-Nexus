@@ -9,6 +9,13 @@ by our own recompiler and runs on a host runtime. Targets: Windows first, then L
 No game data is in this repository. You need your own legally dumped disc (and the Project+ files)
 to build or run anything.
 
+> [!TIP]
+> **Support my work.** I'm the only one working on these projects, and I build and maintain them in my free time. If you'd like to help, any support goes a long way toward keeping them updated and making new ones. Thank you so much for your support!
+
+<p align="center">
+  <a href="https://www.paypal.com/donate/?business=3KMJ88RZUH9JJ&amp;no_recurring=0&amp;currency_code=USD"><img src="https://img.shields.io/badge/Donate%20with%20PayPal-0070BA?style=for-the-badge&amp;logo=paypal&amp;logoColor=white" alt="Donate with PayPal"></a>
+</p>
+
 ## Status (2026-11-12)
 
 | Area | State |
