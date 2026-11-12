@@ -1,7 +1,7 @@
 # Project Nexus — Super Smash Bros. Brawl static recompilation + Project+ (+ REX)
 
 A native static recompilation of **Super Smash Bros. Brawl** (Wii, USA `RSBE01` Rev 2), with the
-**Project+ v3.2.1** mod built in and **Super Smash REX** (a Project+ based mod) in progress. A
+**Project+ v3.2.1** and **Super Smash REX 0½** (a Project+ based mod with 100+ extra fighters) mods built in. A
 launcher picks the version to play. Wii (Broadway PowerPC) code is translated ahead of time to C++
 by our own recompiler and runs on a host runtime. Targets: Windows first, then Linux and mobile
 (Android/iOS, ARM64).
@@ -9,7 +9,7 @@ by our own recompiler and runs on a host runtime. Targets: Windows first, then L
 No game data is in this repository. You need your own legally dumped disc (and the Project+ files)
 to build or run anything.
 
-## Status (2026-11-10)
+## Status (2026-11-12)
 
 | Area | State |
 |---|---|
@@ -21,10 +21,14 @@ to build or run anything.
 | Movies (THP) | Opening and SSE cutscenes play with picture and sound |
 | **Vanilla Brawl** | **Playable**: full matches on every stage tested |
 | **Project+ v3.2.1** | **Playable offline**: VS (repeated sessions), Training, Classic, All-Star, Events, Target Smash, Home-Run, Multi-Man, Boss Battles, Special Versus, Subspace Emissary (through the first levels) |
-| **Super Smash REX 0½** | Package analysed (same layout as P+); port next |
+| **Super Smash REX 0½** | **Playable offline**: VS with the full roster incl. EX fighters (105 CPU slots swept), Training, Classic, All-Star, Events, Stadium, Subspace Emissary (first fight) |
 | Launcher | Done: pick Brawl / Project+ / REX, fullscreen option, crash report with log |
-| Regression gate | `sh tools/regress.sh`: 4 headless scripted runs (vanilla match, P+ VS cycle, Training, SSE) |
+| Online (rollback netplay) | In progress: rollback core + re-simulation done (vanilla sync test clean rewinding 1-8 frames); two-instance loopback sessions run with state sync, input delay and prediction; Steam P2P + lobbies next (`docs/design_online.md`) |
+| Regression gate | `sh tools/regress.sh`: 12 headless scripted runs (vanilla match; P+ VS cycle, Training, SSE; REX VS, Training, Classic, SSE, All-Star, Events, Stadium, EX fighter as P1) |
 | Portability | Host-OS code isolated (fibers, memory map, crash handler); Linux backend next |
+
+### Super Smash REX 0½
+![REX](docs/screenshots/rex.png)
 
 ### Launcher
 ![Project Nexus launcher](docs/screenshots/launcher.png)
@@ -101,11 +105,13 @@ Requirements: VS 2022 Build Tools, LLVM (clang-cl), CMake, Ninja, Python 3.
    tools\build_runtime_pplus.bat
    ```
    Output: `runtime/build_pplus/projectm.exe`.
+   REX: put the REX package in `REX Release 0½ Hotfix 1 - Wii/`, then `sh tools/prelink_rex.sh` and
+   `tools\build_runtime_rex.bat` (output `runtime/build_rex/projectm.exe`, details in `docs/design_rex.md`).
 4. Launcher: `tools\build_runtime.bat --target launcher`, then run `runtime\build\launcher.exe`
-   (`--play brawl|pplus` starts a version directly). Optional local art (not in git):
+   (`--play brawl|pplus|rex` starts a version directly). Optional local art (not in git):
    `runtime/res/launcher_bg.jpg` (launcher background) and `runtime/res/local/` (app icon, from
    `py tools/gen_icon.py <image> runtime/res/local/icon.ico runtime/res/local/icon_rgba.h`).
-5. After any runtime or recompiler change: `sh tools/regress.sh` (about 13 minutes).
+5. After any runtime or recompiler change: `sh tools/regress.sh` (about 30 minutes).
 
 Controls (keyboard, port 1): WASD stick, numpad C-stick, arrows D-pad, J/K/L/Space = A/B/X/Y,
 I = Z, Q/E = L/R, Enter = Start. Gamepads work through SDL3.

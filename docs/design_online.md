@@ -139,3 +139,27 @@ per 600 retraces), `PM_NO_AX=1` (no AX frames at all: test only, isolates audio 
 - Test switches: pad script "P<n>/" entries (port n), PM_FORCE_HUMAN=<player>[,..] and
   PM_FORCE_STAGE=<srStageKind> (gmGlobalModeMelee +0x1A; 2 = Final Destination), PM_FORCE_SLOT=1=0
   (P2 Mario), PM_RB_HASH=[<scene>[#n]@]<reads> + PM_RB_HASH_OUT.
+
+## Loopback session findings (2026-11-12)
+Test: `sh tools/net_test.sh 90 PM_NET_DELAY=0 PM_NET_LAG=100` (PM_NET_LAG holds every received message
+that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per checkpoint in memory and writes
+`<prefix>.<frame>.raw` (+ full `.mem1`/`.mem2` on the first one) when a checkpoint desyncs;
+`python -I tools/net_rawdiff.py host.raw join.raw <log with PM_RB_HEAPS=1>` lists differing words by heap.
+- Checksums: the side running ahead never had every remote input at a checkpoint's start, so it never
+  hashed. Now each checkpoint is hashed at its frame start (live or re-simulated: rollback.cpp calls
+  session::AtFrameStart) and sent once every earlier remote input is in and no rewind before it is pending.
+- Task ids: item objects hold gfTask ids 0x8000000N from TaskIdCounter / gUnk8059c66c (.sdata 8059C668),
+  outside the set, so each rolled-back frame advanced them (off by 1-3). Also fn_80010D5C's id counter
+  8059C428 (off by 3 in item objects). All three are in the set now. Found by scanning both MEM1/MEM2 dumps
+  for words outside the set whose difference matches the diff in the set.
+- Start sync: the joiner crashed on set objects pointing into heaps outside the set (InfoResource) and into
+  the nw4r::ef draw strategies (804A3E90, out of the rewind set). The start sync now sends every named heap
+  except Sound, Thread, RenderFifo, Network and CopyFB, plus that block (15121 pages hashed, ~2-3k sent).
+- I/O: mid-match async I/O is only music streaming (A01.brstm reads into 804D9060). Session rollbacks cross
+  it often (`spans I/O` lines). The sync test with `PM_RB_IGNORE_IO=1` (rewinds across I/O too), n=8 with
+  PM_RB_ALT: 129/129 clean, so crossing it is not the remaining issue.
+- Result: 8 of 10 started sessions fully in sync to the end of the run. The others differ in one word per
+  checkpoint, no gameplay heap: Tmp 8105DBCC (per-frame scratch, collision query from fn_80116F98 ->
+  fn_80041978) and System 8062314C (no guest write after retrace 1700 seen by PM_WATCH_ADDR). OPEN.
+- Runs that never start a session are not netcode: the joiner's CSS script misses a slot, or the joiner
+  hangs in Aurora wait_for_gpu_progress (Dawn, several instances).
