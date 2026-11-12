@@ -11,6 +11,7 @@
 //   "<scene>@<from>[-<to>]:..." counts reads since that scene started (OSReport "x -> <scene>"),
 //   e.g. scSelctCharacter@60:A; load timing then does not shift the script.
 //   "<scene>#<n>@..." applies only on the n-th visit of that scene (1-based).
+//   "P<n>/..." drives port n (1-4) instead of port 1, e.g. P2/scSelctCharacter@100:A.
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -43,7 +44,7 @@ namespace
     bool autoPress = std::getenv("PM_AUTOPRESS") != nullptr;
     uint32_t readCount = 0;
 
-    struct ScriptEntry { std::string scene; uint32_t visit; uint32_t from, to; uint16_t buttons; int8_t sx, sy; bool stick; };
+    struct ScriptEntry { std::string scene; uint32_t visit; uint32_t from, to; uint16_t buttons; int8_t sx, sy; bool stick; int port; };
     std::string curScene;
     uint32_t sceneStart = 0;
     uint32_t sceneVisit = 0;
@@ -65,6 +66,12 @@ namespace
             if (colon == std::string::npos)
                 continue;
             ScriptEntry s{};
+            if (e.size() > 3 && e[0] == 'P' && e[1] >= '1' && e[1] <= '4' && e[2] == '/')
+            {
+                s.port = e[1] - '1';
+                e = e.substr(3);
+                colon = e.find(':');
+            }
             size_t at = e.find('@');
             if (at != std::string::npos && at < colon)
             {
@@ -106,6 +113,13 @@ namespace
         return v;
     }
     std::vector<ScriptEntry> script = LoadScript();
+    bool ScriptsPort(int port)
+    {
+        for (const auto& e : script)
+            if (e.port == port)
+                return true;
+        return false;
+    }
 
     HostPADStatus host[4];
     bool ReadAurora() { return PmPadReadAurora(host); }
@@ -162,11 +176,13 @@ namespace
             if (readCount % 60 < 3)
                 buttons |= PAD_A;
         }
-        if (port == 0 && !script.empty())
+        if (ScriptsPort(port))
         {
             connected = true;
             for (const auto& e : script)
             {
+                if (e.port != port)
+                    continue;
                 if (!e.scene.empty() && (e.scene != curScene || (e.visit && e.visit != sceneVisit)))
                     continue;
                 uint32_t t = e.scene.empty() ? readCount : readCount - sceneStart;
@@ -191,6 +207,14 @@ namespace
     }
 }
 
+// Reads since the current visit of `scene` began, or -1 when another scene runs (net/rollback.cpp).
+int64_t PmReadsInScene(const char* scene, uint32_t visit)
+{
+    if (curScene != scene || (visit && visit != sceneVisit))
+        return -1;
+    return int64_t(readCount) - int64_t(sceneStart);
+}
+
 void PmPadScene(const std::string& scene)
 {
     curScene = scene;
@@ -201,6 +225,15 @@ void PmPadScene(const std::string& scene)
     // Debug: on entering stage select, log the CSS picks (gmGlobalModeMelee player init data:
     // g_GameGlobal 805A00E0 -> +8 modeMelee -> +0x98 + i*0x5C, byte 0 = CSS slot id, +5 color file)
     // and apply PM_FORCE_SLOT=<player>=<slot id>[,...] (e.g. pick a CPU's fighter deterministically).
+    // PM_FORCE_STAGE=<srStageKind> (e.g. 2 = Final Destination): the match's stage, set as scMelee starts
+    // (gmGlobalModeMelee +0x1A), so scripted test matches are reproducible.
+    if (scene == "scMelee")
+        if (const char* f = std::getenv("PM_FORCE_STAGE"))
+            if (const uint32_t gg = mem::Read32(0x805A00E0), melee = gg ? mem::Read32(gg + 8) : 0; melee)
+            {
+                std::printf("[pad] stage kind %u -> %s\n", mem::Read16(melee + 0x1A), f);
+                mem::Write16(melee + 0x1A, uint16_t(std::strtoul(f, nullptr, 0)));
+            }
     if (scene == "scSelStage" && !script.empty())
     {
         const uint32_t gg = mem::Read32(0x805A00E0), melee = gg ? mem::Read32(gg + 8) : 0;
@@ -219,10 +252,28 @@ void PmPadScene(const std::string& scene)
                     }
                     p = *e ? e + 1 : e;
                 }
+            // PM_FORCE_HUMAN=<player>[,...]: that player becomes a human on its own port (type byte +1 = 0),
+            // e.g. a 2-human netplay test match from the one-player CSS script.
+            if (const char* f = std::getenv("PM_FORCE_HUMAN"))
+                for (const char* p = f; *p;)
+                {
+                    char* e;
+                    unsigned i = std::strtoul(p, &e, 10);
+                    if (i < 4 && mem::Host(melee + 0x98 + i * 0x5C)[1] != 3)
+                    {
+                        mem::Host(melee + 0x98 + i * 0x5C)[1] = 0;
+                        if (const uint32_t sel = mem::Read32(gg + 0x10))
+                            mem::Host(sel + 0xB8 + i * 0x5C)[1] = 0;
+                    }
+                    p = *e ? e + 1 : e;
+                }
             for (unsigned i = 0; i < 4; i++)
             {
                 const uint8_t* d = mem::Host(melee + 0x98 + i * 0x5C);
-                std::printf("[pad] css pick %u: slot %u state %u color file %d\n", i, d[0], d[1], int8_t(d[5]));
+                std::printf("[pad] css pick %u: slot %u state %u color file %d bytes", i, d[0], d[1], int8_t(d[5]));
+                for (unsigned k = 0; k < 0x20; k++)
+                    std::printf(" %02X", d[k]);
+                std::printf("\n");
             }
         }
     }

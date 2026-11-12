@@ -126,3 +126,16 @@ per 600 retraces), `PM_NO_AX=1` (no AX frames at all: test only, isolates audio 
   (below it is dead scratch). Update passes: the loop runs clamp(gfPadSystem+48, 1, 3), and +48 counts
   retraces (wall clock), so while rollback is active it is forced to 1 after updateSystem.
   Vanilla match sync test with resim: n=1 39/39, n=8 39/39 clean.
+- Full-match sync test (n=8, every 30): 226/239 clean, then a rollback-only crash at match end (null read in
+  fn_802F0AE4 from sora_scene) while the results scene loaded. Rule now: no rewind into a window with async
+  I/O (sched::IoCount changed or replies pending; "skipped for I/O" in the [rb] line). Remaining hits are
+  handle-like values 0x80000004 vs 0x80000005 (sound/effect handles from counters outside the set: the
+  sound heaps step).
+- Same-input runs differ (PM_RB_HASH dumps, 2 Marios on FD, P2 forced human): about 3000 of 13187 set
+  pages, mostly menu/resource heaps that overlap set heaps (leftover menu data), plus r18/r27/f27.
+  Determinism from boot is out of reach (RNG seeds from boot time, load timing), so PHASE 2 SYNCS STATE
+  AT SESSION START: barrier at an scMelee frame, the client sends set page hashes, and the host sends the
+  differing pages, main registers and its time base.
+- Test switches: pad script "P<n>/" entries (port n), PM_FORCE_HUMAN=<player>[,..] and
+  PM_FORCE_STAGE=<srStageKind> (gmGlobalModeMelee +0x1A; 2 = Final Destination), PM_FORCE_SLOT=1=0
+  (P2 Mario), PM_RB_HASH=[<scene>[#n]@]<reads> + PM_RB_HASH_OUT.

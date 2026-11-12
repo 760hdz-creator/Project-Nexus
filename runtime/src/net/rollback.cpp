@@ -18,6 +18,7 @@
 #include "ppc_recomp_shared.h"
 #include "brawl_symbols.h"
 #include "../memory.h"
+#include "../scheduler.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -33,6 +34,7 @@ extern "C" uint8_t g_ppcDirtyPages[0x40000] = {};
 namespace timebase { uint64_t ThreadReads(uint32_t thread); void SetFrame(uint32_t frame); uint32_t GuestRetraceCount(); void SetGuestRetraceCount(uint32_t value); }
 
 void ForEachRelDataSection(void (*fn)(uint32_t home, uint32_t size)); // hle/os_module.cpp
+int64_t PmReadsInScene(const char* scene, uint32_t visit);                // hle/pad.cpp
 
 namespace rollback
 {
@@ -158,6 +160,7 @@ struct Frame
     std::vector<uint8_t> pads;     // PADRead results during the frame, 48 bytes per call
     uint32_t updates = 0;          // gfTaskScheduler update passes (main loop catch-up count)
     uint32_t retrace = 0;          // guest VIGetRetraceCount at the frame's start
+    uint64_t io = 0;               // sched::IoCount() at the frame's start
     PPCContext regs{};             // main thread registers at the frame's start (loop locals live in r14-r31)
 };
 
@@ -168,6 +171,8 @@ std::vector<uint8_t> g_padsNow;    // pads read in the current frame
 uint32_t g_updatesNow = 0;         // update passes in the current frame
 uint32_t g_retraceNow = 0;         // guest retrace count at the current frame's start
 PPCContext g_regsNow{};            // main thread registers at the current frame's start
+uint64_t g_ioNow = 0;              // sched::IoCount() at the current frame's start
+uint32_t g_skipped = 0;            // sync tests skipped for I/O in the window
 uint32_t g_frame = 0;              // current frame number
 bool g_started = false;
 
@@ -327,8 +332,75 @@ void Compare()
             std::printf("[rb]   page %08X: %u bytes differ from +%03X (was %08X, replay %08X)\n", guest, count, first,
                 Word(was + (first & ~3u)), Word(now + (first & ~3u)));
     }
-    std::printf("[rb] sync test at frame %u: %zu pages in the window, %d differ\n", g_frame, pages.size(), bad);
+    std::printf("[rb] sync test at frame %u (%u skipped for I/O so far): %zu pages in the window, %d differ\n", g_frame, g_skipped, pages.size(), bad);
     std::fflush(stdout);
+}
+
+uint64_t Fnv(const uint8_t* p, size_t n, uint64_t h = 1469598103934665603ull)
+{
+    for (size_t k = 0; k < n; ++k)
+        h = (h ^ p[k]) * 1099511628211ull;
+    return h;
+}
+
+// PM_RB_HASH=[<scene>[#<visit>]@]<reads> (default scene scMelee, visit 1): at that frame start, write one hash
+// per set page (granule-masked, like Compare), one per heap outside the set, and the main registers to
+// PM_RB_HASH_OUT (default rb_hash.txt). Diffing two instances' files shows what differs at a session start.
+void HashDump(const PPCContext& ctx)
+{
+    static const char* spec = std::getenv("PM_RB_HASH");
+    static bool done = false;
+    if (!spec || done)
+        return;
+    std::string scene = "scMelee";
+    uint32_t visit = 1;
+    const char* reads = spec;
+    if (const char* at = std::strchr(spec, '@'))
+    {
+        scene.assign(spec, at);
+        if (size_t h = scene.find('#'); h != std::string::npos)
+        {
+            visit = uint32_t(std::strtoul(scene.c_str() + h + 1, nullptr, 10));
+            scene.resize(h);
+        }
+        reads = at + 1;
+    }
+
+    if (PmReadsInScene(scene.c_str(), visit) < std::strtoll(reads, nullptr, 10))
+        return;
+    done = true;
+    BuildSet();
+    const char* out = std::getenv("PM_RB_HASH_OUT");
+    FILE* f = std::fopen(out ? out : "rb_hash.txt", "w");
+    if (!f)
+        return;
+    std::vector<uint8_t> page(kPage);
+    for (uint32_t i = 0; i < 0x40000u; ++i)
+    {
+        uint32_t ofs, guest;
+        if (!g_pageInSet[i] || !PageInfo(i, ofs, guest))
+            continue;
+        std::memcpy(page.data(), Host(guest), kPage);
+        for (uint32_t b = 0; b < kPage; ++b)
+            if (!g_set[(ofs + b) >> kGranuleShift] || ExcludedWord(guest + b))
+                page[b] = 0;
+        std::fprintf(f, "page %08X %016llX\n", guest, (unsigned long long)Fnv(page.data(), kPage));
+    }
+    for (const auto& [name, r] : g_heaps)
+    {
+        bool inSet = false;
+        for (const char* n : kHeaps)
+            inSet |= name == n;
+        if (!inSet && r.second > r.first && r.second - r.first < 0x2000000u)
+            std::fprintf(f, "heap %s %08X-%08X %016llX\n", name.c_str(), r.first, r.second,
+                (unsigned long long)Fnv(Host(r.first), r.second - r.first));
+    }
+    for (int k = 14; k < 32; ++k)
+        std::fprintf(f, "r%d %08X\n", k, (&ctx.r0)[k].u32);
+    for (int k = 14; k < 32; ++k)
+        std::fprintf(f, "f%d %016llX\n", k, (unsigned long long)(&ctx.f0)[k].u64);
+    std::fclose(f);
+    std::printf("[rb] hash dump written at %s#%u read %s\n", scene.c_str(), visit, reads);
 }
 } // namespace
 
@@ -353,6 +425,7 @@ void FrameStart(PPCContext& ctx)
         f.updates = g_updatesNow;
         f.retrace = g_retraceNow;
         f.regs = g_regsNow;
+        f.io = g_ioNow;
         g_frames.push_back(std::move(f));
         while (g_frames.size() > kMaxFrames)
             g_frames.pop_front();
@@ -373,6 +446,13 @@ void FrameStart(PPCContext& ctx)
         Frame f = Collect(g_frame - 1);
         (void)f;
         g_windowPages.clear();
+    }
+    else if (!g_replaying && g_frame >= g_testFrom && g_frame % g_testEvery == 0 && g_frames.size() > size_t(g_testN) &&
+             (sched::IoPending() || !Find(g_frame - uint32_t(g_testN)) ||
+              Find(g_frame - uint32_t(g_testN))->io != sched::IoCount()))
+    {
+        // Async I/O in the window (a load's data and callback are outside the set): no rewind across it.
+        ++g_skipped;
     }
     else if (!g_replaying && g_frame >= g_testFrom && g_frame % g_testEvery == 0 && g_frames.size() > size_t(g_testN))
     {
@@ -400,6 +480,7 @@ void FrameStart(PPCContext& ctx)
     timebase::SetFrame(g_frame);
     g_retraceNow = timebase::GuestRetraceCount();
     g_regsNow = ctx;
+    g_ioNow = sched::IoCount();
     if (static bool once = false; !once && (once = true))
         std::printf("[rb] frame start sp %08X\n", ctx.r1.u32);
     ++g_frame;
@@ -415,6 +496,7 @@ void OnHeap(const std::string& name, uint32_t head, uint32_t end)
 uint32_t Read32Pub(uint32_t guest) { return Read32(guest); }
 
 bool Resimulating() { return g_replaying; }
+void HashDumpPub(const PPCContext& ctx) { HashDump(ctx); }
 bool Active() { return g_started; }
 
 void OnUpdate()
@@ -450,7 +532,10 @@ HLE(updateSystem__11gfPadSystemFv)
     const bool loop = uint32_t(ctx.lr) == 0x800171D0u;
     const uint32_t pads = ctx.r3.u32;
     if (loop)
+    {
         rollback::FrameStart(ctx);
+        rollback::HashDumpPub(ctx);
+    }
     HLE_ORIG(updateSystem__11gfPadSystemFv)(ctx, base);
     // The loop runs clamp(gfPadSystem +48, 1, 3) update passes: retraces counted since the last frame (VI
     // side, wall clock). While rollback runs every frame is exactly one pass, on every peer and on replay.

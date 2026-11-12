@@ -171,7 +171,11 @@ namespace sched
         nextAudio = clock::now() + AUDIO_PERIOD;
     }
 
-    void Defer(std::function<void()> fn) { deferred.push_back(std::move(fn)); }
+    // Async I/O activity (every deferred IOS/DVD reply): rollback never rewinds across it.
+    uint64_t ioCount = 0;
+    void Defer(std::function<void()> fn) { ++ioCount; deferred.push_back(std::move(fn)); }
+    uint64_t IoCount() { return ioCount; }
+    bool IoPending() { return !deferred.empty(); }
 
     void SetDecrementer(uint32_t ticks)
     {
