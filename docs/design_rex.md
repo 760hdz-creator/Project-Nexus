@@ -106,7 +106,13 @@ REX patches code at run time in three ways; static recompile handles each:
   logs each guard. Found with `PM_WATCH_ADDR=<guest>@<retrace>` (x64 data breakpoint, main.cpp).
 - `gfPoolFree Error: Already free` (P+/REX): explained in hle/pplus_compat.cpp (sel_char and AsyncRSP
   both free the portrait buffers; gfPoolFree only reports).
-- OPEN: P1 Mega Man (131) vs CPU Blood (71): 1 in 4 matches crash during Blood's Final Smash
-  (FitBloodFinal.pac loaded; ft_blood 82B243F0 -> sora_melee 80775838 -> ft_megaman 830CAA50 ->
-  8083CEE8 -> 8089A55C reads 0x90). Repro: rex_ex_p1.script + PM_FORCE_SLOT=1=71,3=71. Regress
-  rex_ex_p1 forces CPU Banjo (145) to stay deterministic; rex_vs keeps random CPUs.
+- FIXED 2026-11-11 (guard, REX clone gap): CPU Blood (71) Final Smash crashed 1 match in 4 when it caught
+  Mega Man. Blood is a Captain Falcon clone (ft_blood.rel keeps ft_captain's REL id 100); the victim
+  status (sora_melee fn_27_18FB48 and 3 more sites, `li r4,9`) reads
+  ftCommonDataAccesser::getData(9)[144], set only for kinds in the match -> null+0x90 (hardware would
+  fault too). hle/pplus_compat.cpp: a null getData(kind) falls back to a loaded kind whose BrawlEx
+  FighterConfig module has the same REL id (643 getData calls, many with constant kinds). 8 forced
+  runs after: 0 crashes, Final completes. Repro: rex_ex_p1.script + PM_FORCE_SLOT=1=71,3=71.
+- OPEN (seen once in 63 runs, 4 instances sharing the GPU): host hang in Aurora begin_frame ->
+  acquire_mapped_staging_buffer (wait_for_gpu_progress loops; staging map never completes, likely
+  device loss) at match load. Watchdog shows frames stopped, decrementer alarm overdue.

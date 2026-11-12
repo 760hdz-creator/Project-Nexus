@@ -18,6 +18,9 @@
 #include "../memory.h"
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <map>
+#include "../mod_paths.h"
 
 HLE_DECLARE_ORIG(alloc__13gfHeapManagerFQ25Heaps8HeapTypeUll);
 HLE(alloc__13gfHeapManagerFQ25Heaps8HeapTypeUll)
@@ -136,5 +139,65 @@ PPC_FUNC(sub_807143D0)
 {
     PPC_STORE_U32(ctx.r1.u32 - 40, 0);
     __imp__sub_807143D0(ctx, base);
+}
+
+// ftCommonDataAccesser::getData(kind) (sora_melee 8084FE8C) returns a fighter kind's common data,
+// set only for kinds in the match. Final Smash victim statuses hard-code the base fighter's kind:
+// REX Blood (71, a Captain Falcon clone, ft_blood.rel) catching Mega Man -> fn_27_18FB48 reads
+// getData(9)[144] with no Falcon loaded -> null+0x90 (hardware would fault too; 1 in 4 matches).
+// A null result falls back to a loaded kind whose BrawlEx FighterConfig module has the same REL id
+// as the asked kind's (clones keep their base's module id: ft_blood/ft_captain = 100).
+static int FighterRelId(uint32_t kind)
+{
+    static std::map<uint32_t, int> cache;
+    auto it = cache.find(kind);
+    if (it != cache.end())
+        return it->second;
+    int id = -1;
+    char cfg[32];
+    std::snprintf(cfg, sizeof(cfg), "Fighter%02X.dat", kind);
+    std::ifstream f(modpaths::Pf() / "BrawlEx" / "FighterConfig" / cfg, std::ios::binary);
+    char name[33] = {};
+    if (f.seekg(0x90) && f.read(name, 32))
+    {
+        for (const auto& dir : { modpaths::Pf() / "module", g_root / "Disc" / "DATA" / "files" / "module" })
+        {
+            std::ifstream r(dir / name, std::ios::binary);
+            unsigned char b[4];
+            if (r.read((char*)b, 4))
+            {
+                id = (b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3];
+                break;
+            }
+        }
+    }
+    return cache[kind] = id;
+}
+
+extern "C" PPC_FUNC(__imp__sub_8084FE8C);
+PPC_FUNC(sub_8084FE8C)
+{
+    const PPCContext in = ctx;
+    __imp__sub_8084FE8C(ctx, base);
+    if (ctx.r3.u32 != 0)
+        return;
+    const int id = FighterRelId(in.r4.u32);
+    if (id <= 0)
+        return;
+    for (uint32_t k = 0; k < 256; ++k)
+    {
+        if (k == in.r4.u32)
+            continue;
+        PPCContext c = in;
+        c.r4.u64 = k;
+        __imp__sub_8084FE8C(c, base);
+        if (c.r3.u32 && FighterRelId(k) == id)
+        {
+            if (CompatLog())
+                std::printf("[anmchr] getData(%u) null -> clone kind %u (module id %d) lr %08X\n", in.r4.u32, k, id, uint32_t(in.lr));
+            ctx.r3.u64 = c.r3.u32;
+            return;
+        }
+    }
 }
 #endif
