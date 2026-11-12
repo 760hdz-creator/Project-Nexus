@@ -103,3 +103,21 @@ HLE(process__6gfTaskFQ26gfTask11ProcessType)
     std::printf("  lr %08X, task words %08X %08X %08X %08X\n", uint32_t(ctx.lr), PPC_LOAD_U32(task), PPC_LOAD_U32(task + 4), PPC_LOAD_U32(task + 8), PPC_LOAD_U32(task + 0x3C));
 }
 
+
+// PM_SCNMDL_LOG=1: ScnMdl construct (fn_801B0B40: allocator r3, ResMdl r5, ...) returning null: args,
+// ResMdl name, caller (REX sweep: item model for Navarre 87 / Daisy 94 came back null -> write to +0x11C).
+HLE_DECLARE_ORIG(fn_801B0B40);
+HLE(fn_801B0B40)
+{
+    const PPCContext in = ctx;
+    HLE_ORIG(fn_801B0B40)(ctx, base);
+    static const bool log = std::getenv("PM_SCNMDL_LOG") != nullptr;
+    if (log && ctx.r3.u32 == 0)
+    {
+        const uint32_t mdl = in.r5.u32 ? PPC_LOAD_U32(in.r5.u32) : 0;
+        const uint32_t nameOfs = mdl ? PPC_LOAD_U32(mdl + 0x14) : 0;
+        std::printf("[scnmdl] construct null: alloc %08X size* %08X resmdl %08X (%08X name@+14 %08X) r6 %08X r7 %08X r8 %08X lr %08X\n",
+            in.r3.u32, in.r4.u32, in.r5.u32, mdl, nameOfs, in.r6.u32, in.r7.u32, in.r8.u32, uint32_t(in.lr));
+        std::fflush(stdout);
+    }
+}

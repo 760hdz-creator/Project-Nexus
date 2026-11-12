@@ -15,6 +15,68 @@ index 7f05dc6..8f65bf8 100644
    pass.SetViewport(vp.left, vp.top, vp.width, vp.height, minDepth, maxDepth);
  }
  
+diff --git a/lib/gfx/frame.cpp b/lib/gfx/frame.cpp
+index 82e25ea..944c491 100644
+--- a/lib/gfx/frame.cpp
++++ b/lib/gfx/frame.cpp
+@@ -182,6 +182,27 @@ void wait_for_gpu_progress(std::chrono::nanoseconds sleepDuration) {
+   std::this_thread::sleep_for(sleepDuration);
+ }
+ 
++// Project M: a wait loop that makes no progress for 2 s (seen once: begin_frame waiting for a
++// staging buffer map whose callback never ran) logs the worker state once and then pumps Dawn
++// events from this thread too (Instance::ProcessEvents is thread safe), in case the worker-idle
++// gate above never opens.
++struct StallWatch {
++  const char* what;
++  PresentClock::time_point start = PresentClock::now();
++  bool logged = false;
++  void tick() {
++    if (PresentClock::now() - start < std::chrono::seconds{2}) {
++      return;
++    }
++    if (!logged) {
++      logged = true;
++      Log.warn("{} stalled 2 s (worker idle {}, process-events queued {}); pumping events here", what,
++               render_worker::is_idle(), g_processEventsQueued.load(std::memory_order_acquire));
++    }
++    process_events();
++  }
++};
++
+ void pace_frame_start() {
+   ZoneScopedN("Frame start pacing");
+   if (g_frameSlots.free_count() == FrameSlotCount) {
+@@ -582,7 +603,9 @@ void shutdown() {
+ bool wait_for_staging_buffer(size_t slot) {
+   ZoneScopedN("Wait for buffer map");
+   map_staging_buffer(slot);
++  StallWatch stall{"wait_for_staging_buffer"};
+   while (true) {
++    stall.tick();
+     const auto mappingState = g_mappingStates[slot].load(std::memory_order_acquire);
+     if (mappingState == BufferMapState::Mapped) {
+       return true;
+@@ -597,7 +620,9 @@ bool wait_for_staging_buffer(size_t slot) {
+ size_t acquire_frame_slot() {
+   ZoneScopedN("Acquire frame slot");
+   const auto waitStart = PresentClock::now();
++  StallWatch stall{"acquire_frame_slot"};
+   while (true) {
++    stall.tick();
+     if (const auto slot = g_frameSlots.try_acquire()) {
+       const auto waitDuration = PresentClock::now() - waitStart;
+       const double waitMs = std::chrono::duration<double, std::milli>{waitDuration}.count();
+@@ -610,7 +635,9 @@ size_t acquire_frame_slot() {
+ 
+ std::optional<size_t> acquire_mapped_staging_buffer() {
+   ZoneScopedN("Acquire mapped staging buffer");
++  StallWatch stall{"acquire_mapped_staging_buffer"};
+   while (true) {
++    stall.tick();
+     if (auto slot = g_stagingSlots.try_acquire()) {
+       if (wait_for_staging_buffer(*slot)) {
+         return *slot;
 diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
 index e846a89..81224d5 100644
 --- a/lib/gx/command_processor.cpp

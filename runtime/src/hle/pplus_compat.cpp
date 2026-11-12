@@ -200,4 +200,26 @@ PPC_FUNC(sub_8084FE8C)
         }
     }
 }
+
+#ifdef PM_REX
+// REX Gecko C2 at sora_melee 80761624 (fn_27_56BEC, block 8055F560): checks its caller by LR - 807689A8
+// runs the original instruction only, 80762098 uses r31, any other caller r28 - and reads [r8+12]. Caller
+// 80769234 (fn_27_5E214) has r28 = a vtable result (1 there, rex_classic 2026-11-11 crash: read 0xD;
+// hardware would fault too). With r28 not a pointer, that caller takes the C2's first (no-op) path.
+extern "C" PPC_FUNC(__imp__sub_80761600);
+PPC_FUNC(sub_80761600)
+{
+    const uint32_t lr = uint32_t(ctx.lr);
+    if (lr == 0x80769238u && (ctx.r28.u32 < 0x80000000u || ctx.r28.u32 >= 0x94000000u))
+    {
+        if (CompatLog())
+            std::printf("[anmchr] C2 80761624 from 80769234 with r28 %08X: original path\n", ctx.r28.u32);
+        ctx.lr = 0x807689A8u;
+        __imp__sub_80761600(ctx, base);
+        ctx.lr = lr;
+        return;
+    }
+    __imp__sub_80761600(ctx, base);
+}
+#endif
 #endif

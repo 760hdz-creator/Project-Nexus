@@ -113,6 +113,21 @@ REX patches code at run time in three ways; static recompile handles each:
   fault too). hle/pplus_compat.cpp: a null getData(kind) falls back to a loaded kind whose BrawlEx
   FighterConfig module has the same REL id (643 getData calls, many with constant kinds). 8 forced
   runs after: 0 crashes, Final completes. Repro: rex_ex_p1.script + PM_FORCE_SLOT=1=71,3=71.
-- OPEN (seen once in 63 runs, 4 instances sharing the GPU): host hang in Aurora begin_frame ->
-  acquire_mapped_staging_buffer (wait_for_gpu_progress loops; staging map never completes, likely
-  device loss) at match load. Watchdog shows frames stopped, decrementer alarm overdue.
+- EX fighter sweep 2026-11-11 (`sh tools/rex_cpu_sweep.sh [slot...]`: each BrawlEx slot >= 64 forced as CPU,
+  items on, 230 s, PM_SWEEP_JOBS parallel; summary per slot with guard hits): 105 slots, 0 crashes from the
+  known gaps (guards hold). More missing bones (GetResNode guard): 102 (95 > 59), 118 (20 > 18), 127, 140
+  (58/59 > 52), 162 Sora, 204 (95 > 65). Some runs stay in match #1 for 230 s (long matches, not hangs).
+- FIXED 2026-11-11 (guard): rex_classic crash in REX Gecko C2 at sora_melee 80761624 (block 8055F560): it
+  picks r8 by caller LR (807689A8 = original instruction only, 80762098 = r31, else r28) and reads
+  [r8+12]; caller 80769234 (fn_27_5E214) has r28 = a vtable result (1) -> read 0xD (hardware would fault
+  too). hle/pplus_compat.cpp: that caller with a non-pointer r28 takes the C2's original-instruction path.
+- OPEN (2 of 105 sweep runs, 4 parallel; not reproduced in 10 more, slots 87 Navarre / 94 Daisy): item
+  model construct (fn_801B0B40) returned null in itManager::createItemInstance -> soModelModuleImpl
+  constructInstance -> fn_27_88E4 writes null+0x11C. Which item unknown; `PM_SCNMDL_LOG=1` logs the next
+  one (allocator, ResMdl, caller).
+- OPEN (Aurora/Dawn, only with 4-8 instances sharing the GPU, ~2 in 170 runs): the render worker blocks inside
+  Dawn's D3D12 CreateBindGroup (aurora::webgpu::resample, encode_op); the main thread then waits in
+  begin_frame -> acquire_frame_slot for good. No device loss (the callback would FATAL). Prebuilt
+  webgpu_dawn.dll has no PDB, so Dawn's frames are unnamed (the "vulkan" names in dumps are nearest exports).
+  Diagnostics: Aurora StallWatch logs "<wait> stalled 2 s (worker idle ...)" and pumps events; the
+  watchdog dumps every host thread when the main stack does not move (PM_WATCHDOG_ALL=1 always).

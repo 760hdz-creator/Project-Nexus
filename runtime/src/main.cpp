@@ -15,6 +15,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <dbghelp.h>
+#include <tlhelp32.h>
 #pragma comment(lib, "dbghelp.lib")
 
 static PPCContext g_mainCtx;
@@ -164,10 +165,65 @@ static void PrintHostLocation(uintptr_t rip)
     DWORD64 disp = 0;
     IMAGEHLP_LINE64 line{ sizeof(line) };
     DWORD ldisp = 0;
-    std::fprintf(stderr, "    %s+0x%llX", SymFromAddr(proc, rip, &disp, sym) ? sym->Name : "?", (unsigned long long)disp);
+    const char* name = SymFromAddr(proc, rip, &disp, sym) ? sym->Name : "?"; // before reading disp
+    std::fprintf(stderr, "    %s+0x%llX", name, (unsigned long long)disp);
     if (SymGetLineFromAddr64(proc, rip, &ldisp, &line))
         std::fprintf(stderr, "  %s:%lu", line.FileName, line.LineNumber);
     std::fprintf(stderr, "\n");
+}
+
+// Host stack of a suspended thread: unwind only (no heap while it may hold the heap lock).
+static int UnwindThread(HANDLE t, uintptr_t* pcs, int max)
+{
+    int n = 0;
+    CONTEXT c{};
+    c.ContextFlags = CONTEXT_FULL;
+    if (!GetThreadContext(t, &c))
+        return 0;
+    while (n < max && c.Rip)
+    {
+        pcs[n++] = uintptr_t(c.Rip);
+        DWORD64 imageBase;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &imageBase, nullptr);
+        if (!fn)
+        {
+            c.Rip = *(DWORD64*)c.Rsp; // leaf function
+            c.Rsp += 8;
+            continue;
+        }
+        void* handlerData;
+        DWORD64 establisher;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, c.Rip, fn, &c, &handlerData, &establisher, nullptr);
+    }
+    return n;
+}
+
+// Every other host thread's stack (render worker, pipeline compiler, audio...): hangs that are not
+// on the guest thread (e.g. Aurora waiting on its render worker) show where each thread sits.
+static void DumpOtherThreads(DWORD mainId)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return;
+    THREADENTRY32 te{ sizeof(te) };
+    const DWORD pid = GetCurrentProcessId(), self = GetCurrentThreadId();
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+    {
+        if (te.th32OwnerProcessID != pid || te.th32ThreadID == self || te.th32ThreadID == mainId)
+            continue;
+        HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
+        if (!t)
+            continue;
+        uintptr_t pcs[16];
+        SuspendThread(t);
+        const int n = UnwindThread(t, pcs, 16);
+        ResumeThread(t);
+        CloseHandle(t);
+        std::fprintf(stderr, "host thread %lu:\n", te.th32ThreadID);
+        for (int i = 0; i < n; i++)
+            PrintHostLocation(pcs[i]);
+    }
+    CloseHandle(snap);
 }
 
 // PM_WATCHDOG=<seconds> (default 15): sample the main thread's host stack a few times, then exit.
@@ -183,37 +239,29 @@ static void StartWatchdog(HANDLE mainThread)
         // Backstop: if a dump below deadlocks (the main thread can be suspended holding a lock it
         // needs), still exit with the watchdog code.
         CreateThread(nullptr, 0, [](void*) -> DWORD { Sleep(10000); TerminateProcess(GetCurrentProcess(), 4); return 0; }, nullptr, 0, nullptr);
+        bool sameStack = true;
+        uintptr_t firstTop = 0;
         for (int sample = 0; sample < 3; sample++)
         {
             // While suspended only unwind (no heap: the main thread may hold the heap lock, and
             // dbghelp/printf allocate); symbolize after resuming.
             uintptr_t pcs[12];
-            int n = 0;
             SuspendThread(args->first);
-            CONTEXT c{};
-            c.ContextFlags = CONTEXT_FULL;
-            GetThreadContext(args->first, &c);
-            while (n < 12 && c.Rip)
-            {
-                pcs[n++] = uintptr_t(c.Rip);
-                DWORD64 imageBase;
-                PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &imageBase, nullptr);
-                if (!fn)
-                {
-                    c.Rip = *(DWORD64*)c.Rsp; // leaf function
-                    c.Rsp += 8;
-                    continue;
-                }
-                void* handlerData;
-                DWORD64 establisher;
-                RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, c.Rip, fn, &c, &handlerData, &establisher, nullptr);
-            }
+            const int n = UnwindThread(args->first, pcs, 12);
             ResumeThread(args->first);
+            const uintptr_t top = n > 4 ? pcs[4] : 0; // below sleep/wait frames
+            if (sample == 0)
+                firstTop = top;
+            sameStack &= top == firstTop;
             std::fprintf(stderr, "watchdog sample %d: guest lr=%08llX r1=%08X r3=%08X\n", sample, (unsigned long long)g_mainCtx.lr, g_mainCtx.r1.u32, g_mainCtx.r3.u32);
             for (int i = 0; i < n; i++)
                 PrintHostLocation(pcs[i]);
             Sleep(500);
         }
+        // Other host threads only when the guest looks stuck (main stack top identical in all samples;
+        // PM_WATCHDOG_ALL=1 always).
+        if (std::getenv("PM_WATCHDOG_ALL") || sameStack)
+            DumpOtherThreads(GetThreadId(args->first));
         sched::DumpThreads();
         DumpRam();
         // PM_DUMP=<hex addr>:<words>,... prints guest words at exit (e.g. runtime code patches)
