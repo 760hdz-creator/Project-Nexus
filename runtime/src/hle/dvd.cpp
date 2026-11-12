@@ -163,7 +163,7 @@ HLE(DVDReadAbsAsyncPrio)
     mem::Write32(block + B_CALLBACK, cb);
     mem::Write32(block + B_STATE, 1); // busy
     uint32_t n = DiscRead(uint64_t(off) << 2, dst, size);
-    sched::Defer([block, cb, n] {
+    sched::DeferIo([block, cb, n] {
         mem::Write32(block + B_TRANSFER_TOTAL, n);
         mem::Write32(block + B_STATE, 0); // end
         GuestCall(cb, { n, block });

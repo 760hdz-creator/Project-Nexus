@@ -251,7 +251,7 @@ namespace
     void Reply(uint32_t cb, uint32_t arg, int32_t result)
     {
         if (cb)
-            sched::Defer([cb, arg, result] { GuestCall(cb, { uint32_t(result), arg }); });
+            sched::DeferIo([cb, arg, result] { GuestCall(cb, { uint32_t(result), arg }); });
     }
 }
 

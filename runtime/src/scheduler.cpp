@@ -173,9 +173,16 @@ namespace sched
 
     // Async I/O activity (every deferred IOS/DVD reply): rollback never rewinds across it.
     uint64_t ioCount = 0;
-    void Defer(std::function<void()> fn) { ++ioCount; deferred.push_back(std::move(fn)); }
+    int ioPending = 0;
+    void Defer(std::function<void()> fn) { deferred.push_back(std::move(fn)); }
+    void DeferIo(std::function<void()> fn)
+    {
+        ++ioCount;
+        ++ioPending;
+        deferred.push_back([fn = std::move(fn)] { --ioPending; fn(); });
+    }
     uint64_t IoCount() { return ioCount; }
-    bool IoPending() { return !deferred.empty(); }
+    bool IoPending() { return ioPending != 0; }
 
     void SetDecrementer(uint32_t ticks)
     {

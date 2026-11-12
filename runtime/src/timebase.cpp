@@ -16,6 +16,9 @@ bool g_frameMode = false;
 uint64_t g_frameBase = 0, g_frameNow = 0;
 std::unordered_map<uint32_t, uint64_t> g_threadReads; // reads this frame, per guest thread
 uint32_t g_retraceOffset = 0;
+int64_t g_wallOffset = 0;      // wall time after frame mode ends continues from the last frame time
+uint32_t g_firstFrame = 0;
+bool g_baseSet = false;
 
 uint64_t WallTimebase()
 {
@@ -46,7 +49,7 @@ extern "C" uint64_t PpcGuestTimebase()
             return g_frameNow + g_threadReads[t] * TB_PER_READ;
         return g_frameNow + ++g_threadReads[t] * TB_PER_READ;
     }
-    return WallTimebase();
+    return uint64_t(int64_t(WallTimebase()) + g_wallOffset);
 }
 
 namespace vi { extern uint32_t retraceCount; }
@@ -65,6 +68,26 @@ void SetGuestRetraceCount(uint32_t value)
     g_retraceOffset = vi::retraceCount - value;
 }
 
+// A session's time: `base` at frame `frame` (the host's time base, so both peers read the same times).
+void SetBase(uint64_t base, uint32_t frame)
+{
+    g_frameMode = false;
+    g_baseSet = true;
+    g_frameBase = base;
+    g_firstFrame = frame;
+}
+
+// Back to wall time, continuing from the current frame time (never backwards).
+void EndFrameMode()
+{
+    if (!g_frameMode)
+        return;
+    const uint64_t now = g_frameNow + TB_PER_FRAME;
+    g_frameMode = false;
+    g_baseSet = false;
+    g_wallOffset = int64_t(now) - int64_t(WallTimebase());
+}
+
 uint64_t ThreadReads(uint32_t thread)
 {
     auto it = g_threadReads.find(thread);
@@ -74,14 +97,16 @@ uint64_t ThreadReads(uint32_t thread)
 // Frame `frame` starts: guest time = time at the first call + (frame - first frame) retraces.
 void SetFrame(uint32_t frame)
 {
-    static uint32_t first = 0;
     if (!g_frameMode)
     {
         g_frameMode = true;
-        g_frameBase = WallTimebase();
-        first = frame;
+        if (!g_baseSet)
+        {
+            g_frameBase = uint64_t(int64_t(WallTimebase()) + g_wallOffset);
+            g_firstFrame = frame;
+        }
     }
-    g_frameNow = g_frameBase + uint64_t(int64_t(frame) - int64_t(first)) * TB_PER_FRAME;
+    g_frameNow = g_frameBase + uint64_t(int64_t(frame) - int64_t(g_firstFrame)) * TB_PER_FRAME;
     g_threadReads.clear();
 }
 } // namespace timebase

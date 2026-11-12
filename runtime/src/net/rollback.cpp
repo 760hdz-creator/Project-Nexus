@@ -31,7 +31,9 @@
 
 extern "C" uint8_t g_ppcDirtyPages[0x40000] = {};
 
-namespace timebase { uint64_t ThreadReads(uint32_t thread); void SetFrame(uint32_t frame); uint32_t GuestRetraceCount(); void SetGuestRetraceCount(uint32_t value); }
+namespace gxbridge { void Submit(); }
+namespace session { bool Enabled(); bool TryBegin(PPCContext& ctx); int64_t BeforeFrame(uint32_t frame); }
+namespace timebase { void EndFrameMode(); uint64_t ThreadReads(uint32_t thread); void SetFrame(uint32_t frame); uint32_t GuestRetraceCount(); void SetGuestRetraceCount(uint32_t value); }
 
 void ForEachRelDataSection(void (*fn)(uint32_t home, uint32_t size)); // hle/os_module.cpp
 int64_t PmReadsInScene(const char* scene, uint32_t visit);                // hle/pad.cpp
@@ -89,9 +91,10 @@ const char* const kHeaps[] = { "System", "Effect", "Fighter1Instance", "Fighter2
     "Fighter4Resoruce2", "StageResoruce", "IteamResource", "PokemonResource", "AssistFigureResource",
     "ItemExtraResource", "WiiPad", "Replay", "Tmp", "MenuInstance", "OverlayFighter1", "OverlayFighter2",
     "OverlayFighter3", "OverlayFighter4", "FighterKirbyResource1", "FighterKirbyResource2", "FighterKirbyResource3",
-    "CommonResource" };
+    "CommonResource", "System FW" }; // System FW (whole): gfPadSystem queue + bookkeeping, file IO, tasks, camera
 
 struct Range { uint32_t addr, size; };
+std::vector<uint32_t> g_alarms;   // every OSAlarm seen (OSCreateAlarm / OSSetAlarm hooks)
 // Learned DOL / main-thread ranges (facts from Brawl Online gp-v29; vanilla RSBE01 addresses).
 const Range kAdd[] = {
     { 0x805A00B8, 0x8 }, { 0x805A0420, 0x8 }, { 0x8059FF58, 0x4 }, { 0x804977B4, 0xC }, // RNGs, PRNG log
@@ -117,7 +120,8 @@ const Range kAdd[] = {
 // Word-exact exclusions inside set granules, owned by VI/render pacing (kept through a rewind, never compared):
 // gfApplication's retrace count (VI post-retrace callback), gfFrameBuffer time stamps (+0x40..+0x77).
 const Range kExcludeWords[] = { { 0x805B5014, 0x4 }, { 0x805B5070, 0x38 } };
-const Range kExclude[] = { { 0x804A3E90, 0x578 }, { 0x80611F40, 0x20 }, { 0x805B7660, 0x20 }, { 0x805B5034, 0x20 } };
+const Range kExclude[] = { { 0x804A3E90, 0x578 }, { 0x80611F40, 0x20 }, { 0x805B7660, 0x20 }, { 0x805B5034, 0x20 },
+    { 0x805BACC0, 0x40 }, { 0x805B85E0, 0x40 } }; // OSAlarms in System FW (pad alarm, a sleep alarm): queue links
 
 void BuildSet()
 {
@@ -134,6 +138,8 @@ void BuildSet()
         Mark(r.addr, r.size, 1);
     for (const Range& r : kExclude)
         Mark(r.addr, r.size, 0);
+    for (uint32_t a : g_alarms)
+        Mark(a, 0x30, 0); // OSAlarm: handler, tag, fire, prev, next, period, start
     std::fill(g_pageInSet.begin(), g_pageInSet.end(), 0);
     size_t granules = 0;
     for (uint32_t i = 0; i < 0x40000u; ++i)
@@ -162,6 +168,7 @@ struct Frame
     uint32_t retrace = 0;          // guest VIGetRetraceCount at the frame's start
     uint64_t io = 0;               // sched::IoCount() at the frame's start
     PPCContext regs{};             // main thread registers at the frame's start (loop locals live in r14-r31)
+    std::vector<uint8_t> lc;       // locked cache (0xE0000000, 16 KB) at the frame's start: code keeps data there
 };
 
 std::vector<uint8_t> g_shadow;     // RAM at the last frame start
@@ -171,8 +178,12 @@ std::vector<uint8_t> g_padsNow;    // pads read in the current frame
 uint32_t g_updatesNow = 0;         // update passes in the current frame
 uint32_t g_retraceNow = 0;         // guest retrace count at the current frame's start
 PPCContext g_regsNow{};            // main thread registers at the current frame's start
+std::vector<uint8_t> g_lcNow;      // locked cache at the current frame's start
 uint64_t g_ioNow = 0;              // sched::IoCount() at the current frame's start
 uint32_t g_skipped = 0;            // sync tests skipped for I/O in the window
+bool g_alt = std::getenv("PM_RB_ALT") != nullptr; // sync test: first replay with altered inputs (a misprediction)
+bool g_altPass = false;
+uint32_t g_replayFrom = 0;
 uint32_t g_frame = 0;              // current frame number
 bool g_started = false;
 
@@ -289,6 +300,14 @@ uint32_t Word(const uint8_t* p)
     uint32_t v;
     std::memcpy(&v, p, 4);
     return __builtin_bswap32(v);
+}
+
+Frame* FindMut(uint32_t number)
+{
+    for (Frame& f : g_frames)
+        if (f.number == number)
+            return &f;
+    return nullptr;
 }
 
 const Frame* Find(uint32_t number)
@@ -408,51 +427,117 @@ void HashDump(const PPCContext& ctx)
 void FrameStart(PPCContext& ctx)
 {
     Config();
-    if (!g_testN)
+    const bool sessionMode = session::Enabled() || (g_started && !g_testN);
+    if (!g_testN && !sessionMode)
         return;
+    bool beginning = false;
     if (!g_started)
     {
-        if (g_frame >= g_testFrom - 1)
-            Start();
-        ++g_frame;
-        return;
+        if (sessionMode)
+        {
+            // The session syncs state at its barrier and calls SessionStart (frame 0 starts now).
+            if (!session::TryBegin(ctx))
+                return;
+            beginning = true;
+        }
+        else
+        {
+            if (g_frame >= g_testFrom - 1)
+                Start();
+            ++g_frame;
+            return;
+        }
     }
-    // Close the frame that just ended.
-    if (!g_replaying)
+    // Close the frame that just ended. A replayed frame rebuilds its record (a session may have changed its
+    // inputs, so the old undo data is stale) and keeps the record's pads.
+    if (!beginning)
     {
         Frame f = Collect(g_frame - 1);
-        f.pads = std::move(g_padsNow);
         f.updates = g_updatesNow;
         f.retrace = g_retraceNow;
         f.regs = g_regsNow;
         f.io = g_ioNow;
-        g_frames.push_back(std::move(f));
-        while (g_frames.size() > kMaxFrames)
-            g_frames.pop_front();
+        f.lc = g_lcNow;
+        if (Frame* old = FindMut(f.number))
+        {
+            if (g_testN && old->updates != f.updates)
+                std::printf("[rb]   frame %u: %u update passes on replay, %u originally\n", f.number, f.updates, old->updates);
+            f.pads = std::move(old->pads);
+            *old = std::move(f);
+        }
+        else
+        {
+            f.pads = std::move(g_padsNow);
+            g_frames.push_back(std::move(f));
+            while (g_frames.size() > kMaxFrames)
+                g_frames.pop_front();
+        }
     }
-    // Replay: the frame that just ended must have run as many update passes as the original.
-    if (g_replaying)
-        if (const Frame* f = Find(g_frame - 1); f && f->updates != g_updatesNow)
-            std::printf("[rb]   frame %u: %u update passes on replay, %u originally\n",g_frame - 1, g_updatesNow, f->updates);
     g_padsNow.clear();
     g_padCall = 0;
     g_updatesNow = 0;
 
-    if (g_replaying && g_frame == g_replayEnd)
+    int64_t sessionTarget = -1;
+    bool endedReplay = false;
+    if (g_replaying && g_frame == g_replayEnd && g_altPass)
     {
-        Compare();
+        // PM_RB_ALT: the window ran once with altered inputs; rewind again and run it with the real ones.
+        g_altPass = false;
+        BuildSet();
+        gxbridge::Submit();
+        Rewind(g_replayFrom);
+        if (const Frame* f = Find(g_replayFrom))
+        {
+            timebase::SetGuestRetraceCount(f->retrace);
+            ctx = f->regs;
+            if (f->lc.size() == mem::LOCKED_CACHE_SIZE)
+                std::memcpy(Host(mem::LOCKED_CACHE), f->lc.data(), f->lc.size());
+        }
+        g_frame = g_replayFrom;
+    }
+    else if (g_replaying && g_frame == g_replayEnd)
+    {
+        endedReplay = true;
+        if (g_testN)
+            Compare();
         g_replaying = false;
-        // The replayed state stands: shadow and records follow it.
-        Frame f = Collect(g_frame - 1);
-        (void)f;
         g_windowPages.clear();
+    }
+    if (sessionMode && !beginning && !g_replaying)
+    {
+        sessionTarget = session::BeforeFrame(g_frame);
+        if (!g_started)
+            return; // the session ended
+    }
+    if (sessionTarget >= 0)
+    {
+        const uint32_t to = uint32_t(sessionTarget);
+        BuildSet();
+        gxbridge::Submit(); // pending GX commands reference display lists the rewind would change
+        Rewind(to);
+        if (const Frame* f = Find(to))
+        {
+            timebase::SetGuestRetraceCount(f->retrace);
+            ctx = f->regs;
+            if (f->lc.size() == mem::LOCKED_CACHE_SIZE)
+                std::memcpy(Host(mem::LOCKED_CACHE), f->lc.data(), f->lc.size());
+        }
+        g_replayEnd = g_frame;
+        g_frame = to;
+        g_replaying = true;
+    }
+    else if (sessionMode || beginning || endedReplay)
+    {
     }
     else if (!g_replaying && g_frame >= g_testFrom && g_frame % g_testEvery == 0 && g_frames.size() > size_t(g_testN) &&
              (sched::IoPending() || !Find(g_frame - uint32_t(g_testN)) ||
               Find(g_frame - uint32_t(g_testN))->io != sched::IoCount()))
     {
         // Async I/O in the window (a load's data and callback are outside the set): no rewind across it.
-        ++g_skipped;
+        if (++g_skipped <= 3)
+            std::printf("[rb] skip at frame %u: I/O pending %d, count %llu, window start %llu\n", g_frame, int(sched::IoPending()),
+                (unsigned long long)sched::IoCount(),
+                (unsigned long long)(Find(g_frame - uint32_t(g_testN)) ? Find(g_frame - uint32_t(g_testN))->io : ~0ull));
     }
     else if (!g_replaying && g_frame >= g_testFrom && g_frame % g_testEvery == 0 && g_frames.size() > size_t(g_testN))
     {
@@ -464,13 +549,18 @@ void FrameStart(PPCContext& ctx)
             if (f.number >= to)
                 g_windowPages.insert(g_windowPages.end(), f.pages.begin(), f.pages.end());
         BuildSet();
+        gxbridge::Submit();
         Rewind(to);
         if (const Frame* f = Find(to))
         {
             timebase::SetGuestRetraceCount(f->retrace);
             ctx = f->regs;
+            if (f->lc.size() == mem::LOCKED_CACHE_SIZE)
+                std::memcpy(Host(mem::LOCKED_CACHE), f->lc.data(), f->lc.size());
         }
         g_replayEnd = g_frame;
+        g_replayFrom = to;
+        g_altPass = g_alt;
         g_frame = to;
         g_replaying = true;
     }
@@ -481,9 +571,16 @@ void FrameStart(PPCContext& ctx)
     g_retraceNow = timebase::GuestRetraceCount();
     g_regsNow = ctx;
     g_ioNow = sched::IoCount();
+    g_lcNow.assign(Host(mem::LOCKED_CACHE), Host(mem::LOCKED_CACHE) + mem::LOCKED_CACHE_SIZE);
     if (static bool once = false; !once && (once = true))
         std::printf("[rb] frame start sp %08X\n", ctx.r1.u32);
     ++g_frame;
+}
+
+void OnAlarm(uint32_t alarm)
+{
+    if (std::find(g_alarms.begin(), g_alarms.end(), alarm) == g_alarms.end())
+        g_alarms.push_back(alarm);
 }
 
 void OnHeap(const std::string& name, uint32_t head, uint32_t end)
@@ -496,6 +593,77 @@ void OnHeap(const std::string& name, uint32_t head, uint32_t end)
 uint32_t Read32Pub(uint32_t guest) { return Read32(guest); }
 
 bool Resimulating() { return g_replaying; }
+uint32_t LiveFrame() { return g_frame - 1; }
+
+void SessionStart()
+{
+    g_frames.clear();
+    g_replaying = false;
+    g_frame = 0;
+    Start();
+}
+
+void SessionStop()
+{
+    g_started = false;
+    g_replaying = false;
+    g_frames.clear();
+    timebase::EndFrameMode();
+}
+
+// One hash per set page (granule-masked like Compare), for the session's start sync.
+void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out)
+{
+    BuildSet();
+    std::vector<uint8_t> page(kPage);
+    for (uint32_t i = 0; i < 0x40000u; ++i)
+    {
+        uint32_t ofs, guest;
+        if (!g_pageInSet[i] || !PageInfo(i, ofs, guest))
+            continue;
+        std::memcpy(page.data(), Host(guest), kPage);
+        for (uint32_t b = 0; b < kPage; ++b)
+            if (!g_set[(ofs + b) >> kGranuleShift] || ExcludedWord(guest + b))
+                page[b] = 0;
+        out.push_back({ guest, Fnv(page.data(), kPage) });
+    }
+}
+
+const uint8_t* PageData(uint32_t guest) { return Host(guest); }
+
+// The host's page content into this instance: set granules only (the rest belongs to state outside the set).
+void ApplyPage(uint32_t guest, const uint8_t* page)
+{
+    uint32_t ofs;
+    if (!ShadowOfs(guest, ofs))
+        return;
+    mem::MarkDirty(guest, kPage);
+    for (uint32_t b = 0; b < kPage; ++b)
+        if (g_set[(ofs + b) >> kGranuleShift] && !ExcludedWord(guest + b))
+            Host(guest)[b] = page[b];
+}
+
+// A closed frame's recorded input for one port (every PADRead of that frame).
+bool PatchPad(uint32_t frame, int port, const uint8_t* pad)
+{
+    Frame* f = FindMut(frame);
+    if (!f)
+        return false;
+    for (size_t at = 0; at + 48 <= f->pads.size(); at += 48)
+        std::memcpy(f->pads.data() + at + 12 * port, pad, 12);
+    return true;
+}
+
+// Hash of the whole set (desync check).
+uint64_t SetHash()
+{
+    std::vector<std::pair<uint32_t, uint64_t>> h;
+    PageHashes(h);
+    uint64_t all = 1469598103934665603ull;
+    for (auto& [g, v] : h)
+        all = Fnv(reinterpret_cast<const uint8_t*>(&v), 8, all);
+    return all;
+}
 void HashDumpPub(const PPCContext& ctx) { HashDump(ctx); }
 bool Active() { return g_started; }
 
@@ -514,6 +682,12 @@ bool ReplayPads(uint8_t* base, uint32_t status)
     {
         mem::MarkDirty(status, 48);
         std::memcpy(base + status, f->pads.data() + g_padCall * 48, 48);
+        if (g_altPass)
+        {
+            base[status] |= 0x01;      // A
+            base[status + 2] = 100;    // stick right
+            base[status + 12] |= 0x02; // port 2: B
+        }
     }
     ++g_padCall;
     return true;
@@ -533,7 +707,20 @@ HLE(updateSystem__11gfPadSystemFv)
     const uint32_t pads = ctx.r3.u32;
     if (loop)
     {
+        // +48 counts retraces since the last frame (VI callback, wall clock): one per frame while rollback runs,
+        // also for updateSystem itself and for checkpoints taken at the frame start.
+        if (rollback::Active())
+            mem::Write32(pads + 48, 1);
         rollback::FrameStart(ctx);
+        if (rollback::Active())
+        {
+            // Pads are sampled by gfPadSystem's periodic alarm (wall clock, 0..n samples per frame); while
+            // rollback runs the alarm does nothing and each frame takes exactly one sample here.
+            PPCContext c = ctx;
+            c.r3.u64 = pads;
+            HLE_SUB_updateLow__11gfPadSystemFv(c, base);
+            mem::Write32(pads + 48, 1);
+        }
         rollback::HashDumpPub(ctx);
     }
     HLE_ORIG(updateSystem__11gfPadSystemFv)(ctx, base);
@@ -597,4 +784,35 @@ HLE(fn_80023AE4)
     timebase::g_frozenThread = mem::Read32(0x800000E4u);
     HLE_ORIG(fn_80023AE4)(ctx, base);
     timebase::g_frozenThread = 0;
+}
+
+// gfPadSystem's periodic pad alarm: off while rollback runs (the frame start samples instead).
+HLE_DECLARE_ORIG(_alarmCallback__11gfPadSystemFP7OSAlarmP9OSContext);
+HLE(_alarmCallback__11gfPadSystemFP7OSAlarmP9OSContext)
+{
+    if (rollback::Active())
+        return;
+    HLE_ORIG(_alarmCallback__11gfPadSystemFP7OSAlarmP9OSContext)(ctx, base);
+}
+
+// Every OSAlarm the game creates or sets stays out of the rewind set wherever it lives: alarms are linked into
+// the OS alarm queue (interrupt-owned), and their fire times follow wall-clock decrementer work.
+namespace rollback { void OnAlarm(uint32_t alarm); }
+HLE_DECLARE_ORIG(OSCreateAlarm);
+HLE(OSCreateAlarm)
+{
+    rollback::OnAlarm(ctx.r3.u32);
+    HLE_ORIG(OSCreateAlarm)(ctx, base);
+}
+HLE_DECLARE_ORIG(OSSetAlarm);
+HLE(OSSetAlarm)
+{
+    rollback::OnAlarm(ctx.r3.u32);
+    HLE_ORIG(OSSetAlarm)(ctx, base);
+}
+HLE_DECLARE_ORIG(OSSetPeriodicAlarm);
+HLE(OSSetPeriodicAlarm)
+{
+    rollback::OnAlarm(ctx.r3.u32);
+    HLE_ORIG(OSSetPeriodicAlarm)(ctx, base);
 }

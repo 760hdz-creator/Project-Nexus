@@ -279,7 +279,8 @@ void PmPadScene(const std::string& scene)
     }
 }
 
-namespace rollback { bool ReplayPads(uint8_t* base, uint32_t status); void RecordPads(const uint8_t* base, uint32_t status); }
+namespace rollback { bool ReplayPads(uint8_t* base, uint32_t status); void RecordPads(const uint8_t* base, uint32_t status); uint32_t LiveFrame(); }
+namespace session { void OnPads(uint8_t* base, uint32_t status, uint32_t frame); }
 
 PPC_FUNC(sub_80215E68) { ctx.r3.u64 = 1; }   // PADInit
 PPC_FUNC(sub_80215C54) { ctx.r3.u64 = 1; }   // PADReset(mask)
@@ -299,5 +300,6 @@ PPC_FUNC(sub_80215FC4)
     useAurora = !forceXInput && ReadAurora();
     for (int port = 0; port < 4; port++)
         Fill(s + port * 12, port);
+    session::OnPads(base, s, rollback::LiveFrame());
     rollback::RecordPads(base, s);
 }

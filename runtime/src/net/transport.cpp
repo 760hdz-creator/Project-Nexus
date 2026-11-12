@@ -1,0 +1,217 @@
+// Loopback/LAN transport over TCP (see transport.h). Frame on the wire: u32 size (type + payload, little
+// endian), u8 type, payload. One receive thread fills a queue; the game thread polls it.
+#include "transport.h"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <thread>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using Socket = SOCKET;
+static void CloseSocket(Socket s) { closesocket(s); }
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using Socket = int;
+constexpr Socket INVALID_SOCKET = -1;
+static void CloseSocket(Socket s) { close(s); }
+#endif
+
+namespace net
+{
+namespace
+{
+Socket g_sock = INVALID_SOCKET;
+std::atomic<bool> g_connected{ false };
+std::mutex g_lock, g_sendLock;
+std::condition_variable g_cv;
+std::deque<Message> g_queue;
+std::thread g_reader;
+
+bool Startup()
+{
+#ifdef _WIN32
+    static bool done = false;
+    if (!done)
+    {
+        WSADATA wsa;
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+            return false;
+        done = true;
+    }
+#endif
+    return true;
+}
+
+bool RecvAll(void* p, size_t n)
+{
+    auto* b = static_cast<char*>(p);
+    while (n)
+    {
+        const int got = recv(g_sock, b, int(n), 0);
+        if (got <= 0)
+            return false;
+        b += got;
+        n -= size_t(got);
+    }
+    return true;
+}
+
+void Reader()
+{
+    for (;;)
+    {
+        uint8_t head[5];
+        if (!RecvAll(head, 5))
+            break;
+        const uint32_t size = uint32_t(head[0]) | (uint32_t(head[1]) << 8) | (uint32_t(head[2]) << 16) | (uint32_t(head[3]) << 24);
+        Message m;
+        m.type = head[4];
+        m.data.resize(size - 1);
+        if (size > 1 && !RecvAll(m.data.data(), m.data.size()))
+            break;
+        {
+            std::lock_guard<std::mutex> l(g_lock);
+            g_queue.push_back(std::move(m));
+        }
+        g_cv.notify_one();
+    }
+    g_connected = false;
+    g_cv.notify_all();
+    std::printf("[net] peer disconnected\n");
+    std::fflush(stdout);
+}
+
+void Started(Socket s)
+{
+    int one = 1;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+    g_sock = s;
+    g_connected = true;
+    g_reader = std::thread(Reader);
+    g_reader.detach();
+}
+} // namespace
+
+bool Listen(uint16_t port)
+{
+    if (!Startup())
+        return false;
+    Socket l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (l == INVALID_SOCKET)
+        return false;
+    int one = 1;
+    setsockopt(l, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(l, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(l, 1) != 0)
+    {
+        std::printf("[net] cannot listen on port %u\n", port);
+        CloseSocket(l);
+        return false;
+    }
+    std::printf("[net] waiting for a peer on port %u\n", port);
+    std::fflush(stdout);
+    Socket s = accept(l, nullptr, nullptr);
+    CloseSocket(l);
+    if (s == INVALID_SOCKET)
+        return false;
+    Started(s);
+    std::printf("[net] peer connected\n");
+    return true;
+}
+
+bool Connect(const char* address, uint16_t port)
+{
+    if (!Startup())
+        return false;
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    if (inet_pton(AF_INET, address, &a.sin_addr) != 1)
+        return false;
+    for (int tries = 0; tries < 300; ++tries)
+    {
+        Socket s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET)
+            return false;
+        if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0)
+        {
+            Started(s);
+            std::printf("[net] connected to %s:%u\n", address, port);
+            return true;
+        }
+        CloseSocket(s);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    std::printf("[net] no host at %s:%u\n", address, port);
+    return false;
+}
+
+bool Send(uint8_t type, const void* data, size_t size)
+{
+    if (!g_connected)
+        return false;
+    const uint32_t n = uint32_t(size + 1);
+    std::vector<char> buf(5 + size);
+    buf[0] = char(n), buf[1] = char(n >> 8), buf[2] = char(n >> 16), buf[3] = char(n >> 24), buf[4] = char(type);
+    if (size)
+        std::memcpy(buf.data() + 5, data, size);
+    std::lock_guard<std::mutex> l(g_sendLock);
+    const char* p = buf.data();
+    size_t left = buf.size();
+    while (left)
+    {
+        const int sent = send(g_sock, p, int(left), 0);
+        if (sent <= 0)
+            return false;
+        p += sent;
+        left -= size_t(sent);
+    }
+    return true;
+}
+
+bool Poll(Message& out)
+{
+    std::lock_guard<std::mutex> l(g_lock);
+    if (g_queue.empty())
+        return false;
+    out = std::move(g_queue.front());
+    g_queue.pop_front();
+    return true;
+}
+
+bool Wait(Message& out, int timeoutMs)
+{
+    std::unique_lock<std::mutex> l(g_lock);
+    g_cv.wait_for(l, std::chrono::milliseconds(timeoutMs), [] { return !g_queue.empty() || !g_connected; });
+    if (g_queue.empty())
+        return false;
+    out = std::move(g_queue.front());
+    g_queue.pop_front();
+    return true;
+}
+
+bool Connected() { return g_connected; }
+
+void Close()
+{
+    if (g_sock != INVALID_SOCKET)
+        CloseSocket(g_sock);
+    g_sock = INVALID_SOCKET;
+    g_connected = false;
+}
+} // namespace net
