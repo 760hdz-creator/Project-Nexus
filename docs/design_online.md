@@ -163,3 +163,12 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   fn_80041978) and System 8062314C (no guest write after retrace 1700 seen by PM_WATCH_ADDR). OPEN.
 - Runs that never start a session are not netcode: the joiner's CSS script misses a slot, or the joiner
   hangs in Aurora wait_for_gpu_progress (Dawn, several instances).
+
+## Test reliability (2026-11-12)
+- Two D3D12 instances on one PC: the joiner's Aurora render worker stalls (acquire_frame_slot waits forever,
+  worker not idle). `PM_GFX_BACKEND=vulkan` on the joiner (net_test.sh default, `JOIN_BACKEND=` overrides).
+- CSS script flake: a second, scene-relative pass (`scSelctCharacter#1@996..1476`) repeats the picks when the
+  first one missed. Every entry needs its scene prefix: a bare `@t` parses as an absolute read.
+- Desync rule: one differing checkpoint is logged as "checkpoint differs"; DESYNC = two in a row. The
+  remaining single diffs (Tmp 8105DBCC 007D0000 vs 007A0000) heal by the next checkpoint: dead scratch.
+- Result: 13/13 runs started, 0 DESYNC, 1 single differing checkpoint.

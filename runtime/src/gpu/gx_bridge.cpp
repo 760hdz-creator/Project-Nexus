@@ -9,6 +9,7 @@
 //   - EFB copies                            -> LOAD_COPY_SRC/DST/DEST, LOAD_DISP_COPY_SRC
 //   - CALL_DL                               -> the guest display list is walked inline
 // Aurora's own GX API is never used except GXCallDisplayList (submit bytes) and VIConfigure.
+#include <string>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -536,6 +537,14 @@ namespace
         AuroraConfig cfg{};
         cfg.appName = "Project Nexus";
         cfg.desiredBackend = BACKEND_AUTO;
+        // PM_GFX_BACKEND=d3d12|d3d11|vulkan|null (default auto). Two-instance tests put one side on Vulkan:
+        // two D3D12 instances on one PC hang in Dawn now and then (docs/design_online.md).
+        if (const char* b = std::getenv("PM_GFX_BACKEND"))
+        {
+            const std::string s = b;
+            cfg.desiredBackend = s == "d3d12" ? BACKEND_D3D12 : s == "d3d11" ? BACKEND_D3D11 : s == "vulkan" ? BACKEND_VULKAN
+                               : s == "null" ? BACKEND_NULL : BACKEND_AUTO;
+        }
         cfg.vsync = false;
         cfg.emulateXfb = true;
         cfg.gxProcessingMode = std::getenv("PM_GX_MODE") ? AuroraGxProcessingMode(std::atoi(std::getenv("PM_GX_MODE"))) : GX_PROCESSING_INLINE; // guest memory is read in place: consume before the game moves on

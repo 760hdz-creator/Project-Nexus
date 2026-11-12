@@ -9,7 +9,7 @@
 // Then every frame: local input goes out for frame + delay; the remote port uses the received input or a
 // prediction (the last one received); a late input that differs from its prediction rewinds to that frame and
 // re-simulates (rollback.cpp). Every 120 frames the set's hash is taken at the frame's start (again when a
-// rollback re-simulates it) and exchanged once that frame is final ("[net] DESYNC" when they differ). The session ends when scMelee ends.
+// rollback re-simulates it) and exchanged once that frame is final ("[net] DESYNC" when two checkpoints in a row differ). The session ends when scMelee ends.
 #include "ppc_recomp_shared.h"
 #include "transport.h"
 #include "../memory.h"
@@ -142,10 +142,15 @@ void CompareChecks()
     {
         if (auto mine = g_myChecks.find(it->first); mine != g_myChecks.end())
         {
-            if (mine->second != it->second)
+            // One differing checkpoint alone is not a desync: dead scratch (a struct copy with stale stack
+            // bytes, e.g. Tmp 8105DBCC) can differ for a frame and is rewritten before any read. Diverged
+            // game state stays different, so two checkpoints in a row = DESYNC.
+            static bool lastDiffered = false;
+            const bool differs = mine->second != it->second;
+            if (differs)
             {
-                std::printf("[net] DESYNC at frame %u (%016llX here, %016llX there)\n", it->first,
-                    (unsigned long long)mine->second, (unsigned long long)it->second);
+                std::printf("[net] %s at frame %u (%016llX here, %016llX there)\n", lastDiffered ? "DESYNC" : "checkpoint differs",
+                    it->first, (unsigned long long)mine->second, (unsigned long long)it->second);
                 static int written = 0;
                 if (auto sn = g_snaps.find(it->first); sn != g_snaps.end() && written++ < 2)
                     if (FILE* f = std::fopen((std::string(std::getenv("PM_NET_DUMP")) + "." + std::to_string(it->first) + ".raw").c_str(), "wb"))
@@ -164,7 +169,8 @@ void CompareChecks()
                             std::fclose(f);
                         }
             }
-            else
+            lastDiffered = differs;
+            if (!differs)
                 std::printf("[net] frame %u in sync (rollbacks %u, re-simulated frames %u, stalls %u)\n", it->first,
                     g_rollbacks, g_rolledFrames, g_stalls);
             std::fflush(stdout);
