@@ -30,7 +30,7 @@
 
 extern "C" uint8_t g_ppcDirtyPages[0x40000] = {};
 
-namespace timebase { void SetFrame(uint32_t frame); uint32_t GuestRetraceCount(); void SetGuestRetraceCount(uint32_t value); }
+namespace timebase { uint64_t ThreadReads(uint32_t thread); void SetFrame(uint32_t frame); uint32_t GuestRetraceCount(); void SetGuestRetraceCount(uint32_t value); }
 
 void ForEachRelDataSection(void (*fn)(uint32_t home, uint32_t size)); // hle/os_module.cpp
 
@@ -101,7 +101,7 @@ const Range kAdd[] = {
     { 0x805BAF04, 0x700 }, { 0x805BB608, 0x238 }, { 0x805BBFC0, 0x100 },                    // gfPadSystem
     { 0x805A0000, 0x40 }, { 0x805A0100, 0x80 }, { 0x805A0280, 0x80 }, { 0x805A0340, 0x40 }, { 0x805A03C0, 0x40 },
     { 0x8059C480, 0x40 }, { 0x8059E900, 0x40 },                                             // .sbss/.sdata globals
-    { 0x805B8A00, 0x140 }, { 0x805B6200, 0x200 }, { 0x805B4E80, 0x2E0 },                    // tasks, main loop frame
+    { 0x805B8A00, 0x140 }, { 0x805B6200, 0x200 }, { 0x805B4EF0, 0x270 },                    // tasks, main loop frame (from the frame-start sp; gp-v29 starts at 805B4E80)
     { 0x805B6D20, 0x740 }, { 0x804953B0, 0x20 }, { 0x805A0080, 0x8 }, { 0x8059C690, 0x8 },  // camera, slow
     { 0x8049E570, 0x30 }, { 0x8049EE40, 0x20 }, { 0x805B69E0, 0x280 }, { 0x8049DEDC, 0xC }, // collision, quake
     { 0x805BF860, 0x5760 }, { 0x805CA1C0, 0xA0 }, { 0x805BB860, 0x20 },                     // file IO, archives
@@ -112,6 +112,9 @@ const Range kAdd[] = {
 #endif
 };
 // Out of the set: nw4r::ef draw strategies, GX FIFO ring tail, a stack word, gfFrameBuffer slot bookkeeping.
+// Word-exact exclusions inside set granules, owned by VI/render pacing (kept through a rewind, never compared):
+// gfApplication's retrace count (VI post-retrace callback), gfFrameBuffer time stamps (+0x40..+0x77).
+const Range kExcludeWords[] = { { 0x805B5014, 0x4 }, { 0x805B5070, 0x38 } };
 const Range kExclude[] = { { 0x804A3E90, 0x578 }, { 0x80611F40, 0x20 }, { 0x805B7660, 0x20 }, { 0x805B5034, 0x20 } };
 
 void BuildSet()
@@ -239,8 +242,19 @@ uint32_t Read32(uint32_t guest)
 
 // RAM back to the start of frame `to`: the records from the newest down to `to` put back. The records
 // stay (a deterministic replay rebuilds the same ones; their pads drive it).
+bool ExcludedWord(uint32_t guest)
+{
+    for (const Range& r : kExcludeWords)
+        if (guest - r.addr < r.size)
+            return true;
+    return false;
+}
+
 void Rewind(uint32_t to)
 {
+    uint8_t keep[sizeof(kExcludeWords) / sizeof(Range)][0x40];
+    for (size_t k = 0; k < std::size(kExcludeWords); ++k)
+        std::memcpy(keep[k], Host(kExcludeWords[k].addr), kExcludeWords[k].size);
     for (auto it = g_frames.rbegin(); it != g_frames.rend() && it->number >= to; ++it)
         for (size_t k = 0; k < it->pages.size(); ++k)
         {
@@ -256,6 +270,12 @@ void Rewind(uint32_t to)
                     std::memcpy(g_shadow.data() + ofs + g, src + g, 32);
                 }
         }
+    for (size_t k = 0; k < std::size(kExcludeWords); ++k)
+    {
+        std::memcpy(Host(kExcludeWords[k].addr), keep[k], kExcludeWords[k].size);
+        if (uint32_t ofs; ShadowOfs(kExcludeWords[k].addr, ofs))
+            std::memcpy(g_shadow.data() + ofs, keep[k], kExcludeWords[k].size);
+    }
     std::memset(g_ppcDirtyPages, 0, sizeof(g_ppcDirtyPages));
 }
 
@@ -295,7 +315,7 @@ void Compare()
             continue;
         uint32_t first = 0, count = 0;
         for (uint32_t b = 0; b < kPage; ++b)
-            if (now[b] != was[b] && g_set[(ofs + b) >> kGranuleShift])
+            if (now[b] != was[b] && g_set[(ofs + b) >> kGranuleShift] && !ExcludedWord(guest + b))
             {
                 if (!count)
                     first = b;
@@ -374,9 +394,14 @@ void FrameStart(PPCContext& ctx)
         g_frame = to;
         g_replaying = true;
     }
+    if (std::getenv("PM_RB_READS"))
+        std::printf("[rb] frame %u %s: main thread read the timebase %llu times\n", g_frame - 1, g_replaying ? "replay" : "orig",
+            (unsigned long long)timebase::ThreadReads(Read32(0x800000E4u)));
     timebase::SetFrame(g_frame);
     g_retraceNow = timebase::GuestRetraceCount();
     g_regsNow = ctx;
+    if (static bool once = false; !once && (once = true))
+        std::printf("[rb] frame start sp %08X\n", ctx.r1.u32);
     ++g_frame;
 }
 
@@ -388,6 +413,9 @@ void OnHeap(const std::string& name, uint32_t head, uint32_t end)
 }
 
 uint32_t Read32Pub(uint32_t guest) { return Read32(guest); }
+
+bool Resimulating() { return g_replaying; }
+bool Active() { return g_started; }
 
 void OnUpdate()
 {
@@ -419,9 +447,15 @@ void RecordPads(const uint8_t* base, uint32_t status)
 HLE_DECLARE_ORIG(updateSystem__11gfPadSystemFv);
 HLE(updateSystem__11gfPadSystemFv)
 {
-    if (uint32_t(ctx.lr) == 0x800171D0u)
+    const bool loop = uint32_t(ctx.lr) == 0x800171D0u;
+    const uint32_t pads = ctx.r3.u32;
+    if (loop)
         rollback::FrameStart(ctx);
     HLE_ORIG(updateSystem__11gfPadSystemFv)(ctx, base);
+    // The loop runs clamp(gfPadSystem +48, 1, 3) update passes: retraces counted since the last frame (VI
+    // side, wall clock). While rollback runs every frame is exactly one pass, on every peer and on replay.
+    if (loop && rollback::Active())
+        mem::Write32(pads + 48, 1);
 }
 
 HLE_DECLARE_ORIG(fn_80017618);
@@ -452,4 +486,30 @@ HLE(createHeap__13gfHeapManagerFiPCcii)
         }
         rollback::OnHeap(name, head, rollback::Read32Pub(head + 0x8)); // heap object: +4 start, +8 end
     }
+}
+
+// Main loop render pass. Re-simulated frames run its CPU side (it writes state in the set: camera and
+// projection data, gfApplication fields) but skip fn_80023AE4 (display copy + VI wait) and drop the GX
+// commands they produced, so a rollback of n frames runs in one host frame.
+namespace gxfifo { extern std::vector<uint8_t> gpu; }
+HLE_DECLARE_ORIG(fn_8001789C);
+HLE(fn_8001789C)
+{
+    // The pass copies first and draws its scene after (presented by the next pass's copy), so the FIFO holds
+    // the last real frame's scene here: only what this re-simulated pass adds is dropped.
+    const size_t keep = gxfifo::gpu.size();
+    HLE_ORIG(fn_8001789C)(ctx, base);
+    if (rollback::Resimulating() && gxfifo::gpu.size() > keep)
+        gxfifo::gpu.resize(keep);
+}
+
+HLE_DECLARE_ORIG(fn_80023AE4);
+namespace timebase { extern uint32_t g_frozenThread; }
+HLE(fn_80023AE4)
+{
+    if (rollback::Resimulating())
+        return;
+    timebase::g_frozenThread = mem::Read32(0x800000E4u);
+    HLE_ORIG(fn_80023AE4)(ctx, base);
+    timebase::g_frozenThread = 0;
 }

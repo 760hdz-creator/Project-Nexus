@@ -26,7 +26,7 @@ uint64_t WallTimebase()
 }
 } // namespace
 
-namespace timebase { bool g_inInterrupt = false; }
+namespace timebase { bool g_inInterrupt = false; uint32_t g_frozenThread = 0; }
 
 extern "C" uint64_t PpcGuestTimebase()
 {
@@ -40,6 +40,10 @@ extern "C" uint64_t PpcGuestTimebase()
         // shift the main thread's sequence.
         uint32_t t;
         std::memcpy(&t, mem::Host(0x800000E4u), 4);
+        t = __builtin_bswap32(t);
+        // Render-pacing code (fn_80023AE4, skipped in re-simulated frames) must not move the sequence either.
+        if (t == timebase::g_frozenThread)
+            return g_frameNow + g_threadReads[t] * TB_PER_READ;
         return g_frameNow + ++g_threadReads[t] * TB_PER_READ;
     }
     return WallTimebase();
@@ -59,6 +63,12 @@ uint32_t GuestRetraceCount()
 void SetGuestRetraceCount(uint32_t value)
 {
     g_retraceOffset = vi::retraceCount - value;
+}
+
+uint64_t ThreadReads(uint32_t thread)
+{
+    auto it = g_threadReads.find(thread);
+    return it == g_threadReads.end() ? 0 : it->second;
 }
 
 // Frame `frame` starts: guest time = time at the first call + (frame - first frame) retraces.

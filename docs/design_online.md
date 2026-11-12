@@ -115,3 +115,14 @@ per 600 retraces), `PM_NO_AX=1` (no AX frames at all: test only, isolates audio 
   start: OPEN. The sora_scene ring bit is gone (its heap is in the set now).
 - Not in the set yet: the sound heaps and the nw4r sound group table (gp-v29 has both; sounds started in
   re-simulated frames are a later step).
+- RESIM (2026-11-12): re-simulated frames run the render pass's CPU side (it writes set state: camera and
+  projection data at 0x804A9A80, gfApplication fields) but skip fn_80023AE4 (display copy + VI wait), and
+  the FIFO is cut back to its size at the pass's entry. The pass copies first and draws its scene after,
+  so the FIFO already holds the last real frame's scene: clearing all of it presented an empty frame
+  (visible flicker). Timebase reads inside fn_80023AE4 don't step the main thread's counter
+  (timebase::g_frozenThread). The thread key had been read big-endian, so the freeze never matched.
+  Word exclusions kept through a rewind: gfApplication retrace count 805B5014 (VI callback),
+  gfFrameBuffer time stamps 805B5070+0x38. Main stack range starts at the frame-start sp 805B4EF0
+  (below it is dead scratch). Update passes: the loop runs clamp(gfPadSystem+48, 1, 3), and +48 counts
+  retraces (wall clock), so while rollback is active it is forced to 1 after updateSystem.
+  Vanilla match sync test with resim: n=1 39/39, n=8 39/39 clean.
