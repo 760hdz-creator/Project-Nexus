@@ -200,6 +200,8 @@ namespace
     }
 
 
+#include "online.inl"
+
     // ---- Look --------------------------------------------------------------------------------
     // Accent per version (card bar, glow, Play button).
     const ImVec4 kAccent[] = {
@@ -371,6 +373,7 @@ int main(int argc, char** argv)
     float fadeIn = 0, playHover = 0;
     ImVec4 accent = kAccent[settings.selected];
     bool running = true;
+    bool onlineOpen = false;
     while (running)
     {
         if (gameProcess)
@@ -455,6 +458,19 @@ int main(int argc, char** argv)
         y += fonts.body->FontSize + 30 * scale;
 
         bool launchNow = false;
+#ifdef _WIN32
+        online.Poll();
+        online.Draw(onlineOpen, scale);
+        // pm_net says GO: start the game as host or joiner of the Steam session (it relays port 28100).
+        if (!online.goRole.empty())
+        {
+            SetEnv("PM_NET", online.goRole.c_str());
+            SetEnv("PM_NET_PORT", "28100");
+            SetEnv("PM_NET_ADDR", "127.0.0.1");
+            launchNow = true;
+            online.goRole.clear();
+        }
+#endif
         const float cardH = 104 * scale, radius = 12 * scale;
         for (int i = 0; i < kCount; i++)
         {
@@ -520,6 +536,11 @@ int main(int argc, char** argv)
         ImGui::PushFont(fonts.body);
         ImGui::SetCursorScreenPos(ImVec2(px0, barY + 16 * scale));
         ImGui::Checkbox("Fullscreen", &settings.fullscreen);
+#ifdef _WIN32
+        ImGui::SameLine(0, 24 * scale);
+        if (ImGui::Button("Online..."))
+            onlineOpen = true;
+#endif
         ImGui::PopFont();
 
         const ImVec2 bs(230 * scale, 60 * scale);
@@ -575,7 +596,9 @@ int main(int argc, char** argv)
         {
             SaveSettings();
             std::string err;
-            if (Launch(settings.selected, err))
+            const bool ok = Launch(settings.selected, err);
+            SetEnv("PM_NET", nullptr); // only this launch plays online
+            if (ok)
             {
                 status.clear();
                 SDL_HideWindow(window);

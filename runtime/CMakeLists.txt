@@ -88,4 +88,20 @@ add_executable(launcher WIN32 launcher/launcher.cpp "${CMAKE_CURRENT_BINARY_DIR}
 target_include_directories(launcher PRIVATE "${PM_ICON_DIR}" "${AURORA_BUILD}/_deps/tracy-src/profiler/src" "${IMGUI_SRC}" "${IMGUI_SRC}/backends" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include")
 target_link_libraries(launcher PRIVATE "${AURORA_BUILD}/extern/imgui.lib" "${AURORA_BUILD}/extern/imgui_backends.lib"
     "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/lib/SDL3.lib" "${AURORA_BUILD}/_deps/freetype-build/freetype.lib"
-    "${AURORA_BUILD}/_deps/png-build/libpng16.lib" "${AURORA_BUILD}/_deps/zlib-build/zlib.lib")
+    "${AURORA_BUILD}/_deps/png-build/libpng16.lib" "${AURORA_BUILD}/_deps/zlib-build/zlib.lib" ws2_32)
+
+# Online relay helper (netrelay/relay.cpp, docs/design_online.md phase 3): the game's TCP stream to a peer over
+# Steam (SteamNetworkingMessages, app 480) or TCP. Steamworks SDK is user-supplied in external/steamworks
+# (public/ + redistributable_bin/, not in git); without it pm_net builds TCP-only. steam_api64.dll is
+# delay-loaded and copied next to pm_net.exe.
+add_executable(pm_net netrelay/relay.cpp)
+target_link_libraries(pm_net PRIVATE ws2_32)
+set(PM_STEAM_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../external/steamworks" CACHE PATH "Steamworks SDK (public/, redistributable_bin/)")
+if(EXISTS "${PM_STEAM_SDK}/public/steam/steam_api.h")
+    target_compile_definitions(pm_net PRIVATE PM_HAVE_STEAM)
+    target_include_directories(pm_net PRIVATE "${PM_STEAM_SDK}/public")
+    target_link_libraries(pm_net PRIVATE "${PM_STEAM_SDK}/redistributable_bin/win64/steam_api64.lib" delayimp)
+    target_link_options(pm_net PRIVATE "/DELAYLOAD:steam_api64.dll")
+    add_custom_command(TARGET pm_net POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${PM_STEAM_SDK}/redistributable_bin/win64/steam_api64.dll" "$<TARGET_FILE_DIR:pm_net>")
+endif()

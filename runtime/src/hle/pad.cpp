@@ -215,6 +215,7 @@ int64_t PmReadsInScene(const char* scene, uint32_t visit)
     return int64_t(readCount) - int64_t(sceneStart);
 }
 
+namespace session { void MatchSetup(); }
 void PmPadScene(const std::string& scene)
 {
     curScene = scene;
@@ -234,6 +235,8 @@ void PmPadScene(const std::string& scene)
                 std::printf("[pad] stage kind %u -> %s\n", mem::Read16(melee + 0x1A), f);
                 mem::Write16(melee + 0x1A, uint16_t(std::strtoul(f, nullptr, 0)));
             }
+    if (scene == "scMelee")
+        session::MatchSetup(); // netplay: both sides take the same picks and rules (net/session.cpp)
     if (scene == "scSelStage" && !script.empty())
     {
         const uint32_t gg = mem::Read32(0x805A00E0), melee = gg ? mem::Read32(gg + 8) : 0;

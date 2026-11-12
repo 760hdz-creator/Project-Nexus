@@ -172,3 +172,28 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
 - Desync rule: one differing checkpoint is logged as "checkpoint differs"; DESYNC = two in a row. The
   remaining single diffs (Tmp 8105DBCC 007D0000 vs 007A0000) heal by the next checkpoint: dead scratch.
 - Result: 13/13 runs started, 0 DESYNC, 1 single differing checkpoint.
+
+## Phase 3: Steam relay, lobbies, launcher Online panel (2026-11-12, Steam hop UNVERIFIED)
+- Steam never loads into the game or the launcher. TTT2 measured that SteamAPI as app 480 hides every
+  controller from the process that initialises it. Steam lives in `pm_net.exe` (runtime/netrelay/relay.cpp,
+  CMake target pm_net), a leaf process that starts nothing.
+- The game is unchanged: its TCP transport talks to pm_net on 127.0.0.1:28100. pm_net is a byte pipe: TCP
+  reads go out as reliable SteamNetworkingMessages of at most 64 KB on channel 0 (ordered), so the game's
+  frames pass whole and the multi-MB start sync is split for free. Send rate is set to 1-8 MB/s (the default
+  256 KB/s would take ~40 s for the start sync). Relay-only: ICE off, as in TTT2.
+- Modes: `--game-listen|--game-connect <port>` plus `--peer-steam <id>|--peer-steam-any|--peer-listen|
+  --peer-connect <port>`. `--control <port>`: lobbies for the launcher, one text line per command/event (protocol
+  in relay.cpp). Lobby data "pm" = `<game id>:<FNV-64 of projectm.exe>`, so only identical builds list each other.
+  On START the host sets lobby data "start" = its SteamID. Each side gets "GO host|join <peer>", and the
+  launcher starts the game with PM_NET=host|join, PM_NET_PORT=28100.
+- SDK: Steamworks public/ + redistributable_bin/ in external/steamworks (copied from the user's TTT2 SDK, not
+  in git). steam_api64.dll is delay-loaded and copied next to pm_net.exe. Without the SDK, pm_net is TCP-only.
+- Launcher: an "Online..." button opens the panel (Connect to Steam, Host, lobby list + Join, Start match,
+  Leave). Friend "Join Game" invites (GameLobbyJoinRequested_t) join directly.
+- Picks (net/session.cpp MatchSetup, called as scMelee starts, before any load): each player picks on its own
+  CSS with its pad as P1. The joiner sends its port-1 record (gmGlobalModeMelee +0x98, 0x5C bytes). The host
+  makes it port 2's human and sends its gmGlobalModeMelee head (0x208 bytes: rules, stage +0x1A, 4 records).
+  The joiner copies that head and the gmSelCharData copy (+0xB8). The transport now connects here, not at the
+  session barrier.
+- Tests: `RELAY=1 sh tools/net_test.sh` runs both games through two pm_net relays with a TCP peer link (the
+  Steam path with the link swapped). The real Steam hop needs two PCs/accounts: not tested yet.

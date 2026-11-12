@@ -44,7 +44,7 @@ namespace session
 {
 namespace
 {
-enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4 };
+enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6 };
 constexpr int kMaxAhead = 8;        // frames the local side may run past the last remote input
 uint32_t g_checkEvery = 120;     // PM_NET_CHECK_EVERY
 using Pad = std::array<uint8_t, 12>;
@@ -60,6 +60,7 @@ int64_t g_lastRemote = -1;          // newest frame with a received input
 std::map<uint32_t, uint64_t> g_myChecks, g_peerChecks, g_pending; // g_pending: hashed, not yet final
 std::map<uint32_t, std::vector<uint8_t>> g_snaps; // PM_NET_DUMP: raw set (guest, page) per checkpoint until compared
 uint32_t g_rollbacks = 0, g_rolledFrames = 0, g_stalls = 0;
+bool g_lastDiffered = false;             // the previous checkpoint differed (CompareChecks)
 
 Pad Neutral()
 {
@@ -145,11 +146,10 @@ void CompareChecks()
             // One differing checkpoint alone is not a desync: dead scratch (a struct copy with stale stack
             // bytes, e.g. Tmp 8105DBCC) can differ for a frame and is rewritten before any read. Diverged
             // game state stays different, so two checkpoints in a row = DESYNC.
-            static bool lastDiffered = false;
             const bool differs = mine->second != it->second;
             if (differs)
             {
-                std::printf("[net] %s at frame %u (%016llX here, %016llX there)\n", lastDiffered ? "DESYNC" : "checkpoint differs",
+                std::printf("[net] %s at frame %u (%016llX here, %016llX there)\n", g_lastDiffered ? "DESYNC" : "checkpoint differs",
                     it->first, (unsigned long long)mine->second, (unsigned long long)it->second);
                 static int written = 0;
                 if (auto sn = g_snaps.find(it->first); sn != g_snaps.end() && written++ < 2)
@@ -169,7 +169,7 @@ void CompareChecks()
                             std::fclose(f);
                         }
             }
-            lastDiffered = differs;
+            g_lastDiffered = differs;
             if (!differs)
                 std::printf("[net] frame %u in sync (rollbacks %u, re-simulated frames %u, stalls %u)\n", it->first,
                     g_rollbacks, g_rolledFrames, g_stalls);
@@ -191,9 +191,16 @@ Pad Predict(uint32_t frame)
     return std::prev(it)->second;
 }
 
+bool Link()
+{
+    if (net::Connected())
+        return true;
+    return g_mode == 1 ? net::Listen(Port()) : net::Connect(std::getenv("PM_NET_ADDR") ? std::getenv("PM_NET_ADDR") : "127.0.0.1", Port());
+}
+
 bool Begin(PPCContext& ctx)
 {
-    if (g_mode == 1 ? !net::Listen(Port()) : !net::Connect(std::getenv("PM_NET_ADDR") ? std::getenv("PM_NET_ADDR") : "127.0.0.1", Port()))
+    if (!Link())
         return false;
     std::vector<std::pair<uint32_t, uint64_t>> mine;
     rollback::PageHashes(mine, true);
@@ -259,6 +266,7 @@ bool Begin(PPCContext& ctx)
         g_local[uint32_t(f)] = Neutral();
         SendInput(uint32_t(f), Neutral());
     }
+    g_lastDiffered = false;
     std::printf("[net] session started (%s, port %d, input delay %d)\n", g_mode == 1 ? "host" : "join", MyPort() + 1, g_delay);
     std::fflush(stdout);
     return true;
@@ -269,6 +277,58 @@ bool Enabled()
 {
     Config();
     return g_mode != 0 && !g_ended;
+}
+
+// scMelee starts (hle/pad.cpp PmPadScene, before any match load): both players picked on their own CSS with
+// their pad on port 1. The joiner sends its port-1 pick (gmGlobalModeMelee player record +0x98, 0x5C bytes:
+// slot id, state, costume); the host makes it port 2's human and sends its whole gmGlobalModeMelee head
+// (rules, stage +0x1A, 4 player records), which the joiner takes over. Both then load the same match.
+void MatchSetup()
+{
+    Config();
+    if (g_mode == 0 || g_ended || g_running)
+        return;
+    constexpr uint32_t kRecords = 0x98, kRecord = 0x5C, kHead = kRecords + 4 * kRecord;
+    const uint32_t gg = mem::Read32(0x805A00E0), melee = gg ? mem::Read32(gg + 8) : 0;
+    if (!melee || !Link())
+    {
+        std::printf("[net] match setup failed (no peer)\n");
+        return;
+    }
+    const uint32_t sel = mem::Read32(gg + 0x10); // gmSelCharData: copy of the records at +0xB8
+    net::Message m;
+    if (g_mode == 2)
+    {
+        net::Send(MSG_PICK, mem::Host(melee + kRecords), kRecord);
+        if (!net::Wait(m, 120000) || m.type != MSG_MELEE || m.data.size() != kHead)
+        {
+            std::printf("[net] match setup: no rules from the host\n");
+            return;
+        }
+        std::memcpy(mem::Host(melee), m.data.data(), kHead);
+        mem::MarkDirty(melee, kHead);
+    }
+    else
+    {
+        if (!net::Wait(m, 120000) || m.type != MSG_PICK || m.data.size() != kRecord)
+        {
+            std::printf("[net] match setup: no pick from the joiner\n");
+            return;
+        }
+        std::memcpy(mem::Host(melee + kRecords + kRecord), m.data.data(), kRecord);
+        mem::Host(melee + kRecords + kRecord)[1] = 0; // human
+        mem::MarkDirty(melee, kHead);
+        net::Send(MSG_MELEE, mem::Host(melee), kHead);
+    }
+    if (sel)
+    {
+        for (uint32_t i = 0; i < 4; ++i)
+            std::memcpy(mem::Host(sel + 0xB8 + i * kRecord), mem::Host(melee + kRecords + i * kRecord), kRecord);
+        mem::MarkDirty(sel + 0xB8, 4 * kRecord);
+    }
+    std::printf("[net] match setup: stage %u, port 1 slot %u, port 2 slot %u\n", mem::Read16(melee + 0x1A),
+        mem::Host(melee + kRecords)[0], mem::Host(melee + kRecords + kRecord)[0]);
+    std::fflush(stdout);
 }
 
 // Main loop frame start before the session runs: true once the barrier is passed and the state synced.
