@@ -230,3 +230,14 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   System 80614AF4, another handle id. These ids sit in many objects, so the real fix is the Sound heap id
   counter in the set (sound heaps step). P+ 7/7 started sessions in sync. Vanilla 1/1 started in sync.
   Runs that never start are the CSS scripts missing a pick.
+
+## Auto-nav to the character select (2026-11-12)
+- After GO in the overlay, or a launcher-armed start (PM_NET), hle/pad.cpp OnlineAutoNav drives port 1 to
+  scSelctCharacter: A through the boot/title scenes, top menu to tile 0 (UP, LEFT if UP does not move it), A on
+  the submenu target. It presses only after 60 reads with no real button input (one press per 60 reads), and
+  it stops for good at the first scSelctCharacter/scMelee or when the session is disarmed.
+- Vanilla: 815313A0 also holds the Group submenu cursor: opens on 6 = Brawl (-> sqVsMelee); 9 is the tile
+  above/below it (-> sqQuMelee, scQMSetting). P+ boots straight to CSS (sqBoot -> sqVsMelee). REX: Versus, then
+  FIGHT is preselected (cursor 81531020 = 6).
+- Off when PM_INPUT_SCRIPT is set (net tests drive the menus) unless PM_AUTONAV=1; PM_AUTONAV=0 disables it.
+  PM_AUTONAV_LOG=1 prints each top/sub menu cursor change in muMenuMain.

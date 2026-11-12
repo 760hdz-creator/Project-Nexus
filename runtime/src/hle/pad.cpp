@@ -304,6 +304,82 @@ PPC_FUNC(sub_802162A4) {}                     // PADControlMotor(chan, cmd)
 // Wi-Fi tile opens our overlay instead of the game's WFC flow; while the overlay is open every port reads
 // neutral (its widgets take the pad through SDL/ImGui).
 namespace online { bool Open(); void OpenMenu(); }
+namespace session { bool Enabled(); }
+
+// After GO (overlay) or a launcher-armed start (PM_NET), drive port 1 to the character select: A through the
+// title screens, then on the top menu move the cursor to tile 0 (vanilla Group, P+/REX Versus) and A twice
+// (Brawl / FIGHT is preselected in that submenu). It only acts after 60 reads without any real input, so the
+// player can still steer; it stops for good at the first scSelctCharacter. Off under PM_INPUT_SCRIPT (the net
+// tests drive the menus themselves) unless PM_AUTONAV=1; PM_AUTONAV=0 turns it off.
+static void OnlineAutoNav(uint32_t s, bool busy)
+{
+    static const bool log = std::getenv("PM_AUTONAV_LOG") != nullptr;
+    if (log && curScene == "muMenuMain")
+    {
+        static uint32_t prev = ~0u;
+        const uint32_t c = mem::Read32(0x815313A0), c2 = mem::Read32(0x81531020);
+        if (((c << 16) ^ c2) != prev)
+            std::printf("[online] menu cursor %u / %u at read %u (buttons %04X)\n", c, c2, readCount, mem::Read16(s));
+        prev = (c << 16) ^ c2;
+    }
+    static const int mode = [] {
+        const char* e = std::getenv("PM_AUTONAV");
+        return e ? std::atoi(e) : (std::getenv("PM_INPUT_SCRIPT") ? 0 : 1);
+    }();
+    static bool wasArmed = false, active = false;
+    static uint32_t idle = 0, tick = 0, lastCursor = ~0u, tries = 0;
+    const bool armed = session::Enabled();
+    if (armed && !wasArmed && mode)
+    {
+        active = true;
+        idle = tick = tries = 0;
+        std::printf("[online] auto-nav to the character select\n");
+        std::fflush(stdout);
+    }
+    wasArmed = armed;
+    if (!active)
+        return;
+    if (!armed || curScene == "scSelctCharacter" || curScene == "scMelee")
+    {
+        active = false;
+        std::printf("[online] auto-nav %s in %s\n", armed ? "done" : "cancelled", curScene.c_str());
+        std::fflush(stdout);
+        return;
+    }
+    idle = busy ? 0 : idle + 1;
+    if (idle < 60)
+        return;
+#if defined(PM_PPLUS) || defined(PM_REX)
+    const uint32_t cursor = mem::Read32(0x81531020);
+#else
+    const uint32_t cursor = mem::Read32(0x815313A0);
+#endif
+    // One press every 60 reads (held 3): menus drop presses during their fades, so repeat until the scene moves.
+    if (tick++ % 60 >= 3)
+        return;
+    // The same word holds the submenu cursor. Vanilla Group submenu (cursor logs 2026-11-12): opens on 6 = Brawl
+    // (A on 6 reaches sqVsMelee); UP/DOWN toggle 6 <-> 9 (A on 9 -> sqQuMelee). P+/REX Versus submenu opens on
+    // FIGHT, so A only there.
+#if defined(PM_PPLUS) || defined(PM_REX)
+    const bool onTarget = cursor == 0 || cursor >= 6;
+#else
+    const bool onTarget = cursor == 0 || cursor == 6;
+#endif
+    uint16_t b = PAD_A;
+    if (curScene == "muMenuMain" && !onTarget && cursor < 16)
+    {
+        // Top menu off tile 0: UP (Wi-Fi / Play Online sits under tile 0), LEFT when UP does not move it.
+        if (tick % 60 == 1)
+            tries = cursor == lastCursor ? tries + 1 : 0;
+        lastCursor = cursor;
+        b = (tries / 2) % 2 ? PAD_LEFT : PAD_UP;
+    }
+    if (log && tick % 60 == 1)
+        std::printf("[online] auto-nav %s cursor %u press %04X (read %u)\n", curScene.c_str(), cursor, b, readCount);
+    mem::Write16(s, b | PAD_USE_ORIGIN);
+    mem::Host(s)[10] = uint8_t(PAD_ERR_NONE);
+}
+
 static void OnlineMenuPads(uint32_t s)
 {
     static bool prevA = false;
@@ -330,6 +406,7 @@ static void OnlineMenuPads(uint32_t s)
     if (hold)
         for (int port = 0; port < 4; port++)
             std::memset(mem::Host(s + port * 12), 0, 10); // buttons, sticks, triggers (err byte kept)
+    OnlineAutoNav(s, hold || any);
 }
 
 PPC_FUNC(sub_80215FC4)
