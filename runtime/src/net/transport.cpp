@@ -5,6 +5,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -37,6 +38,9 @@ std::atomic<bool> g_connected{ false };
 std::mutex g_lock, g_sendLock;
 std::condition_variable g_cv;
 std::deque<Message> g_queue;
+std::deque<std::chrono::steady_clock::time_point> g_due; // per queued message: when it may be delivered
+// PM_NET_LAG=<ms>: test latency, every received message is held this long before delivery.
+const std::chrono::milliseconds g_lag{ std::getenv("PM_NET_LAG") ? std::atoi(std::getenv("PM_NET_LAG")) : 0 };
 std::thread g_reader;
 
 bool Startup()
@@ -84,6 +88,7 @@ void Reader()
         {
             std::lock_guard<std::mutex> l(g_lock);
             g_queue.push_back(std::move(m));
+            g_due.push_back(std::chrono::steady_clock::now() + g_lag);
         }
         g_cv.notify_one();
     }
@@ -187,21 +192,30 @@ bool Send(uint8_t type, const void* data, size_t size)
 bool Poll(Message& out)
 {
     std::lock_guard<std::mutex> l(g_lock);
-    if (g_queue.empty())
+    if (g_queue.empty() || g_due.front() > std::chrono::steady_clock::now())
         return false;
     out = std::move(g_queue.front());
     g_queue.pop_front();
+    g_due.pop_front();
     return true;
 }
 
 bool Wait(Message& out, int timeoutMs)
 {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     std::unique_lock<std::mutex> l(g_lock);
-    g_cv.wait_for(l, std::chrono::milliseconds(timeoutMs), [] { return !g_queue.empty() || !g_connected; });
+    g_cv.wait_until(l, end, [] { return !g_queue.empty() || !g_connected; });
     if (g_queue.empty())
         return false;
+    if (g_due.front() > end)
+        return false;
+    const auto due = g_due.front();
+    l.unlock();
+    std::this_thread::sleep_until(due);
+    l.lock();
     out = std::move(g_queue.front());
     g_queue.pop_front();
+    g_due.pop_front();
     return true;
 }
 

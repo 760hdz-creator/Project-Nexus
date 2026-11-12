@@ -8,8 +8,8 @@
 // the host's state (same-input runs differ in ~3000 set pages: leftover menu data, boot-time RNG seeds).
 // Then every frame: local input goes out for frame + delay; the remote port uses the received input or a
 // prediction (the last one received); a late input that differs from its prediction rewinds to that frame and
-// re-simulates (rollback.cpp). Every 120 frames, when no prediction is outstanding, the set's hash is
-// exchanged ("[net] DESYNC" when they differ). The session ends when scMelee ends.
+// re-simulates (rollback.cpp). Every 120 frames the set's hash is taken at the frame's start (again when a
+// rollback re-simulates it) and exchanged once that frame is final ("[net] DESYNC" when they differ). The session ends when scMelee ends.
 #include "ppc_recomp_shared.h"
 #include "transport.h"
 #include "../memory.h"
@@ -20,6 +20,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 extern "C" uint64_t PpcGuestTimebase();
@@ -31,9 +32,10 @@ namespace rollback
 {
 void SessionStart();
 void SessionStop();
-void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out);
+void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out, bool startSync);
 void ApplyPage(uint32_t guest, const uint8_t* page);
 const uint8_t* PageData(uint32_t guest);
+void MaskedPage(uint32_t guest, uint8_t* out);
 bool PatchPad(uint32_t frame, int port, const uint8_t* pad);
 uint64_t SetHash();
 }
@@ -55,7 +57,8 @@ std::map<uint32_t, Pad> g_local;    // my input per frame (already delayed)
 std::map<uint32_t, Pad> g_remote;   // received inputs per frame
 std::map<uint32_t, Pad> g_used;     // what the remote port got per frame (received or predicted)
 int64_t g_lastRemote = -1;          // newest frame with a received input
-std::map<uint32_t, uint64_t> g_myChecks, g_peerChecks;
+std::map<uint32_t, uint64_t> g_myChecks, g_peerChecks, g_pending; // g_pending: hashed, not yet final
+std::map<uint32_t, std::vector<uint8_t>> g_snaps; // PM_NET_DUMP: raw set (guest, page) per checkpoint until compared
 uint32_t g_rollbacks = 0, g_rolledFrames = 0, g_stalls = 0;
 
 Pad Neutral()
@@ -140,12 +143,32 @@ void CompareChecks()
         if (auto mine = g_myChecks.find(it->first); mine != g_myChecks.end())
         {
             if (mine->second != it->second)
+            {
                 std::printf("[net] DESYNC at frame %u (%016llX here, %016llX there)\n", it->first,
                     (unsigned long long)mine->second, (unsigned long long)it->second);
+                static int written = 0;
+                if (auto sn = g_snaps.find(it->first); sn != g_snaps.end() && written++ < 2)
+                    if (FILE* f = std::fopen((std::string(std::getenv("PM_NET_DUMP")) + "." + std::to_string(it->first) + ".raw").c_str(), "wb"))
+                    {
+                        std::fwrite(sn->second.data(), 1, sn->second.size(), f);
+                        std::fclose(f);
+                    }
+                // First desync: all of MEM1 and MEM2 as they are now (<prefix>.<frame>.mem1/.mem2), to find
+                // diverged state outside the set.
+                if (written == 1)
+                    for (auto [base, size, ext] : { std::tuple{ mem::MEM1_BASE, mem::MEM1_SIZE, ".mem1" },
+                             std::tuple{ mem::MEM2_BASE, mem::MEM2_SIZE, ".mem2" } })
+                        if (FILE* f = std::fopen((std::string(std::getenv("PM_NET_DUMP")) + "." + std::to_string(it->first) + ext).c_str(), "wb"))
+                        {
+                            std::fwrite(mem::Host(base), 1, size, f);
+                            std::fclose(f);
+                        }
+            }
             else
                 std::printf("[net] frame %u in sync (rollbacks %u, re-simulated frames %u, stalls %u)\n", it->first,
                     g_rollbacks, g_rolledFrames, g_stalls);
             std::fflush(stdout);
+            g_snaps.erase(g_snaps.begin(), g_snaps.upper_bound(it->first));
             g_myChecks.erase(mine);
             it = g_peerChecks.erase(it);
         }
@@ -167,7 +190,7 @@ bool Begin(PPCContext& ctx)
     if (g_mode == 1 ? !net::Listen(Port()) : !net::Connect(std::getenv("PM_NET_ADDR") ? std::getenv("PM_NET_ADDR") : "127.0.0.1", Port()))
         return false;
     std::vector<std::pair<uint32_t, uint64_t>> mine;
-    rollback::PageHashes(mine);
+    rollback::PageHashes(mine, true);
     net::Message m;
     if (g_mode == 2)
     {
@@ -299,52 +322,20 @@ int64_t BeforeFrame(uint32_t frame)
             std::printf("[net] rollback at frame %u to %u\n", frame, wrong);
         target = wrong;
     }
-    // Checksum the state at this frame's start when every earlier remote input is known (it is final).
-    if (target < 0 && frame % g_checkEvery == 0 && g_lastRemote >= int64_t(frame) - 1)
+    // Checkpoint hashes (AtFrameStart) go out once every remote input before their frame is known and no
+    // rewind to an earlier frame is pending (that re-simulation recomputes them).
+    for (auto it = g_pending.begin(); it != g_pending.end();)
     {
-        const uint64_t h = rollback::SetHash();
-        // PM_NET_DUMP=<prefix>: page hashes at each checkpoint to <prefix>.<frame> (diff both sides' files).
-        if (const char* d = std::getenv("PM_NET_DUMP"); d && *d)
-        {
-            std::vector<std::pair<uint32_t, uint64_t>> pages;
-            rollback::PageHashes(pages);
-            if (FILE* f = std::fopen((std::string(d) + "." + std::to_string(frame)).c_str(), "w"))
-            {
-                for (auto& [g, v] : pages)
-                    std::fprintf(f, "%08X %016llX\n", g, (unsigned long long)v);
-                std::fclose(f);
-            }
-            // PM_NET_RAWPAGES=<hex page>,...: those pages' raw bytes at every checkpoint (<prefix>.<frame>.pages).
-            if (const char* r = std::getenv("PM_NET_RAWPAGES"))
-                if (FILE* f = std::fopen((std::string(d) + "." + std::to_string(frame) + ".pages").c_str(), "wb"))
-                {
-                    for (const char* q = r; *q;)
-                    {
-                        char* e;
-                        const uint32_t g = uint32_t(std::strtoul(q, &e, 16)) & ~0xFFFu;
-                        std::fwrite(&g, 4, 1, f);
-                        std::fwrite(mem::Host(g), 1, 4096, f);
-                        q = *e ? e + 1 : e;
-                    }
-                    std::fclose(f);
-                }
-            // PM_NET_RAW=<frame>: also the raw set pages at that checkpoint (<prefix>.<frame>.raw).
-            if (const char* r = std::getenv("PM_NET_RAW"); r && uint32_t(std::atoi(r)) == frame)
-                if (FILE* f = std::fopen((std::string(d) + "." + std::to_string(frame) + ".raw").c_str(), "wb"))
-                {
-                    for (auto& [g, v] : pages)
-                    {
-                        std::fwrite(&g, 4, 1, f);
-                        std::fwrite(mem::Host(g), 1, 4096, f);
-                    }
-                    std::fclose(f);
-                }
-        }
-        g_myChecks[frame] = h;
+        if (g_lastRemote < int64_t(it->first) - 1 || (target >= 0 && uint32_t(target) < it->first))
+            break;
+        g_myChecks[it->first] = it->second;
         std::vector<uint8_t> b;
-        Put(b, frame), Put(b, h);
+        Put(b, it->first), Put(b, it->second);
         net::Send(MSG_CHECK, b.data(), b.size());
+        it = g_pending.erase(it);
     }
+    if (frame % 600 == 0)
+        std::printf("[net] frame %u: newest remote input %lld\n", frame, (long long)g_lastRemote);
     // Forget what no rewind can reach any more.
     const uint32_t keep = frame > 64 ? frame - 64 : 0;
     g_used.erase(g_used.begin(), g_used.lower_bound(keep));
@@ -384,6 +375,63 @@ void OnPads(uint8_t* base, uint32_t status, uint32_t frame)
         for (int k = 0; k < 24; ++k)
             std::printf("%s%02X", k % 12 ? "" : " ", base[status + k]);
         std::printf("\n");
+    }
+}
+
+// Every frame start, live or re-simulated (rollback.cpp): the set's hash at checkpoint frames (kept until final).
+void AtFrameStart(uint32_t frame)
+{
+    if (!g_running || frame % g_checkEvery != 0)
+        return;
+    {
+        const uint64_t h = rollback::SetHash();
+        // PM_NET_DUMP=<prefix>: page hashes at each checkpoint to <prefix>.<frame> (diff both sides' files).
+        if (const char* d = std::getenv("PM_NET_DUMP"); d && *d)
+        {
+            std::vector<std::pair<uint32_t, uint64_t>> pages;
+            rollback::PageHashes(pages, false);
+            if (FILE* f = std::fopen((std::string(d) + "." + std::to_string(frame)).c_str(), "w"))
+            {
+                for (auto& [g, v] : pages)
+                    std::fprintf(f, "%08X %016llX\n", g, (unsigned long long)v);
+                std::fclose(f);
+            }
+            // PM_NET_RAWPAGES=<hex page>,...: those pages' raw bytes at every checkpoint (<prefix>.<frame>.pages).
+            if (const char* r = std::getenv("PM_NET_RAWPAGES"))
+                if (FILE* f = std::fopen((std::string(d) + "." + std::to_string(frame) + ".pages").c_str(), "wb"))
+                {
+                    for (const char* q = r; *q;)
+                    {
+                        char* e;
+                        const uint32_t g = uint32_t(std::strtoul(q, &e, 16)) & ~0xFFFu;
+                        std::fwrite(&g, 4, 1, f);
+                        std::fwrite(mem::Host(g), 1, 4096, f);
+                        q = *e ? e + 1 : e;
+                    }
+                    std::fclose(f);
+                }
+            // Set pages of this checkpoint (bytes outside the set zeroed), written as <prefix>.<frame>.raw if it desyncs.
+            auto& sn = g_snaps[frame];
+            sn.clear();
+            for (auto& [g, v] : pages)
+            {
+                sn.insert(sn.end(), reinterpret_cast<const uint8_t*>(&g), reinterpret_cast<const uint8_t*>(&g) + 4);
+                sn.resize(sn.size() + 4096);
+                rollback::MaskedPage(g, sn.data() + sn.size() - 4096);
+            }
+            // PM_NET_RAW=<frame>: also the raw set pages at that checkpoint (<prefix>.<frame>.raw).
+            if (const char* r = std::getenv("PM_NET_RAW"); r && uint32_t(std::atoi(r)) == frame)
+                if (FILE* f = std::fopen((std::string(d) + "." + std::to_string(frame) + ".raw").c_str(), "wb"))
+                {
+                    for (auto& [g, v] : pages)
+                    {
+                        std::fwrite(&g, 4, 1, f);
+                        std::fwrite(mem::Host(g), 1, 4096, f);
+                    }
+                    std::fclose(f);
+                }
+        }
+        g_pending[frame] = h;
     }
 }
 

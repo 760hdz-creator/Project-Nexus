@@ -32,7 +32,7 @@
 extern "C" uint8_t g_ppcDirtyPages[0x40000] = {};
 
 namespace gxbridge { void Submit(); }
-namespace session { bool Enabled(); bool TryBegin(PPCContext& ctx); int64_t BeforeFrame(uint32_t frame); }
+namespace session { bool Enabled(); bool TryBegin(PPCContext& ctx); int64_t BeforeFrame(uint32_t frame); void AtFrameStart(uint32_t frame); }
 namespace timebase { void EndFrameMode(); uint64_t ThreadReads(uint32_t thread); void SetFrame(uint32_t frame); uint32_t GuestRetraceCount(); void SetGuestRetraceCount(uint32_t value); }
 
 void ForEachRelDataSection(void (*fn)(uint32_t home, uint32_t size)); // hle/os_module.cpp
@@ -105,7 +105,7 @@ const Range kAdd[] = {
     { 0x804ADB20, 0x140 }, { 0x804ADC80, 0x100 }, { 0x804AFA80, 0x20 },                     // DOL data writes
     { 0x805BAF04, 0x700 }, { 0x805BB608, 0x238 }, { 0x805BBFC0, 0x100 },                    // gfPadSystem
     { 0x805A0000, 0x40 }, { 0x805A0100, 0x80 }, { 0x805A0280, 0x80 }, { 0x805A0340, 0x40 }, { 0x805A03C0, 0x40 },
-    { 0x8059C480, 0x40 }, { 0x8059E900, 0x40 },                                             // .sbss/.sdata globals
+    { 0x8059C480, 0x40 }, { 0x8059E900, 0x40 }, { 0x8059C668, 0x8 }, { 0x8059C428, 0x4 }, // .sbss/.sdata globals; TaskIdCounter + gUnk8059c66c (task ids 0x8000000N), fn_80010D5C id counter
     { 0x805B8A00, 0x140 }, { 0x805B6200, 0x200 }, { 0x805B4EF0, 0x270 },                    // tasks, main loop frame (from the frame-start sp; gp-v29 starts at 805B4E80)
     { 0x805B6D20, 0x740 }, { 0x804953B0, 0x20 }, { 0x805A0080, 0x8 }, { 0x8059C690, 0x8 },  // camera, slow
     { 0x8049E570, 0x30 }, { 0x8049EE40, 0x20 }, { 0x805B69E0, 0x280 }, { 0x8049DEDC, 0xC }, // collision, quake
@@ -123,7 +123,11 @@ const Range kExcludeWords[] = { { 0x805B5014, 0x4 }, { 0x805B5070, 0x38 } };
 const Range kExclude[] = { { 0x804A3E90, 0x578 }, { 0x80611F40, 0x20 }, { 0x805B7660, 0x20 }, { 0x805B5034, 0x20 },
     { 0x805BACC0, 0x40 }, { 0x805B85E0, 0x40 } }; // OSAlarms in System FW (pad alarm, a sleep alarm): queue links
 
-void BuildSet()
+// Session start sync only: every other named heap too (resource heaps hold data that set objects point into,
+// e.g. InfoResource), except heaps owned by the OS, sound, GX and the network library.
+const char* const kNotSynced[] = { "Sound", "Thread", "RenderFifo", "Network", "CopyFB" };
+
+void BuildSet(bool startSync = false)
 {
     std::fill(g_set.begin(), g_set.end(), 0);
     int heaps = 0;
@@ -133,11 +137,17 @@ void BuildSet()
             Mark(it->second.first, it->second.second - it->second.first, 1);
             ++heaps;
         }
+    if (startSync)
+        for (const auto& [name, r] : g_heaps)
+            if (std::none_of(std::begin(kNotSynced), std::end(kNotSynced), [&](const char* n) { return name == n; }))
+                Mark(r.first, r.second - r.first, 1);
     ForEachRelDataSection([](uint32_t home, uint32_t size) { Mark(home, size, 1); });
     for (const Range& r : kAdd)
         Mark(r.addr, r.size, 1);
     for (const Range& r : kExclude)
         Mark(r.addr, r.size, 0);
+    if (startSync)
+        Mark(0x804A3E90, 0x578, 1); // nw4r::ef draw strategies: emitter lists into the synced Effect heap
     for (uint32_t a : g_alarms)
         Mark(a, 0x30, 0); // OSAlarm: handler, tag, fire, prev, next, period, start
     std::fill(g_pageInSet.begin(), g_pageInSet.end(), 0);
@@ -181,6 +191,7 @@ PPCContext g_regsNow{};            // main thread registers at the current frame
 std::vector<uint8_t> g_lcNow;      // locked cache at the current frame's start
 uint64_t g_ioNow = 0;              // sched::IoCount() at the current frame's start
 uint32_t g_skipped = 0;            // sync tests skipped for I/O in the window
+bool g_ignoreIo = std::getenv("PM_RB_IGNORE_IO") != nullptr; // sync test: rewind across async I/O too (as sessions do)
 bool g_alt = std::getenv("PM_RB_ALT") != nullptr; // sync test: first replay with altered inputs (a misprediction)
 bool g_altPass = false;
 uint32_t g_replayFrom = 0;
@@ -512,6 +523,9 @@ void FrameStart(PPCContext& ctx)
     if (sessionTarget >= 0)
     {
         const uint32_t to = uint32_t(sessionTarget);
+        if (const Frame* f = Find(to); !f || f->io != sched::IoCount() || sched::IoPending())
+            std::printf("[rb] session rollback %u -> %u spans I/O (pending %d, count %llu, window start %llu)\n", g_frame, to,
+                int(sched::IoPending()), (unsigned long long)sched::IoCount(), (unsigned long long)(f ? f->io : ~0ull));
         BuildSet();
         gxbridge::Submit(); // pending GX commands reference display lists the rewind would change
         Rewind(to);
@@ -529,7 +543,7 @@ void FrameStart(PPCContext& ctx)
     else if (sessionMode || beginning || endedReplay)
     {
     }
-    else if (!g_replaying && g_frame >= g_testFrom && g_frame % g_testEvery == 0 && g_frames.size() > size_t(g_testN) &&
+    else if (!g_replaying && g_frame >= g_testFrom && g_frame % g_testEvery == 0 && g_frames.size() > size_t(g_testN) && !g_ignoreIo &&
              (sched::IoPending() || !Find(g_frame - uint32_t(g_testN)) ||
               Find(g_frame - uint32_t(g_testN))->io != sched::IoCount()))
     {
@@ -567,6 +581,8 @@ void FrameStart(PPCContext& ctx)
     if (std::getenv("PM_RB_READS"))
         std::printf("[rb] frame %u %s: main thread read the timebase %llu times\n", g_frame - 1, g_replaying ? "replay" : "orig",
             (unsigned long long)timebase::ThreadReads(Read32(0x800000E4u)));
+    if (sessionMode)
+        session::AtFrameStart(g_frame); // live or re-simulated: checkpoint hashes
     timebase::SetFrame(g_frame);
     g_retraceNow = timebase::GuestRetraceCount();
     g_regsNow = ctx;
@@ -612,9 +628,10 @@ void SessionStop()
 }
 
 // One hash per set page (granule-masked like Compare), for the session's start sync.
-void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out)
+// startSync: the wider session start set (BuildSet); it stays built for ApplyPage until the next BuildSet.
+void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out, bool startSync)
 {
-    BuildSet();
+    BuildSet(startSync);
     std::vector<uint8_t> page(kPage);
     for (uint32_t i = 0; i < 0x40000u; ++i)
     {
@@ -630,6 +647,18 @@ void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out)
 }
 
 const uint8_t* PageData(uint32_t guest) { return Host(guest); }
+
+// One set page with the bytes outside the set zeroed (what PageHashes hashes).
+void MaskedPage(uint32_t guest, uint8_t* out)
+{
+    uint32_t ofs;
+    std::memcpy(out, Host(guest), kPage);
+    if (!ShadowOfs(guest, ofs))
+        return;
+    for (uint32_t b = 0; b < kPage; ++b)
+        if (!g_set[(ofs + b) >> kGranuleShift] || ExcludedWord(guest + b))
+            out[b] = 0;
+}
 
 // The host's page content into this instance: set granules only (the rest belongs to state outside the set).
 void ApplyPage(uint32_t guest, const uint8_t* page)
@@ -658,7 +687,7 @@ bool PatchPad(uint32_t frame, int port, const uint8_t* pad)
 uint64_t SetHash()
 {
     std::vector<std::pair<uint32_t, uint64_t>> h;
-    PageHashes(h);
+    PageHashes(h, false);
     uint64_t all = 1469598103934665603ull;
     for (auto& [g, v] : h)
         all = Fnv(reinterpret_cast<const uint8_t*>(&v), 8, all);
