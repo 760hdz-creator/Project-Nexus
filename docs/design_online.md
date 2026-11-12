@@ -69,3 +69,49 @@ Join before the match (mid-match join needs a state transfer: later). Steam lobb
 
 ## Open questions
 - Steam app 480 (Spacewar), as TTT2: fine for testing; a public release would want an own AppID.
+
+## Sync-test findings (2026-11-11, vanilla match, PM_RB_SYNCTEST=1, PM_NO_AX=1)
+Tooling: `PM_RB_SYNCTEST=<n> PM_RB_FROM=<frame> PM_RB_EVERY=<k>` (net/rollback.cpp), `PM_PERF=1` (busy share
+per 600 retraces), `PM_NO_AX=1` (no AX frames at all: test only, isolates audio state).
+- Cost: a match takes ~4.2 ms of host time per 16.7 ms frame (25 %) with dirty-page tracking on, so tracking
+  overhead does not matter.
+- Update passes per frame stay equal on replay (fn_80017618 counted per frame; never mismatched).
+- Guest time in frame mode (timebase.cpp): start + frame * 1013514 ticks + 64 ticks per read, counted per
+  guest thread (OS current thread 0x800000E4), with no step inside scheduler Pump (interrupt work). A single
+  global read counter let woken threads shift the main thread's reads, which caused float LSB drift across
+  fighter state.
+- Main thread registers: loop locals live in r14-r31 of the host ctx. Each frame record keeps the ctx at the
+  frame start (updateSystem from 800171D0) and a rewind restores it. Without this, one flag in the
+  sora_scene replay-record ring (0x913xxxxx, written by fn_8004B9CC from fn_1_16BDC) alternated each test.
+  It is still set (0x80) on replay and clear in the original: OPEN.
+- VIGetRetraceCount is only called from OSFatal (no game input). It keeps a rewindable offset anyway.
+- Audio: AX frames (every 3 ms, wall clock) write 0x8049xxxx voice state, 0x804E4000-0x804E8000 and MEM2
+  0x90DFF000-0x90E0F000. With PM_NO_AX these diffs disappear. Audio belongs out of the set, or AX frames
+  must run in lockstep with game frames.
+- HANG (decided the design): rewinding "all written MEM1/MEM2 minus thread stacks" partially rewinds OS
+  linked structures. The alarm queue linked 804C1D08 (bss) and 805BACC0 (main stack), and after a rewind
+  the queue was a cycle, so InsertAlarm looped inside DecrementerExceptionCallback (timing dependent).
+  Rule: never partially rewind a linked structure.
+- DECISION: an allowlist like Brawl Online gp-v29 (facts read from its JSON, no code), not a denylist.
+  The set is 41 named gfHeapManager heaps (System, Effect, Fighter1-4Instance, FighterTechqniq,
+  StageInstance, ItemInstance, WeaponInstance, EnemyInstance, Physics, InfoInstance, GameGlobal,
+  GlobalMode, FighterEffect, Fighter1-4Resoruce(2), StageResoruce, IteamResource, PokemonResource,
+  AssistFigureResource, ItemExtraResource, WiiPad, Replay, Tmp, MenuInstance, OverlayFighter1-4,
+  FighterKirbyResource1-3, CommonResource), plus REL .data/.bss, the sound heaps and the nw4r sound group
+  table, plus about 60 learned DOL/main-stack ranges (RNGs g_mtRand 805A00B8, g_mtRandOther 805A0420,
+  libc rand 8059FF58; gfPadSystem 805BAF04/805BB608; gfTaskScheduler 805B8A00; main stack above the loop
+  805B4E80+0x2E0; camera, slow manager, effect system 8049EDD8+0x5068, gfModuleManager, file IO manager,
+  OS module list 800030C8). It excludes the GX FIFO tail 80611F40, gfFrameBuffer slot bookkeeping
+  805B5034+0x20 (written by the GX draw-done and VI callbacks; rewinding it froze the game) and the nw4r::ef
+  draw strategies 804A3E90. OS/SDK state (alarms, threads, queues) is never in the set.
+- RESULT (allowlist in net/rollback.cpp): heaps by name come from a gfHeapManager::createHeap hook (the heap
+  object's +4 = start, +8 = end); REL .data/.bss = every non-code section home (hle/os_module.cpp
+  ForEachRelDataSection; homes 0x82000000-0x84000000 are now in the shadow); gp-v29 add/exclude ranges
+  (the P+ entries only under PM_PPLUS). Host-side writers mark the dirty map (mem::MarkDirty, also in
+  mem::Write16/32): LC DMA, DVD/IOS/SD reads, module resets, pad fill and the replayed pads. Without the LC
+  marks, MenuInstance floats written through the locked cache (fn_801A4204) were never rewound.
+  Vanilla match: n=1 28/28 clean with audio on (PM_NO_AX not needed: AX state is outside the set); n=8
+  38/39 (PM_NO_AX). The few hits are 1-2 byte counters in MenuInstance (8154C1A6, 8154E4D2) near the match
+  start: OPEN. The sora_scene ring bit is gone (its heap is in the set now).
+- Not in the set yet: the sound heaps and the nw4r sound group table (gp-v29 has both; sounds started in
+  re-simulated frames are a later step).

@@ -116,6 +116,7 @@ namespace
 
     void Fill(uint32_t s, int port)
     {
+        mem::MarkDirty(s, 12);
         memset(mem::Host(s), 0, 12);
         uint16_t buttons = 0;
         int8_t sx = 0, sy = 0, cx = 0, cy = 0;
@@ -227,6 +228,8 @@ void PmPadScene(const std::string& scene)
     }
 }
 
+namespace rollback { bool ReplayPads(uint8_t* base, uint32_t status); void RecordPads(const uint8_t* base, uint32_t status); }
+
 PPC_FUNC(sub_80215E68) { ctx.r3.u64 = 1; }   // PADInit
 PPC_FUNC(sub_80215C54) { ctx.r3.u64 = 1; }   // PADReset(mask)
 PPC_FUNC(sub_802162A4) {}                     // PADControlMotor(chan, cmd)
@@ -235,6 +238,9 @@ PPC_FUNC(sub_802162A4) {}                     // PADControlMotor(chan, cmd)
 PPC_FUNC(sub_80215FC4)
 {
     uint32_t s = ctx.r3.u32;
+    ctx.r3.u64 = 0;
+    if (rollback::ReplayPads(base, s))
+        return; // rollback re-simulation: recorded pads, script/read count untouched
     readCount++;
     if (std::getenv("PM_PAD_LOG") && readCount % 100 == 0)
         std::printf("[pad] read %u at gx frame %llu\n", readCount, (unsigned long long)gxbridge::Frames());
@@ -242,5 +248,5 @@ PPC_FUNC(sub_80215FC4)
     useAurora = !forceXInput && ReadAurora();
     for (int port = 0; port < 4; port++)
         Fill(s + port * 12, port);
-    ctx.r3.u64 = 0;
+    rollback::RecordPads(base, s);
 }

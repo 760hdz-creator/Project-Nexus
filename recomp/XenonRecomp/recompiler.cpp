@@ -889,17 +889,17 @@ bool Recompiler::Recompile(
         break;
 
     case PPC_INST_DCBZ:
-        print("\tmemset(base + ((");
+        print("\tPpcZero(base, ((");
         if (insn.operands[0] != 0)
             print("{}.u32 + ", r(insn.operands[0]));
-        println("{}.u32) & ~31), 0, 32);", r(insn.operands[1]));
+        println("{}.u32) & ~31), 32);", r(insn.operands[1]));
         break;
 
     case PPC_INST_DCBZL:
-        print("\tmemset(base + ((");
+        print("\tPpcZero(base, ((");
         if (insn.operands[0] != 0)
             print("{}.u32 + ", r(insn.operands[0]));
-        println("{}.u32) & ~127), 0, 128);", r(insn.operands[1]));
+        println("{}.u32) & ~127), 128);", r(insn.operands[1]));
         break;
 
     case PPC_INST_DIVD:

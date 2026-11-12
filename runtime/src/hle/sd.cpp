@@ -122,6 +122,7 @@ HLE(FAFread)
         ctx.r3.u64 = 0;
         return;
     }
+    mem::MarkDirty(ctx.r3.u32, ctx.r4.u32 * ctx.r5.u32);
     size_t n = std::fread(mem::Host(ctx.r3.u32), ctx.r4.u32, ctx.r5.u32, it->second);
     if (logSd)
         std::printf("[sd] read %u x %u -> %zu\n", ctx.r4.u32, ctx.r5.u32, n);

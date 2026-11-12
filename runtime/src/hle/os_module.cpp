@@ -142,14 +142,20 @@ namespace
         for (const auto& s : m.secs)
         {
             if (s.flags & 2)
+            {
+                mem::MarkDirty(s.home, s.size);
                 memset(mem::Host(s.home), 0, s.size);
+            }
         }
         for (const auto& p : g_pristineModules)
         {
             for (const auto& s : m.secs)
             {
                 if (p.addr == s.home)
+                {
+                    mem::MarkDirty(s.home, uint32_t(p.data.size()));
                     memcpy(mem::Host(s.home), p.data.data(), p.data.size());
+                }
             }
         }
 
@@ -193,6 +199,18 @@ namespace
         std::printf("OSLink: module %u at home (header %08X, bss %08X, prolog %08X)\n", id, hdr, bss, m.prolog);
         return true;
     }
+}
+
+// Rollback set (net/rollback.cpp): every non-code section home of every pre-linked module (.data/.bss etc).
+void ForEachRelDataSection(void (*fn)(uint32_t home, uint32_t size))
+{
+    if (modules.empty())
+        LoadLayout();
+    for (const auto& [id, variants] : modules)
+        for (const Module& m : variants)
+            for (const Sec& s : m.secs)
+                if (!(s.flags & 1) && s.size)
+                    fn(s.home, s.size);
 }
 
 bool ModuleHeapToHome(uint32_t addr, uint32_t& home, bool& exec)

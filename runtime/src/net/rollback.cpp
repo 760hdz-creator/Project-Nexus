@@ -1,0 +1,455 @@
+// Rollback netplay core (docs/design_online.md, phase 1). Every guest store marks its 4 KB physical
+// page in g_ppcDirtyPages (ppc_context.h: PPC_DIRTY, PpcZero); this file keeps the undo log.
+//
+// Frame = one pass of the gfApplication main loop; its start is gfPadSystem::updateSystem called from
+// the loop (LR 800171D0). At each frame start the pages written during the previous frame go into that
+// frame's undo record (their content at its start, from the shadow copy) and the shadow takes their new
+// content. Rewind to frame F = put the undo records back, newest first. Re-simulation is the game's own
+// loop running frames F.. again; PADRead returns the recorded pads (OnPadRead).
+//
+// Rewind set = an allowlist (like Brawl Online gp-v29, docs/design_online.md): the named gfHeapManager
+// heaps, REL .data/.bss at their homes, and learned DOL / main-stack ranges, minus a few words owned by GX/VI
+// callbacks. OS/SDK state (alarms, threads, queues) is never in it: partly rewinding a linked structure that
+// interrupt work also changes corrupts it. 32-byte granules; restore and compare use the same mask.
+//
+// PM_RB_SYNCTEST=<n> (1..15): from frame PM_RB_FROM (default 1200) every PM_RB_EVERY (30) frames, rewind n
+// frames, run them again with the same pads, and compare every page written in the window with its
+// content before the rewind. "[rb]" lines: the window and the pages that differ (first offset, bytes).
+#include "ppc_recomp_shared.h"
+#include "brawl_symbols.h"
+#include "../memory.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <iterator>
+#include <map>
+#include <string>
+#include <vector>
+
+extern "C" uint8_t g_ppcDirtyPages[0x40000] = {};
+
+namespace timebase { void SetFrame(uint32_t frame); uint32_t GuestRetraceCount(); void SetGuestRetraceCount(uint32_t value); }
+
+void ForEachRelDataSection(void (*fn)(uint32_t home, uint32_t size)); // hle/os_module.cpp
+
+namespace rollback
+{
+namespace
+{
+constexpr uint32_t kPageShift = 12, kPage = 1u << kPageShift;
+constexpr uint32_t kMem1 = 0x01800000u, kMem2 = 0x04000000u;
+constexpr uint32_t kHomesPhys = mem::HOMES_BASE & 0x3FFFFFFFu, kHomes = mem::HOMES_SIZE; // pre-linked RELs
+constexpr uint32_t kShadowSize = kMem1 + kHomes + kMem2;
+constexpr uint32_t kGranuleShift = 5;
+constexpr size_t kMaxFrames = 16;
+
+// Guest address -> shadow offset (MEM1, REL homes, MEM2; cached and uncached mirrors alike).
+bool ShadowOfs(uint32_t guest, uint32_t& ofs)
+{
+    const uint32_t phys = guest & 0x3FFFFFFFu;
+    if (phys < kMem1)
+        ofs = phys;
+    else if (phys >= kHomesPhys && phys < kHomesPhys + kHomes)
+        ofs = kMem1 + (phys - kHomesPhys);
+    else if (phys >= 0x10000000u && phys < 0x10000000u + kMem2)
+        ofs = kMem1 + kHomes + (phys - 0x10000000u);
+    else
+        return false;
+    return true;
+}
+
+// Physical page index (dirty map) <-> shadow offset / guest address.
+bool PageInfo(uint32_t index, uint32_t& shadowOfs, uint32_t& guest)
+{
+    guest = 0x80000000u + (index << kPageShift);
+    return ShadowOfs(guest, shadowOfs);
+}
+
+// ---- The rewind set ----
+std::vector<uint8_t> g_set(kShadowSize >> kGranuleShift); // 1 = granule is rewound and compared
+std::vector<uint8_t> g_pageInSet(0x40000);                 // any granule of the page in the set
+
+void Mark(uint32_t guest, uint32_t size, uint8_t value)
+{
+    for (uint32_t a = guest & ~31u; a < guest + size; a += 32)
+        if (uint32_t ofs; ShadowOfs(a, ofs))
+            g_set[ofs >> kGranuleShift] = value;
+}
+
+// gfHeapManager heaps by name (createHeap hook below): [heap object, its end at +8).
+std::map<std::string, std::pair<uint32_t, uint32_t>> g_heaps;
+const char* const kHeaps[] = { "System", "Effect", "Fighter1Instance", "Fighter2Instance", "Fighter3Instance",
+    "Fighter4Instance", "FighterTechqniq", "StageInstance", "ItemInstance", "WeaponInstance", "EnemyInstance", "Physics",
+    "InfoInstance", "GameGlobal", "GlobalMode", "FighterEffect", "Fighter1Resoruce", "Fighter2Resoruce",
+    "Fighter3Resoruce", "Fighter4Resoruce", "Fighter1Resoruce2", "Fighter2Resoruce2", "Fighter3Resoruce2",
+    "Fighter4Resoruce2", "StageResoruce", "IteamResource", "PokemonResource", "AssistFigureResource",
+    "ItemExtraResource", "WiiPad", "Replay", "Tmp", "MenuInstance", "OverlayFighter1", "OverlayFighter2",
+    "OverlayFighter3", "OverlayFighter4", "FighterKirbyResource1", "FighterKirbyResource2", "FighterKirbyResource3",
+    "CommonResource" };
+
+struct Range { uint32_t addr, size; };
+// Learned DOL / main-thread ranges (facts from Brawl Online gp-v29; vanilla RSBE01 addresses).
+const Range kAdd[] = {
+    { 0x805A00B8, 0x8 }, { 0x805A0420, 0x8 }, { 0x8059FF58, 0x4 }, { 0x804977B4, 0xC }, // RNGs, PRNG log
+    { 0x80494F20, 0x40 }, { 0x80494FA0, 0x20 }, { 0x8049E020, 0x40 }, { 0x8049EDE0, 0x60 }, { 0x804A3DE0, 0x60 },
+    { 0x804A3E60, 0x20 }, { 0x804A3EC0, 0x40 }, { 0x804A3F20, 0x20 }, { 0x804A3F60, 0x20 }, { 0x804A3FE0, 0x20 },
+    { 0x804A4580, 0x40 }, { 0x804A4680, 0x20 }, { 0x804A56C0, 0x20 }, { 0x804A5700, 0x20 }, { 0x804A5740, 0x20 },
+    { 0x804A7F40, 0x40 }, { 0x804A9A80, 0xB20 }, { 0x804AA640, 0x40 }, { 0x804AA6E0, 0x40 }, { 0x804AA740, 0x2E0 },
+    { 0x804ADB20, 0x140 }, { 0x804ADC80, 0x100 }, { 0x804AFA80, 0x20 },                     // DOL data writes
+    { 0x805BAF04, 0x700 }, { 0x805BB608, 0x238 }, { 0x805BBFC0, 0x100 },                    // gfPadSystem
+    { 0x805A0000, 0x40 }, { 0x805A0100, 0x80 }, { 0x805A0280, 0x80 }, { 0x805A0340, 0x40 }, { 0x805A03C0, 0x40 },
+    { 0x8059C480, 0x40 }, { 0x8059E900, 0x40 },                                             // .sbss/.sdata globals
+    { 0x805B8A00, 0x140 }, { 0x805B6200, 0x200 }, { 0x805B4E80, 0x2E0 },                    // tasks, main loop frame
+    { 0x805B6D20, 0x740 }, { 0x804953B0, 0x20 }, { 0x805A0080, 0x8 }, { 0x8059C690, 0x8 },  // camera, slow
+    { 0x8049E570, 0x30 }, { 0x8049EE40, 0x20 }, { 0x805B69E0, 0x280 }, { 0x8049DEDC, 0xC }, // collision, quake
+    { 0x805BF860, 0x5760 }, { 0x805CA1C0, 0xA0 }, { 0x805BB860, 0x20 },                     // file IO, archives
+    { 0x80494E00, 0x3C0 }, { 0x805B7480, 0x1E0 }, { 0x8049EDD8, 0x5068 }, { 0x804A3E70, 0x20 }, // render, ef
+    { 0x800030C8, 0x8 }, { 0x805BC0C0, 0x3C8 },                                             // modules
+#ifdef PM_PPLUS
+    { 0x807824D4, 0x4 }, { 0x935F0000, 0x2000 }, { 0x805A7400, 0x2000 }, { 0x80584080, 0x20 }, { 0x80588000, 0x4C0 },
+#endif
+};
+// Out of the set: nw4r::ef draw strategies, GX FIFO ring tail, a stack word, gfFrameBuffer slot bookkeeping.
+const Range kExclude[] = { { 0x804A3E90, 0x578 }, { 0x80611F40, 0x20 }, { 0x805B7660, 0x20 }, { 0x805B5034, 0x20 } };
+
+void BuildSet()
+{
+    std::fill(g_set.begin(), g_set.end(), 0);
+    int heaps = 0;
+    for (const char* name : kHeaps)
+        if (auto it = g_heaps.find(name); it != g_heaps.end())
+        {
+            Mark(it->second.first, it->second.second - it->second.first, 1);
+            ++heaps;
+        }
+    ForEachRelDataSection([](uint32_t home, uint32_t size) { Mark(home, size, 1); });
+    for (const Range& r : kAdd)
+        Mark(r.addr, r.size, 1);
+    for (const Range& r : kExclude)
+        Mark(r.addr, r.size, 0);
+    std::fill(g_pageInSet.begin(), g_pageInSet.end(), 0);
+    size_t granules = 0;
+    for (uint32_t i = 0; i < 0x40000u; ++i)
+        if (uint32_t ofs, guest; PageInfo(i, ofs, guest))
+            for (uint32_t g = 0; g < (kPage >> kGranuleShift); ++g)
+                if (g_set[(ofs >> kGranuleShift) + g])
+                {
+                    g_pageInSet[i] = 1;
+                    ++granules;
+                }
+    static bool once = false;
+    if (!once)
+    {
+        once = true;
+        std::printf("[rb] set: %d of %zu heaps, %.1f MB\n", heaps, std::size(kHeaps), granules * 32 / 1048576.0);
+    }
+}
+
+struct Frame
+{
+    uint32_t number = 0;
+    std::vector<uint32_t> pages;   // dirty-map indices
+    std::vector<uint8_t> before;   // their content at the frame's start, kPage each
+    std::vector<uint8_t> pads;     // PADRead results during the frame, 48 bytes per call
+    uint32_t updates = 0;          // gfTaskScheduler update passes (main loop catch-up count)
+    uint32_t retrace = 0;          // guest VIGetRetraceCount at the frame's start
+    PPCContext regs{};             // main thread registers at the frame's start (loop locals live in r14-r31)
+};
+
+std::vector<uint8_t> g_shadow;     // RAM at the last frame start
+std::vector<uint8_t> g_check;      // RAM before a sync-test rewind
+std::deque<Frame> g_frames;        // undo records, oldest first
+std::vector<uint8_t> g_padsNow;    // pads read in the current frame
+uint32_t g_updatesNow = 0;         // update passes in the current frame
+uint32_t g_retraceNow = 0;         // guest retrace count at the current frame's start
+PPCContext g_regsNow{};            // main thread registers at the current frame's start
+uint32_t g_frame = 0;              // current frame number
+bool g_started = false;
+
+int g_testN = 0, g_testEvery = 30;
+uint32_t g_testFrom = 1200;
+bool g_replaying = false;
+uint32_t g_replayEnd = 0;          // frame number at which the replay is compared
+size_t g_padCall = 0;              // PADRead index within the frame (replay)
+std::vector<uint32_t> g_windowPages;
+
+void Config()
+{
+    static bool done = false;
+    if (done)
+        return;
+    done = true;
+    if (const char* e = std::getenv("PM_RB_SYNCTEST"))
+        g_testN = std::atoi(e);
+    if (g_testN < 0 || g_testN > int(kMaxFrames) - 1)
+        g_testN = 0;
+    if (const char* e = std::getenv("PM_RB_EVERY"))
+        g_testEvery = std::max(1, std::atoi(e));
+    if (const char* e = std::getenv("PM_RB_FROM"))
+        g_testFrom = uint32_t(std::strtoul(e, nullptr, 10));
+}
+
+uint8_t* Host(uint32_t guest) { return mem::Host(guest); }
+
+void Snapshot(std::vector<uint8_t>& to)
+{
+    std::memcpy(to.data(), Host(0x80000000u), kMem1);
+    std::memcpy(to.data() + kMem1, Host(mem::HOMES_BASE), kHomes);
+    std::memcpy(to.data() + kMem1 + kHomes, Host(0x90000000u), kMem2);
+}
+
+void Start()
+{
+    g_shadow.resize(kShadowSize);
+    Snapshot(g_shadow);
+    BuildSet();
+    std::memset(g_ppcDirtyPages, 0, sizeof(g_ppcDirtyPages));
+    g_started = true;
+    std::printf("[rb] started at frame %u (sync test %d frames every %d)\n", g_frame, g_testN, g_testEvery);
+}
+
+// Pages written since the last call -> record of the frame that just ended; shadow updated.
+Frame Collect(uint32_t number)
+{
+    Frame f;
+    f.number = number;
+    for (uint32_t i = 0; i < 0x40000u; ++i)
+    {
+        if (!g_ppcDirtyPages[i])
+            continue;
+        g_ppcDirtyPages[i] = 0;
+        uint32_t ofs, guest;
+        if (!PageInfo(i, ofs, guest))
+            continue;
+        f.pages.push_back(i);
+        f.before.insert(f.before.end(), g_shadow.begin() + ofs, g_shadow.begin() + ofs + kPage);
+        std::memcpy(g_shadow.data() + ofs, Host(guest), kPage);
+    }
+    return f;
+}
+
+uint32_t Read32(uint32_t guest)
+{
+    uint32_t v;
+    std::memcpy(&v, Host(guest), 4);
+    return __builtin_bswap32(v);
+}
+
+// RAM back to the start of frame `to`: the records from the newest down to `to` put back. The records
+// stay (a deterministic replay rebuilds the same ones; their pads drive it).
+void Rewind(uint32_t to)
+{
+    for (auto it = g_frames.rbegin(); it != g_frames.rend() && it->number >= to; ++it)
+        for (size_t k = 0; k < it->pages.size(); ++k)
+        {
+            uint32_t ofs, guest;
+            if (!g_pageInSet[it->pages[k]])
+                continue;
+            PageInfo(it->pages[k], ofs, guest);
+            const uint8_t* src = it->before.data() + k * kPage;
+            for (uint32_t g = 0; g < kPage; g += 32)
+                if (g_set[(ofs + g) >> kGranuleShift])
+                {
+                    std::memcpy(Host(guest + g), src + g, 32);
+                    std::memcpy(g_shadow.data() + ofs + g, src + g, 32);
+                }
+        }
+    std::memset(g_ppcDirtyPages, 0, sizeof(g_ppcDirtyPages));
+}
+
+uint32_t Word(const uint8_t* p)
+{
+    uint32_t v;
+    std::memcpy(&v, p, 4);
+    return __builtin_bswap32(v);
+}
+
+const Frame* Find(uint32_t number)
+{
+    for (const Frame& f : g_frames)
+        if (f.number == number)
+            return &f;
+    return nullptr;
+}
+
+void Compare()
+{
+    // Pages written in the window, original run (g_windowPages) or replay (dirty now).
+    std::vector<uint32_t> pages = g_windowPages;
+    for (uint32_t i = 0; i < 0x40000u; ++i)
+        if (g_ppcDirtyPages[i])
+            pages.push_back(i);
+    std::sort(pages.begin(), pages.end());
+    pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+    int bad = 0;
+    for (uint32_t i : pages)
+    {
+        uint32_t ofs, guest;
+        if (!g_pageInSet[i] || !PageInfo(i, ofs, guest))
+            continue;
+        const uint8_t* now = Host(guest);
+        const uint8_t* was = g_check.data() + ofs;
+        if (std::memcmp(now, was, kPage) == 0)
+            continue;
+        uint32_t first = 0, count = 0;
+        for (uint32_t b = 0; b < kPage; ++b)
+            if (now[b] != was[b] && g_set[(ofs + b) >> kGranuleShift])
+            {
+                if (!count)
+                    first = b;
+                ++count;
+            }
+        if (!count)
+            continue;
+        if (bad++ < 24)
+            std::printf("[rb]   page %08X: %u bytes differ from +%03X (was %08X, replay %08X)\n", guest, count, first,
+                Word(was + (first & ~3u)), Word(now + (first & ~3u)));
+    }
+    std::printf("[rb] sync test at frame %u: %zu pages in the window, %d differ\n", g_frame, pages.size(), bad);
+    std::fflush(stdout);
+}
+} // namespace
+
+// Main loop frame start (gfPadSystem::updateSystem from the loop).
+void FrameStart(PPCContext& ctx)
+{
+    Config();
+    if (!g_testN)
+        return;
+    if (!g_started)
+    {
+        if (g_frame >= g_testFrom - 1)
+            Start();
+        ++g_frame;
+        return;
+    }
+    // Close the frame that just ended.
+    if (!g_replaying)
+    {
+        Frame f = Collect(g_frame - 1);
+        f.pads = std::move(g_padsNow);
+        f.updates = g_updatesNow;
+        f.retrace = g_retraceNow;
+        f.regs = g_regsNow;
+        g_frames.push_back(std::move(f));
+        while (g_frames.size() > kMaxFrames)
+            g_frames.pop_front();
+    }
+    // Replay: the frame that just ended must have run as many update passes as the original.
+    if (g_replaying)
+        if (const Frame* f = Find(g_frame - 1); f && f->updates != g_updatesNow)
+            std::printf("[rb]   frame %u: %u update passes on replay, %u originally\n",g_frame - 1, g_updatesNow, f->updates);
+    g_padsNow.clear();
+    g_padCall = 0;
+    g_updatesNow = 0;
+
+    if (g_replaying && g_frame == g_replayEnd)
+    {
+        Compare();
+        g_replaying = false;
+        // The replayed state stands: shadow and records follow it.
+        Frame f = Collect(g_frame - 1);
+        (void)f;
+        g_windowPages.clear();
+    }
+    else if (!g_replaying && g_frame >= g_testFrom && g_frame % g_testEvery == 0 && g_frames.size() > size_t(g_testN))
+    {
+        const uint32_t to = g_frame - uint32_t(g_testN);
+        g_check.resize(kShadowSize);
+        Snapshot(g_check);
+        g_windowPages.clear();
+        for (const Frame& f : g_frames)
+            if (f.number >= to)
+                g_windowPages.insert(g_windowPages.end(), f.pages.begin(), f.pages.end());
+        BuildSet();
+        Rewind(to);
+        if (const Frame* f = Find(to))
+        {
+            timebase::SetGuestRetraceCount(f->retrace);
+            ctx = f->regs;
+        }
+        g_replayEnd = g_frame;
+        g_frame = to;
+        g_replaying = true;
+    }
+    timebase::SetFrame(g_frame);
+    g_retraceNow = timebase::GuestRetraceCount();
+    g_regsNow = ctx;
+    ++g_frame;
+}
+
+void OnHeap(const std::string& name, uint32_t head, uint32_t end)
+{
+    g_heaps[name] = { head, end };
+    if (std::getenv("PM_RB_HEAPS"))
+        std::printf("[rb] heap %s %08X-%08X\n", name.c_str(), head, end);
+}
+
+uint32_t Read32Pub(uint32_t guest) { return Read32(guest); }
+
+void OnUpdate()
+{
+    ++g_updatesNow;
+}
+
+// PADRead(status[4]): while replaying, the recorded pads go to status and true is returned (the caller
+// skips its own read); otherwise false, and RecordPads keeps what the caller filled in.
+bool ReplayPads(uint8_t* base, uint32_t status)
+{
+    if (!g_started || !g_replaying)
+        return false;
+    if (const Frame* f = Find(g_frame - 1); f && (g_padCall + 1) * 48 <= f->pads.size())
+    {
+        mem::MarkDirty(status, 48);
+        std::memcpy(base + status, f->pads.data() + g_padCall * 48, 48);
+    }
+    ++g_padCall;
+    return true;
+}
+
+void RecordPads(const uint8_t* base, uint32_t status)
+{
+    if (g_started)
+        g_padsNow.insert(g_padsNow.end(), base + status, base + status + 48);
+}
+} // namespace rollback
+
+HLE_DECLARE_ORIG(updateSystem__11gfPadSystemFv);
+HLE(updateSystem__11gfPadSystemFv)
+{
+    if (uint32_t(ctx.lr) == 0x800171D0u)
+        rollback::FrameStart(ctx);
+    HLE_ORIG(updateSystem__11gfPadSystemFv)(ctx, base);
+}
+
+HLE_DECLARE_ORIG(fn_80017618);
+HLE(fn_80017618) // gfTaskScheduler update pass (main loop inner loop)
+{
+    rollback::OnUpdate();
+    HLE_ORIG(fn_80017618)(ctx, base);
+}
+
+// gfHeapManager::createHeap(heapId, name, arena, size): remember the heap's range by name.
+HLE_DECLARE_ORIG(createHeap__13gfHeapManagerFiPCcii);
+HLE(createHeap__13gfHeapManagerFiPCcii)
+{
+    const uint32_t id = ctx.r3.u32, size = ctx.r6.u32;
+    const std::string name(reinterpret_cast<const char*>(base + ctx.r4.u32));
+    HLE_ORIG(createHeap__13gfHeapManagerFiPCcii)(ctx, base);
+    PPCContext c = ctx;
+    c.r3.u64 = id;
+    HLE_SUB_getHeap__13gfHeapManagerFQ25Heaps8HeapType(c, base);
+    if (const uint32_t head = c.r3.u32)
+    {
+        if (std::getenv("PM_RB_HEAPS"))
+        {
+            std::printf("[rb] heap %s id %u size %08X head %08X:", name.c_str(), id, size, head);
+            for (uint32_t k = 0; k < 0x40; k += 4)
+                std::printf(" %08X", rollback::Read32Pub(head + k));
+            std::printf("\n");
+        }
+        rollback::OnHeap(name, head, rollback::Read32Pub(head + 0x8)); // heap object: +4 start, +8 end
+    }
+}

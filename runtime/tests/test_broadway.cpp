@@ -6,6 +6,8 @@
 #include "ppc_config.h"
 #include "ppc_context.h"
 
+extern "C" uint8_t g_ppcDirtyPages[0x40000] = {};
+
 static int failures = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
 

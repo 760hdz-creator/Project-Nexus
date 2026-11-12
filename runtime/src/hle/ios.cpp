@@ -77,6 +77,7 @@ namespace
         auto& h = it->second;
         h.file.clear();
         h.file.seekg(h.pos);
+        mem::MarkDirty(buf, len);
         h.file.read((char*)mem::Host(buf), len);
         uint32_t n = uint32_t(h.file.gcount());
         h.pos += n;

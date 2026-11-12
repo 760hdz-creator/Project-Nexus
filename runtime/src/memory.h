@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <cstring>
 
+extern "C" uint8_t g_ppcDirtyPages[0x40000]; // net/rollback.cpp (ppc_context.h PPC_DIRTY)
+
 // Guest address space (docs/design_runtime.md). One 4 GB reservation; MEM1/MEM2 have uncached mirrors.
 namespace mem
 {
@@ -24,6 +26,14 @@ namespace mem
 
     inline uint32_t Read32(uint32_t a) { uint32_t v; memcpy(&v, base + a, 4); return __builtin_bswap32(v); }
     inline uint16_t Read16(uint32_t a) { uint16_t v; memcpy(&v, base + a, 2); return __builtin_bswap16(v); }
-    inline void Write32(uint32_t a, uint32_t v) { v = __builtin_bswap32(v); memcpy(base + a, &v, 4); }
-    inline void Write16(uint32_t a, uint16_t v) { v = __builtin_bswap16(v); memcpy(base + a, &v, 2); }
+    // Host-side writes into guest RAM mark the rollback dirty map like guest stores do.
+    inline void MarkDirty(uint32_t a, uint32_t n)
+    {
+        if (!n)
+            return;
+        for (uint32_t p = (a & 0x3FFFFFFFu) >> 12, last = ((a + n - 1) & 0x3FFFFFFFu) >> 12; p <= last; ++p)
+            g_ppcDirtyPages[p] = 1;
+    }
+    inline void Write32(uint32_t a, uint32_t v) { MarkDirty(a, 4); v = __builtin_bswap32(v); memcpy(base + a, &v, 4); }
+    inline void Write16(uint32_t a, uint16_t v) { MarkDirty(a, 2); v = __builtin_bswap16(v); memcpy(base + a, &v, 2); }
 }

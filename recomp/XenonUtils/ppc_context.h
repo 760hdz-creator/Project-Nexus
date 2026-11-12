@@ -83,21 +83,34 @@ inline float ppcXenosHalfToFloat(uint16_t value)
 #define PPC_MM_LOAD_U64(x) PPC_LOAD_U64(x)
 #endif
 
+// Rollback netplay (docs/design_online.md): one byte per 4 KB physical guest page, set by every guest
+// store (0x80/0xC0 MEM1 and 0x90/0xD0 MEM2 mirrors share an entry). The runtime defines and clears it.
+extern "C" uint8_t g_ppcDirtyPages[0x40000];
+#define PPC_DIRTY(x) (g_ppcDirtyPages[(uint32_t(x) & 0x3FFFFFFFu) >> 12] = 1)
+#define PPC_DIRTY_N(x, n) (PPC_DIRTY(x), PPC_DIRTY(uint32_t(x) + (n) - 1))
+
 #ifndef PPC_STORE_U8
-#define PPC_STORE_U8(x, y) *(volatile uint8_t*)(base + (x)) = (y)
+#define PPC_STORE_U8(x, y) (PPC_DIRTY(x), *(volatile uint8_t*)(base + (x)) = (y))
 #endif
 
 #ifndef PPC_STORE_U16
-#define PPC_STORE_U16(x, y) *(volatile uint16_t*)(base + (x)) = __builtin_bswap16(y)
+#define PPC_STORE_U16(x, y) (PPC_DIRTY_N(x, 2), *(volatile uint16_t*)(base + (x)) = __builtin_bswap16(y))
 #endif
 
 #ifndef PPC_STORE_U32
-#define PPC_STORE_U32(x, y) *(volatile uint32_t*)(base + (x)) = __builtin_bswap32(y)
+#define PPC_STORE_U32(x, y) (PPC_DIRTY_N(x, 4), *(volatile uint32_t*)(base + (x)) = __builtin_bswap32(y))
 #endif
 
 #ifndef PPC_STORE_U64
-#define PPC_STORE_U64(x, y) *(volatile uint64_t*)(base + (x)) = __builtin_bswap64(y)
+#define PPC_STORE_U64(x, y) (PPC_DIRTY_N(x, 8), *(volatile uint64_t*)(base + (x)) = __builtin_bswap64(y))
 #endif
+
+// dcbz / dcbz_l: zero a cache block (marked dirty like a store).
+inline void PpcZero(uint8_t* base, uint32_t ea, uint32_t n)
+{
+    PPC_DIRTY(ea);
+    memset(base + ea, 0, n);
+}
 
 // MMIO Store handling is completely reliant on being preeceded by eieio.
 // TODO: Verify if that's always the case.

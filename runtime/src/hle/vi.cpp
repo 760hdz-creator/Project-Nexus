@@ -26,7 +26,8 @@ HLE(VIWaitForRetrace)
 
 HLE(VISetPreRetraceCallback) { uint32_t old = vi::preCallback; vi::preCallback = ctx.r3.u32; ctx.r3.u64 = old; }
 HLE(VISetPostRetraceCallback) { uint32_t old = vi::postCallback; vi::postCallback = ctx.r3.u32; ctx.r3.u64 = old; }
-HLE(VIGetRetraceCount) { ctx.r3.u64 = vi::retraceCount; }
+namespace timebase { uint32_t GuestRetraceCount(); }
+HLE(VIGetRetraceCount) { ctx.r3.u64 = timebase::GuestRetraceCount(); }
 HLE(VISetNextFrameBuffer) { vi::nextFrameBuffer = ctx.r3.u32; gecko::OnRetraceHookSlot(); }
 HLE(VIConfigure) { vi::renderMode = ctx.r3.u32; }
 HLE(VISetBlack) { vi::black = ctx.r3.u32 != 0; }

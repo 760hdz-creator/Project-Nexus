@@ -139,7 +139,7 @@
             case 560: println("\t{{ double _p0 = {}, _p1 = {}; {} = _p0; {} = _p1; }}", a0(rA), a1(rB), a0(rD), a1(rD)); break; // ps_merge01
             case 592: println("\t{{ double _p0 = {}, _p1 = {}; {} = _p0; {} = _p1; }}", a1(rA), a0(rB), a0(rD), a1(rD)); break; // ps_merge10
             case 624: println("\t{{ double _p0 = {}, _p1 = {}; {} = _p0; {} = _p1; }}", a1(rA), a1(rB), a0(rD), a1(rD)); break; // ps_merge11
-            case 1014: println("\tmemset(base + ({} & ~31u), 0, 32);", eax(rA, rB)); break;                          // dcbz_l
+            case 1014: println("\tPpcZero(base, {} & ~31u, 32);", eax(rA, rB)); break;                          // dcbz_l
             default: broadwayResult = -1; break;
             }
             if (rc && broadwayResult == 1 && xo10 >= 40)

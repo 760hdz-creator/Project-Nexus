@@ -108,6 +108,7 @@ namespace
             std::ifstream f(p->host, std::ios::binary);
             f.seekg(std::streamoff(offset - p->offset));
             uint32_t n = std::min<uint32_t>(size, uint32_t(p->offset + p->size - offset));
+            mem::MarkDirty(dst, uint32_t(n));
             f.read((char*)mem::Host(dst), n);
             if (logDvd)
                 std::printf("[dvd] pf %s +%llX %X -> %08X\n", p->host.filename().string().c_str(), (unsigned long long)(offset - p->offset), size, dst);
@@ -126,6 +127,7 @@ namespace
         std::ifstream f(it->host, std::ios::binary);
         f.seekg(std::streamoff(offset - it->offset));
         uint32_t n = std::min<uint32_t>(size, uint32_t(it->offset + it->size - offset));
+        mem::MarkDirty(dst, uint32_t(n));
         f.read((char*)mem::Host(dst), n);
         if (logDvd)
             std::printf("[dvd] %s +%llX %X -> %08X\n", it->host.filename().string().c_str(), (unsigned long long)(offset - it->offset), size, dst);

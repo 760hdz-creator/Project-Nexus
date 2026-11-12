@@ -132,6 +132,7 @@ namespace
 }
 
 namespace audio { void RunFrame(); } // hle/audio.cpp
+namespace timebase { extern bool g_inInterrupt; } // timebase.cpp
 
 namespace sched
 {
@@ -180,6 +181,23 @@ namespace sched
         decDeadline = clock::now() + std::chrono::nanoseconds(uint64_t(ticks) * 1000000000ull / 60750000ull);
     }
 
+    // PM_PERF=1: every 600 retraces print the busy share of wall time (all host work: guest code, GX, audio).
+    const bool perf = std::getenv("PM_PERF") != nullptr;
+    clock::duration perfSlept{};
+    clock::time_point perfStart = clock::now();
+    void PerfRetrace(uint32_t n)
+    {
+        if (!perf || n % 600)
+            return;
+        auto now = clock::now();
+        double wall = std::chrono::duration<double, std::milli>(now - perfStart).count();
+        double slept = std::chrono::duration<double, std::milli>(perfSlept).count();
+        std::printf("[perf] retrace %u: busy %.1f%% (%.2f ms/retrace)\n", n, 100.0 * (wall - slept) / wall, (wall - slept) / 600.0);
+        std::fflush(stdout);
+        perfStart = now;
+        perfSlept = {};
+    }
+
     void Pump(bool block)
     {
         for (;;)
@@ -188,7 +206,9 @@ namespace sched
             // Interrupt work must leave the scheduler lock balanced; report the source if not.
             auto checked = [](const char* what, auto&& fn) {
                 uint32_t before = Read32(G_RESCHEDULE);
+                timebase::g_inInterrupt = true;
                 fn();
+                timebase::g_inInterrupt = false;
                 uint32_t after = Read32(G_RESCHEDULE);
                 if (after != before)
                 {
@@ -209,7 +229,10 @@ namespace sched
                 nextAudio += AUDIO_PERIOD;
                 if (nextAudio < now - std::chrono::milliseconds(50))
                     nextAudio = now + AUDIO_PERIOD; // fell far behind: resync instead of bursting
-                checked("audio", [] { audio::RunFrame(); });
+                // PM_NO_AX=1 (rollback sync-test diagnosis): no AX frames at all, so no guest audio callbacks.
+                static const bool noAx = std::getenv("PM_NO_AX") != nullptr;
+                if (!noAx)
+                    checked("audio", [] { audio::RunFrame(); });
             }
             if (decArmed && now >= decDeadline)
             {
@@ -231,7 +254,9 @@ namespace sched
             auto wake = (std::min)(nextRetrace, nextAudio);
             if (decArmed && decDeadline < wake)
                 wake = decDeadline;
+            auto t0 = clock::now();
             std::this_thread::sleep_until(wake);
+            perfSlept += clock::now() - t0;
         }
     }
 }
@@ -250,6 +275,7 @@ namespace
         if (logSchedFrom > 1 && vi::retraceCount == uint32_t(logSchedFrom))
             logSched = true;
         PmArmWatchPage(vi::retraceCount);
+        sched::PerfRetrace(vi::retraceCount);
         GuestCall(vi::preCallback, { vi::retraceCount });
         GuestCall(vi::postCallback, { vi::retraceCount });
         GuestCall(HLE_ADDR(OSWakeupThread), { G_RETRACE_QUEUE });

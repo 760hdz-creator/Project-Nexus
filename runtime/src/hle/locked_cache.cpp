@@ -17,11 +17,11 @@ HLE(PPCMthid2) { g_hid2 = ctx.r3.u32; }
 HLE(LCEnable) { memset(mem::Host(mem::LOCKED_CACHE), 0, 0x4000); g_hid2 |= HID2_LCE; }
 HLE(LCDisable) { g_hid2 &= ~HID2_LCE; }
 // LCLoadBlocks(void* destTag, void* srcAddr, u32 numBlocks): RAM -> locked cache
-HLE(LCLoadBlocks) { memmove(mem::Host(ctx.r3.u32), mem::Host(ctx.r4.u32), Blocks(ctx.r5.u32 & 0x7F)); }
+HLE(LCLoadBlocks) { mem::MarkDirty(ctx.r3.u32, Blocks(ctx.r5.u32 & 0x7F)); memmove(mem::Host(ctx.r3.u32), mem::Host(ctx.r4.u32), Blocks(ctx.r5.u32 & 0x7F)); }
 // LCStoreBlocks(void* destAddr, void* srcTag, u32 numBlocks): locked cache -> RAM
-HLE(LCStoreBlocks) { memmove(mem::Host(ctx.r3.u32), mem::Host(ctx.r4.u32), Blocks(ctx.r5.u32 & 0x7F)); }
+HLE(LCStoreBlocks) { mem::MarkDirty(ctx.r3.u32, Blocks(ctx.r5.u32 & 0x7F)); memmove(mem::Host(ctx.r3.u32), mem::Host(ctx.r4.u32), Blocks(ctx.r5.u32 & 0x7F)); }
 // LCLoadData / LCStoreData(dest, src, nBytes): returns the number of DMA transactions
-HLE(LCLoadData) { uint32_t n = (ctx.r5.u32 + 31) & ~31u; memmove(mem::Host(ctx.r3.u32), mem::Host(ctx.r4.u32), n); ctx.r3.u64 = (n + 4095) / 4096; }
-HLE(LCStoreData) { uint32_t n = (ctx.r5.u32 + 31) & ~31u; memmove(mem::Host(ctx.r3.u32), mem::Host(ctx.r4.u32), n); ctx.r3.u64 = (n + 4095) / 4096; }
+HLE(LCLoadData) { uint32_t n = (ctx.r5.u32 + 31) & ~31u; mem::MarkDirty(ctx.r3.u32, n); memmove(mem::Host(ctx.r3.u32), mem::Host(ctx.r4.u32), n); ctx.r3.u64 = (n + 4095) / 4096; }
+HLE(LCStoreData) { uint32_t n = (ctx.r5.u32 + 31) & ~31u; mem::MarkDirty(ctx.r3.u32, n); memmove(mem::Host(ctx.r3.u32), mem::Host(ctx.r4.u32), n); ctx.r3.u64 = (n + 4095) / 4096; }
 HLE(LCQueueLength) { ctx.r3.u64 = 0; }
 HLE(LCQueueWait) {}
