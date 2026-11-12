@@ -109,7 +109,7 @@ void Started(Socket s)
 }
 } // namespace
 
-bool Listen(uint16_t port)
+bool Listen(uint16_t port, void (*idle)())
 {
     if (!Startup())
         return false;
@@ -130,6 +130,16 @@ bool Listen(uint16_t port)
     }
     std::printf("[net] waiting for a peer on port %u\n", port);
     std::fflush(stdout);
+    while (idle)
+    {
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(l, &fds);
+        timeval tv{ 0, 16000 };
+        if (select(int(l + 1), &fds, nullptr, nullptr, &tv) > 0)
+            break;
+        idle();
+    }
     Socket s = accept(l, nullptr, nullptr);
     CloseSocket(l);
     if (s == INVALID_SOCKET)
@@ -139,7 +149,7 @@ bool Listen(uint16_t port)
     return true;
 }
 
-bool Connect(const char* address, uint16_t port)
+bool Connect(const char* address, uint16_t port, void (*idle)())
 {
     if (!Startup())
         return false;
@@ -148,7 +158,7 @@ bool Connect(const char* address, uint16_t port)
     a.sin_port = htons(port);
     if (inet_pton(AF_INET, address, &a.sin_addr) != 1)
         return false;
-    for (int tries = 0; tries < 300; ++tries)
+    for (int tries = 0; tries < (idle ? 3000 : 300); ++tries)
     {
         Socket s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (s == INVALID_SOCKET)
@@ -160,7 +170,11 @@ bool Connect(const char* address, uint16_t port)
             return true;
         }
         CloseSocket(s);
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!idle)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        else
+            for (int k = 0; k < 6; ++k)
+                idle();
     }
     std::printf("[net] no host at %s:%u\n", address, port);
     return false;

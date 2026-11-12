@@ -20,7 +20,7 @@ if [ -n "$RELAY" ]; then
 fi
 env $common "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_host} PM_NET=host PM_INPUT_SCRIPT="$(cat tools/regress/net_host.script)" runtime/build/projectm.exe > regress_out/net_host.log 2>&1 &
 hostpid=$!
-sleep 2
+sleep ${JOIN_DELAY:-2} # JOIN_DELAY=<s>: the joiner arrives that much later (host waits at its scMelee)
 env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_join} PM_NET=join PM_NET_PORT=$joinport PM_GFX_BACKEND=${JOIN_BACKEND:-vulkan} PM_INPUT_SCRIPT="$(cat tools/regress/net_join.script)" runtime/build/projectm.exe > regress_out/net_join.log 2>&1
 wait $hostpid
 [ -n "$RELAY" ] && taskkill //F //IM pm_net.exe > /dev/null 2>&1

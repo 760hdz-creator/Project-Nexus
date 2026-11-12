@@ -757,6 +757,20 @@ namespace gxbridge
         aurora_begin_frame();
     }
 
+    // A frame with no new guest drawing (the online overlay only), for host-side waits on the main thread
+    // (net session MatchSetup waiting for the other player): the window keeps presenting and taking events.
+    void PresentIdle()
+    {
+        if (!enabled || failed || !initialized)
+            return;
+        online::Draw();
+        aurora_end_frame();
+        for (const AuroraEvent* e = aurora_update(); e && e->type != AURORA_NONE; ++e)
+            if (e->type == AURORA_EXIT)
+                std::exit(0);
+        aurora_begin_frame();
+    }
+
     uint64_t Frames() { return frameCount; }
     bool Ready() { return enabled && initialized && !failed; } // Aurora (and its SDL input) is up
 }

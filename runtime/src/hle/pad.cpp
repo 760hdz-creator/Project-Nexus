@@ -208,6 +208,8 @@ namespace
 }
 
 // Reads since the current visit of `scene` began, or -1 when another scene runs (net/rollback.cpp).
+uint32_t PmSceneVisit() { return sceneVisit; }
+
 int64_t PmReadsInScene(const char* scene, uint32_t visit)
 {
     if (curScene != scene || (visit && visit != sceneVisit))
@@ -305,7 +307,14 @@ static void OnlineMenuPads(uint32_t s)
         online::OpenMenu();
 #endif
     prevA = a;
-    if (online::Open())
+    // Neutral while the overlay is open and after it closes until every button is up (the B/Esc that closed
+    // it, or the A on "Start match", must not reach the menu as a fresh press).
+    static bool hold = false;
+    bool any = false;
+    for (int port = 0; port < 4; port++)
+        any |= (mem::Read16(s + port * 12) & 0x1F7F) != 0; // buttons (not the 0x80 origin bit)
+    hold = online::Open() || (hold && any);
+    if (hold)
         for (int port = 0; port < 4; port++)
             std::memset(mem::Host(s + port * 12), 0, 10); // buttons, sticks, triggers (err byte kept)
 }

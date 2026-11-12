@@ -14,8 +14,9 @@ struct Message
     std::vector<uint8_t> data;
 };
 
-bool Listen(uint16_t port);                         // host: accept one peer (blocks until it connects)
-bool Connect(const char* address, uint16_t port);   // client: retries for ~30 s
+// idle (optional) runs about every 16 ms while waiting (the game presents a frame there; window stays alive).
+bool Listen(uint16_t port, void (*idle)() = nullptr);                       // host: accept one peer (blocks)
+bool Connect(const char* address, uint16_t port, void (*idle)() = nullptr); // client: retries (~30 s, 300 s with idle)
 bool Send(uint8_t type, const void* data, size_t size);
 bool Poll(Message& out);                            // next received message, if any
 bool Wait(Message& out, int timeoutMs);             // blocks until one arrives (false on timeout/close)

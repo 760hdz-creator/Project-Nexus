@@ -22,6 +22,7 @@ net::LobbyClient g_client;
 bool g_open = false;
 bool g_armed = false;
 std::string g_armedText;
+std::string g_waitText; // set while the session waits for the other player (session MatchSetup)
 
 std::filesystem::path ExeDir()
 {
@@ -50,6 +51,7 @@ const char* GameId()
 } // namespace
 
 bool Open() { return g_open; }
+void SetWaiting(const char* text) { g_waitText = text ? text : ""; }
 
 void OpenMenu()
 {
@@ -86,14 +88,18 @@ void Draw()
     }
 #endif
     ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NavEnableKeyboard;
-    if (g_armed && !g_open)
+    // Nav only while the menu is open: keyboard nav makes ImGui capture the keyboard (Aurora then keeps it from
+    // the game's keyboard pad).
+    constexpr ImGuiConfigFlags kNav = ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigFlags = g_open ? io.ConfigFlags | kNav : io.ConfigFlags & ~kNav;
+    if ((g_armed || !g_waitText.empty()) && !g_open)
     {
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y - 16), ImGuiCond_Always, ImVec2(0.5f, 1));
         ImGui::SetNextWindowBgAlpha(0.7f);
         ImGui::Begin("##online_badge", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
-        ImGui::TextUnformatted(g_armedText.c_str());
+        ImGui::SetWindowFontScale(1.4f * io.DisplaySize.y / 720.f);
+        ImGui::TextUnformatted(g_waitText.empty() ? g_armedText.c_str() : g_waitText.c_str());
         ImGui::End();
     }
     if (!g_open)

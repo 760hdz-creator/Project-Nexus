@@ -14,6 +14,8 @@
 #include "transport.h"
 #include "../memory.h"
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -24,8 +26,10 @@
 #include <vector>
 
 extern "C" uint64_t PpcGuestTimebase();
-namespace gxbridge { void Submit(); }
+namespace gxbridge { void Submit(); void PresentIdle(); }
+namespace online { void SetWaiting(const char* text); }
 int64_t PmReadsInScene(const char* scene, uint32_t visit); // hle/pad.cpp
+uint32_t PmSceneVisit();                                   // hle/pad.cpp: visit number of the current scene
 namespace timebase { void SetBase(uint64_t base, uint32_t frame); uint32_t GuestRetraceCount(); void SetGuestRetraceCount(uint32_t value); }
 
 namespace rollback
@@ -60,6 +64,7 @@ int64_t g_lastRemote = -1;          // newest frame with a received input
 std::map<uint32_t, uint64_t> g_myChecks, g_peerChecks, g_pending; // g_pending: hashed, not yet final
 std::map<uint32_t, std::vector<uint8_t>> g_snaps; // PM_NET_DUMP: raw set (guest, page) per checkpoint until compared
 uint32_t g_rollbacks = 0, g_rolledFrames = 0, g_stalls = 0;
+uint32_t g_meleeVisit = 0;          // the scMelee visit MatchSetup ran on: the session runs in that one
 bool g_lastDiffered = false;             // the previous checkpoint differed (CompareChecks)
 
 Pad Neutral()
@@ -195,7 +200,16 @@ bool Link()
 {
     if (net::Connected())
         return true;
-    return g_mode == 1 ? net::Listen(Port()) : net::Connect(std::getenv("PM_NET_ADDR") ? std::getenv("PM_NET_ADDR") : "127.0.0.1", Port());
+    // The other player may still be on their CSS: keep presenting frames while waiting.
+    auto idle = [] {
+        online::SetWaiting("Waiting for the other player...");
+        gxbridge::PresentIdle();
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    };
+    const bool ok = g_mode == 1 ? net::Listen(Port(), idle)
+                                : net::Connect(std::getenv("PM_NET_ADDR") ? std::getenv("PM_NET_ADDR") : "127.0.0.1", Port(), idle);
+    online::SetWaiting(nullptr);
+    return ok;
 }
 
 bool Begin(PPCContext& ctx)
@@ -288,6 +302,25 @@ bool Enabled()
     return g_mode != 0 && !g_ended;
 }
 
+// net::Wait that keeps the window alive (frames with the overlay's waiting line) while the other player is
+// still on their CSS / stage select.
+bool WaitPresenting(net::Message& m, int timeoutMs)
+{
+    online::SetWaiting("Waiting for the other player...");
+    bool got = false;
+    for (int waited = 0; waited < timeoutMs && net::Connected(); waited += 16)
+    {
+        if (net::Wait(m, 16))
+        {
+            got = true;
+            break;
+        }
+        gxbridge::PresentIdle();
+    }
+    online::SetWaiting(nullptr);
+    return got;
+}
+
 // scMelee starts (hle/pad.cpp PmPadScene, before any match load): both players picked on their own CSS with
 // their pad on port 1. The joiner sends its port-1 pick (gmGlobalModeMelee player record +0x98, 0x5C bytes:
 // slot id, state, costume); the host makes it port 2's human and sends its whole gmGlobalModeMelee head
@@ -309,9 +342,10 @@ void MatchSetup()
     if (g_mode == 2)
     {
         net::Send(MSG_PICK, mem::Host(melee + kRecords), kRecord);
-        if (!net::Wait(m, 120000) || m.type != MSG_MELEE || m.data.size() != kHead)
+        if (!WaitPresenting(m, 300000) || m.type != MSG_MELEE || m.data.size() != kHead)
         {
-            std::printf("[net] match setup: no rules from the host\n");
+            std::printf("[net] match setup: no rules from the host (offline match)\n");
+            g_ended = true;
             return;
         }
         std::memcpy(mem::Host(melee), m.data.data(), kHead);
@@ -319,13 +353,16 @@ void MatchSetup()
     }
     else
     {
-        if (!net::Wait(m, 120000) || m.type != MSG_PICK || m.data.size() != kRecord)
+        if (!WaitPresenting(m, 300000) || m.type != MSG_PICK || m.data.size() != kRecord)
         {
-            std::printf("[net] match setup: no pick from the joiner\n");
+            std::printf("[net] match setup: no pick from the joiner (offline match)\n");
+            g_ended = true;
             return;
         }
-        std::memcpy(mem::Host(melee + kRecords + kRecord), m.data.data(), kRecord);
-        mem::Host(melee + kRecords + kRecord)[1] = 0; // human
+        // The pick only (byte 0 slot id, 5/6 costume): the record's own player index (bytes 2 and 8) stays 1.
+        uint8_t* r = mem::Host(melee + kRecords + kRecord);
+        r[0] = m.data[0], r[5] = m.data[5], r[6] = m.data[6];
+        r[1] = 0; // human
         mem::MarkDirty(melee, kHead);
         net::Send(MSG_MELEE, mem::Host(melee), kHead);
     }
@@ -335,15 +372,16 @@ void MatchSetup()
             std::memcpy(mem::Host(sel + 0xB8 + i * kRecord), mem::Host(melee + kRecords + i * kRecord), kRecord);
         mem::MarkDirty(sel + 0xB8, 4 * kRecord);
     }
-    std::printf("[net] match setup: stage %u, port 1 slot %u, port 2 slot %u\n", mem::Read16(melee + 0x1A),
-        mem::Host(melee + kRecords)[0], mem::Host(melee + kRecords + kRecord)[0]);
+    g_meleeVisit = PmSceneVisit();
+    std::printf("[net] match setup: stage %u, port 1 slot %u, port 2 slot %u (record 2: slot %02X state %02X index %02X/%02X)\n", mem::Read16(melee + 0x1A),
+        mem::Host(melee + kRecords)[0], mem::Host(melee + kRecords + kRecord)[0], mem::Host(melee + kRecords + kRecord)[0], mem::Host(melee + kRecords + kRecord)[1], mem::Host(melee + kRecords + kRecord)[2], mem::Host(melee + kRecords + kRecord)[8]);
     std::fflush(stdout);
 }
 
 // Main loop frame start before the session runs: true once the barrier is passed and the state synced.
 bool TryBegin(PPCContext& ctx)
 {
-    if (g_running || g_ended || PmReadsInScene("scMelee", 1) < g_startReads)
+    if (g_running || g_ended || !g_meleeVisit || PmReadsInScene("scMelee", g_meleeVisit) < g_startReads)
         return false;
     g_running = Begin(ctx);
     if (!g_running)
@@ -359,7 +397,7 @@ int64_t BeforeFrame(uint32_t frame)
 {
     if (!g_running)
         return -1;
-    if (PmReadsInScene("scMelee", 1) < 0 || !net::Connected())
+    if (PmReadsInScene("scMelee", g_meleeVisit) < 0 || !net::Connected())
     {
         std::printf("[net] session ended at frame %u (rollbacks %u, re-simulated frames %u, stalls %u)\n", frame,
             g_rollbacks, g_rolledFrames, g_stalls);
