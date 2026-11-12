@@ -195,6 +195,10 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   diffs; vanilla only (P+/REX addresses not checked). The overlay starts pm_net --control through
   net/lobby_client.h: Connect, Host, lobby list + Join, Start match, Leave; friend "Join Game" invites join
   directly. GO -> session::Arm(host|join); a badge says "Group > Brawl, pick as P1 and add a CPU".
+- Launcher too (user, 2026-11-12: both): "Online..." next to Fullscreen opens the same lobby UI on the same
+  client (net/lobby_client.h), for any version (P+/REX included, whose in-game hook is not done). GO starts the
+  selected version with PM_NET=host|join; the game then shows the armed badge, and its Wi-Fi tile only shows
+  that message (no second lobby).
 - Sound-derived word: System 8062314C is written by sora_melee fn_27_110540 (via fn_27_130808/fn_27_12FE9C from
   gfTaskScheduler::process) with a value read from the Sound heap (r5 9034E4C8), which is out of the set and
   differs per instance. With the two-in-a-row rule it made every run DESYNC from ~frame 360-1440. It is now

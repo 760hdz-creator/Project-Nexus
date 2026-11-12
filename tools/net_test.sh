@@ -8,7 +8,8 @@
 cd "$(dirname "$0")/.." || exit 1
 secs=${1:-110}; [ $# -gt 0 ] && shift
 mkdir -p regress_out
-base="PM_WATCHDOG=$secs PM_NO_AUDIO=1 PM_AUTOPRESS=1"
+base="PM_WATCHDOG=$secs PM_AUTOPRESS=1"
+[ -z "$AUDIO" ] && base="$base PM_NO_AUDIO=1" # AUDIO=1: sound on (as players have it)
 common="PM_FORCE_HUMAN=1 PM_FORCE_STAGE=2 PM_FORCE_SLOT=1=0 $base"
 # NOFORCE=1: the joiner gets no PM_FORCE_*: its match comes only from the host (session MatchSetup).
 jcommon=$common; [ -n "$NOFORCE" ] && jcommon=$base

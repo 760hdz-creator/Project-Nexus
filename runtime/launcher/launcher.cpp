@@ -9,6 +9,9 @@
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
 #include "icon_rgba.h"
+#ifdef _WIN32
+#include "../src/net/lobby_client.h"
+#endif
 
 #include <algorithm>
 #include <cfloat>
@@ -200,6 +203,90 @@ namespace
     }
 
 
+#ifdef _WIN32
+    // Online panel (docs/design_online.md): the same Steam lobbies as the game's in-game Online menu (shared
+    // client net/lobby_client.h; Steam runs in pm_net.exe). Here it works for every version (the in-game Wi-Fi
+    // hook is vanilla only so far); on GO the game starts with PM_NET=host|join and shows the armed badge.
+    net::LobbyClient online;
+    int onlineFor = -1; // version the lobby is for (tag computed for it)
+
+    void DrawOnline(bool& open, float scale)
+    {
+        if (!open)
+            return;
+        ImGui::SetNextWindowSize(ImVec2(560 * scale, 420 * scale), ImGuiCond_Appearing);
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (!ImGui::Begin("Online (Steam)", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings))
+            return ImGui::End();
+        using S = net::LobbyClient;
+        if (onlineFor != settings.selected && online.state == S::Off)
+        {
+            onlineFor = settings.selected;
+            online.tag = S::MakeTag(kVersions[onlineFor].id, ExePath(kVersions[onlineFor]));
+        }
+        ImGui::TextWrapped("Game: %s. Both players need the same build. Also in the game: main menu > Nintendo Wi-Fi Connection.",
+                           kVersions[onlineFor].name);
+        ImGui::Separator();
+        if (online.state == S::Off)
+        {
+            ImGui::TextWrapped("1 vs 1 rollback netplay over Steam. The Steam client must be running.");
+            if (ImGui::Button("Connect to Steam"))
+                online.Start(root / "runtime" / "build" / "pm_net.exe", root / "logs" / "pm_net.log");
+        }
+        else if (online.state == S::Starting)
+            ImGui::TextUnformatted("Starting Steam...");
+        else
+        {
+            ImGui::Text("Signed in as %s", online.me.c_str());
+            if (online.state == S::Ready)
+            {
+                if (ImGui::Button("Host a lobby"))
+                    online.Host();
+                ImGui::SameLine();
+                ImGui::BeginDisabled(online.listing);
+                if (ImGui::Button(online.listing ? "Searching..." : "Refresh"))
+                    online.Refresh();
+                ImGui::EndDisabled();
+                ImGui::BeginChild("##lobbies", ImVec2(0, 180 * scale), ImGuiChildFlags_Borders);
+                if (online.lobbies.empty() && !online.listing)
+                    ImGui::TextDisabled("No open lobbies for this game and build.");
+                for (const S::Lobby& l : online.lobbies)
+                {
+                    ImGui::PushID(l.id.c_str());
+                    ImGui::BeginDisabled(l.members >= 2);
+                    if (ImGui::Button("Join"))
+                        online.Join(l.id);
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    ImGui::Text("%s  (%d/2)", l.name.c_str(), l.members);
+                    ImGui::PopID();
+                }
+                ImGui::EndChild();
+            }
+            else
+            {
+                if (online.state == S::Hosting)
+                {
+                    ImGui::BeginDisabled(online.peerName.empty());
+                    if (ImGui::Button("Start match"))
+                        online.StartMatch();
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                }
+                if (ImGui::Button("Leave lobby"))
+                    online.Leave();
+            }
+        }
+        if (!online.message.empty())
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, online.messageError ? ImVec4(1, 0.55f, 0.48f, 1) : ImVec4(0.7f, 0.74f, 0.82f, 1));
+            ImGui::TextWrapped("%s", online.message.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::End();
+    }
+#endif
+
     // ---- Look --------------------------------------------------------------------------------
     // Accent per version (card bar, glow, Play button).
     const ImVec4 kAccent[] = {
@@ -371,6 +458,7 @@ int main(int argc, char** argv)
     float fadeIn = 0, playHover = 0;
     ImVec4 accent = kAccent[settings.selected];
     bool running = true;
+    bool onlineOpen = false;
     while (running)
     {
         if (gameProcess)
@@ -455,6 +543,18 @@ int main(int argc, char** argv)
         y += fonts.body->FontSize + 30 * scale;
 
         bool launchNow = false;
+#ifdef _WIN32
+        online.Poll();
+        DrawOnline(onlineOpen, scale);
+        // pm_net says GO: start that version as host or joiner (pm_net relays port 28100 over Steam).
+        if (!online.goRole.empty())
+        {
+            settings.selected = onlineFor;
+            SetEnv("PM_NET", online.goRole.c_str());
+            launchNow = true;
+            online.goRole.clear();
+        }
+#endif
         const float cardH = 104 * scale, radius = 12 * scale;
         for (int i = 0; i < kCount; i++)
         {
@@ -520,6 +620,11 @@ int main(int argc, char** argv)
         ImGui::PushFont(fonts.body);
         ImGui::SetCursorScreenPos(ImVec2(px0, barY + 16 * scale));
         ImGui::Checkbox("Fullscreen", &settings.fullscreen);
+#ifdef _WIN32
+        ImGui::SameLine(0, 24 * scale);
+        if (ImGui::Button("Online..."))
+            onlineOpen = true;
+#endif
         ImGui::PopFont();
 
         const ImVec2 bs(230 * scale, 60 * scale);
@@ -575,7 +680,9 @@ int main(int argc, char** argv)
         {
             SaveSettings();
             std::string err;
-            if (Launch(settings.selected, err))
+            const bool ok = Launch(settings.selected, err);
+            SetEnv("PM_NET", nullptr); // only an online launch plays online
+            if (ok)
             {
                 status.clear();
                 SDL_HideWindow(window);

@@ -7,6 +7,7 @@
 #include "lobby_client.h"
 #include <imgui.h>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 
@@ -73,6 +74,16 @@ void OpenMenu()
 // Each presented frame, between aurora_begin_frame and aurora_end_frame.
 void Draw()
 {
+    // Started from a launcher lobby (PM_NET=host|join): the session is armed already, no second lobby here.
+    static bool fromEnv = [] {
+        const char* m = std::getenv("PM_NET");
+        if (!m || !*m)
+            return false;
+        g_armed = true;
+        g_armedText = "Online match (lobby from the launcher): Group > Brawl, pick your fighter as P1 and add a CPU.";
+        return true;
+    }();
+    (void)fromEnv;
 #ifdef _WIN32
     g_client.Poll();
     if (!g_client.goRole.empty())
@@ -112,6 +123,14 @@ void Draw()
     if (ImGui::Begin("Online", &keep, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings))
     {
         ImGui::SetWindowFontScale(1.7f * s);
+        if (g_armed)
+        {
+            ImGui::TextWrapped("%s", g_armedText.c_str());
+            if (ImGui::Button("OK") || !keep || ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight))
+                g_open = false;
+            ImGui::End();
+            return;
+        }
 #ifdef _WIN32
         using S = net::LobbyClient;
         S& c = g_client;
