@@ -16,6 +16,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -51,10 +52,25 @@ struct LobbyClient
                 h = (h ^ uint8_t(buf[size_t(i)])) * 1099511628211ull;
         return h;
     }
+    // Lobby match key: players only see lobbies with the same key. Installs build the game on each PC, so
+    // the exe bytes differ per machine (paths, timestamps): key on the Project Nexus version that built it
+    // (nexus_version.txt next to the exe, from tools/nexus_build.py). The C++ is generated identically from
+    // the same disc + mod hashes, so the same version plays the same game. Dev builds (no stamp) keep
+    // the exe hash.
     static std::string MakeTag(const char* gameId, const std::filesystem::path& exe)
     {
         char t[64];
-        std::snprintf(t, sizeof(t), "%s:%016llx", gameId, (unsigned long long)FileHash(exe));
+        std::ifstream f(exe.parent_path() / "nexus_version.txt");
+        std::string v;
+        if (std::getline(f, v))
+        {
+            while (!v.empty() && isspace((unsigned char)v.back()))
+                v.pop_back();
+        }
+        if (!v.empty())
+            std::snprintf(t, sizeof(t), "%s:v%s", gameId, v.c_str());
+        else
+            std::snprintf(t, sizeof(t), "%s:%016llx", gameId, (unsigned long long)FileHash(exe));
         return t;
     }
 

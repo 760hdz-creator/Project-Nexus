@@ -584,7 +584,7 @@ namespace
                 ImGui::EndDisabled();
                 ImGui::BeginChild("##lobbies", ImVec2(0, 180 * scale), ImGuiChildFlags_Borders);
                 if (online.lobbies.empty() && !online.listing)
-                    ImGui::TextDisabled("No open lobbies for this game and build.");
+                    ImGui::TextDisabled("No open lobbies for this game and version. Both players need the same Project Nexus version (Updates...).");
                 for (const S::Lobby& l : online.lobbies)
                 {
                     ImGui::PushID(l.id.c_str());

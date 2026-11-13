@@ -171,7 +171,7 @@ void Draw()
                 ImGui::EndDisabled();
                 ImGui::BeginChild("##lobbies", ImVec2(0, 200 * s), ImGuiChildFlags_Borders);
                 if (c.lobbies.empty() && !c.listing)
-                    ImGui::TextDisabled("No open lobbies for this game and build.");
+                    ImGui::TextDisabled("No open lobbies for this game and version. Both players need the same Project Nexus version (Updates...).");
                 for (const S::Lobby& l : c.lobbies)
                 {
                     ImGui::PushID(l.id.c_str());
