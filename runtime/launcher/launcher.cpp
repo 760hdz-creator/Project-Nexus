@@ -35,6 +35,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#undef small // rpcndr.h macro; clashes with fonts.small
 #endif
 
 namespace fs = std::filesystem;
@@ -101,6 +104,42 @@ namespace
     }
 
     upd::Updater updater;
+
+#ifdef _WIN32
+    // Bug reports: logs/ + the build tools log + VERSION -> Desktop\ProjectNexus-logs.zip (bundled 7-Zip,
+    // no console window), then shows it in Explorer. Logs contain local paths (e.g. the Windows user name).
+    bool CollectLogs(std::string& err)
+    {
+        wchar_t* desk = nullptr;
+        fs::path out;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desk)))
+            out = fs::path(desk) / "ProjectNexus-logs.zip";
+        CoTaskMemFree(desk);
+        if (out.empty())
+            return err = "Could not find the Desktop folder.", false;
+        fs::path sz = root / "external" / "7zip" / "7z.exe";
+        if (!fs::exists(sz))
+            return err = "7-Zip is missing from the install (external/7zip). Zip the logs folder by hand: " + (root / "logs").string(), false;
+        std::error_code ec;
+        fs::remove(out, ec);
+        wchar_t tmp[MAX_PATH];
+        GetTempPathW(MAX_PATH, tmp);
+        std::wstring cmd = L"\"" + sz.wstring() + L"\" a -tzip -bso0 -bsp0 \"" + out.wstring() + L"\" \"" + (root / "logs").wstring() +
+                           L"\" \"" + (root / "VERSION").wstring() + L"\" \"" + (fs::path(tmp) / "ProjectNexus_toolchain.log").wstring() + L"\"";
+        STARTUPINFOW si{ sizeof(si) };
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, root.c_str(), &si, &pi))
+            return err = "Could not start 7-Zip (error " + std::to_string(GetLastError()) + ").", false;
+        WaitForSingleObject(pi.hProcess, 30000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (!fs::exists(out)) // 7-Zip exits 1 (warning) when an optional file is missing; the zip is still made
+            return err = "Could not create " + out.string() + ".", false;
+        std::wstring sel = L"/select,\"" + out.wstring() + L"\"";
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", sel.c_str(), nullptr, SW_SHOWNORMAL);
+        return true;
+    }
+#endif
 
     // Updates panel: current / latest version, release notes, download progress.
     void DrawUpdates(bool& open, float scale, bool busy, bool& quitForUpdate, std::string& status, bool& statusError)
@@ -439,6 +478,9 @@ namespace
         const Version& v = kVersions[index];
         fs::create_directories(root / "logs");
         fs::path log = root / "logs" / (std::string(v.id) + ".log");
+        std::error_code ec; // keep the last run's log (e.g. a crash) as <id>.prev.log
+        if (fs::exists(log))
+            fs::rename(log, root / "logs" / (std::string(v.id) + ".prev.log"), ec);
         fs::path exe = ExePath(v);
         SetEnv("PM_WATCHDOG", "0"); // the runtime's default is a 15 s debug timer
         SetEnv("PM_FULLSCREEN", settings.fullscreen ? "1" : nullptr);
@@ -1011,6 +1053,19 @@ int main(int argc, char** argv)
             if (avail)
                 ImGui::PopStyleColor();
         }
+#ifdef _WIN32
+        ImGui::SameLine(0, 16 * scale);
+        if (ImGui::Button("Collect logs"))
+        {
+            std::string err;
+            if (CollectLogs(err))
+                status = "Saved ProjectNexus-logs.zip on your Desktop. Send it to the developer with what happened.", statusError = false;
+            else
+                status = err, statusError = true;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Zips the game, set up and online logs onto your Desktop, for bug reports.");
+#endif
         ImGui::PopFont();
 
         const ImVec2 bs(230 * scale, 60 * scale);
