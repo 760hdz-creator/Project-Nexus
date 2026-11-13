@@ -91,7 +91,7 @@ namespace
     struct Setup
     {
         int index = -1;          // version being set up
-        int step = 0;            // 0 idle, 1 disc dialog open, 2 mod dialog open, 3 building
+        int step = 0;            // 0 idle, 1 disc dialog open, 2 mod dialog open, 3 building, 4 asking: file or folder
         std::string wbfs, mod;
         SDL_Mutex* lock = nullptr;
         std::string picked;      // dialog result (the callback may run on another thread)
@@ -159,13 +159,61 @@ namespace
         OpenDialog(w, filters, 2, "Pick your Super Smash Bros. Brawl (USA) disc image");
     }
 
-    // The mod's download as it comes (.zip/.rar/.7z), or any file inside an already extracted copy.
-    void PickMod(SDL_Window* w)
+    // The mod's download as it comes (.zip/.rar/.7z).
+    void PickModFile(SDL_Window* w)
     {
         static const SDL_DialogFileFilter filters[] = { { "Mod download (.zip, .rar, .7z)", "zip;rar;7z" },
-                                                        { "Any file in the extracted folder", "*" } };
+                                                        { "All files", "*" } };
         setup.step = 2;
-        OpenDialog(w, filters, 2, std::string("Pick ") + kVersions[setup.index].dataLabel + " (.zip/.rar/.7z, or any file in its folder)");
+        OpenDialog(w, filters, 2, std::string("Pick ") + kVersions[setup.index].dataLabel + " (.zip, .rar or .7z)");
+    }
+
+    // An already extracted copy (the build script finds <mod>/pf anywhere under it).
+    void PickModFolder(SDL_Window* w)
+    {
+        setup.step = 2;
+        SDL_PropertiesID p = SDL_CreateProperties();
+        SDL_SetPointerProperty(p, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, w);
+        SDL_SetStringProperty(p, SDL_PROP_FILE_DIALOG_TITLE_STRING,
+                              (std::string("Pick the folder you extracted ") + kVersions[setup.index].dataLabel + " to").c_str());
+        SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFOLDER, OnPicked, nullptr, p);
+        SDL_DestroyProperties(p);
+    }
+
+    // Step 4: ask whether the mod is still a download file or already extracted.
+    void DrawModChoice(SDL_Window* w, float scale, ImFont* title)
+    {
+        if (setup.step != 4)
+            return;
+        const Version& v = kVersions[setup.index];
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(560 * scale, 0), ImGuiCond_Always);
+        ImGui::SetNextWindowFocus();
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.07f, 0.08f, 0.11f, 1));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1, 1, 1, 0.14f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14 * scale);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f * scale);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * scale, 24 * scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10 * scale);
+        ImGui::Begin("##modchoice", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
+        ImGui::PushFont(title);
+        ImGui::Text("Where is %s?", v.name);
+        ImGui::PopFont();
+        ImGui::Spacing();
+        ImGui::TextWrapped("Pick %s the way you have it. Your files stay on this PC; nothing is uploaded.", v.dataLabel);
+        ImGui::Spacing();
+        const ImVec2 bs(ImGui::GetContentRegionAvail().x, 46 * scale);
+        if (ImGui::Button("Download file  (.zip / .rar / .7z)", bs))
+            PickModFile(w);
+        if (ImGui::Button("Extracted folder", bs))
+            PickModFolder(w);
+        ImGui::Spacing();
+        if (ImGui::Button("Cancel", ImVec2(120 * scale, 34 * scale)))
+            setup.step = 0;
+        ImGui::End();
+        ImGui::PopStyleVar(4);
+        ImGui::PopStyleColor(2);
     }
 
     bool StartBuild(std::string& err)
@@ -557,7 +605,7 @@ namespace
         }
     }
 
-    const char* kStatusLabel[] = { "READY", "NOT BUILT", "MISSING FILES" };
+    const char* kStatusLabel[] = { "READY", "NOT SET UP", "SETTING UP" };
 }
 
 int main(int argc, char** argv)
@@ -665,7 +713,7 @@ int main(int argc, char** argv)
             if (picked.empty())
                 setup.step = 0; // cancelled
             else if (setup.step == 1 && (setup.wbfs = picked, !HaveMod(kVersions[setup.index])))
-                PickMod(window);
+                setup.step = 4; // ask: download file or extracted folder
             else
             {
                 if (setup.step == 2)
@@ -900,6 +948,7 @@ int main(int argc, char** argv)
             (ready ? launchNow : setUpNow) = true;
         ImGui::End();
         ImGui::PopStyleVar();
+        DrawModChoice(window, scale, fonts.bold); // on top of the launcher window
 
         ImGui::Render();
         SDL_SetRenderDrawColor(renderer, 8, 9, 14, 255);
@@ -916,7 +965,7 @@ int main(int argc, char** argv)
             if (!HaveDisc())
                 PickDisc(window);
             else if (!HaveMod(sel))
-                PickMod(window);
+                setup.step = 4;
             else
             {
                 std::string err;
