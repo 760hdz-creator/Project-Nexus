@@ -57,7 +57,7 @@ namespace session
 bool WaitPresenting(net::Message& m, int timeoutMs);
 namespace
 {
-enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7 };
+enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7, MSG_SPEC_END = 8 };
 constexpr int kMaxAhead = 8;        // frames the local side may run past the last remote input
 uint32_t g_checkEvery = 120;     // PM_NET_CHECK_EVERY
 using Pad = std::array<uint8_t, 12>;
@@ -98,6 +98,7 @@ std::map<uint32_t, uint64_t> g_finalChecks; // host: final checkpoint hashes (sp
 std::map<std::pair<int, uint32_t>, uint64_t> g_specChecks; // spectator checkpoint hashes not compared yet
 // Spectator: inputs per frame (port 1, port 2).
 std::map<uint32_t, std::pair<std::array<uint8_t, 12>, std::array<uint8_t, 12>>> g_spec;
+uint32_t g_specEnd = UINT32_MAX;            // spectator: the host's session ended at this frame (MSG_SPEC_END)
 
 Pad Neutral()
 {
@@ -347,6 +348,11 @@ bool Begin(PPCContext& ctx)
         g_specLive.clear(); // spectators of an earlier match restart from their next MSG_HASHES
         g_specChecks.clear();
     }
+    if (g_mode == 3)
+    {
+        g_spec.clear();
+        g_specEnd = UINT32_MAX;
+    }
     rollback::SessionStart();
     if (g_mode != 3)
         for (int f = 0; f < g_delay; ++f)
@@ -483,6 +489,8 @@ void PumpSpectators()
 // Spectator: received input log entries into g_spec.
 void SpecInputs(const net::Message& m)
 {
+    if (m.type == MSG_SPEC_END && m.data.size() >= 4)
+        std::memcpy(&g_specEnd, m.data.data(), 4);
     if (m.type != MSG_SPEC_INPUT)
         return;
     for (const uint8_t* p = m.data.data(); p + 28 <= m.data.data() + m.data.size();)
@@ -504,7 +512,7 @@ bool SpecBeforeFrame(uint32_t frame)
     if (!g_spec.count(frame))
     {
         online::SetWaiting("Waiting for the players...");
-        while (!g_spec.count(frame))
+        while (!g_spec.count(frame) && frame < g_specEnd)
         {
             if (net::Wait(m, 16))
                 SpecInputs(m);
@@ -655,10 +663,20 @@ int64_t BeforeFrame(uint32_t frame)
         std::printf("[net] session ended at frame %u (rollbacks %u, re-simulated frames %u, stalls %u)\n", frame,
             g_rollbacks, g_rolledFrames, g_stalls);
         std::fflush(stdout);
+        // Host: frames up to here may still lack a final remote input (up to kMaxAhead). Log them as this
+        // instance simulated them (g_used: received or predicted), so spectators reach the same end, then the
+        // end marker.
+        if (g_mode == 1)
+            for (uint32_t f = uint32_t(g_log.size()); f < frame; ++f)
+                g_log.push_back({ g_local.count(f) ? g_local[f] : Neutral(),
+                    g_remote.count(f) ? g_remote[f] : g_used.count(f) ? g_used[f] : Neutral() });
         g_running = false;
         g_ended = true;
         rollback::SessionStop();
         PumpSpectators();
+        if (g_mode == 1)
+            for (auto& [w, sent] : g_specLive)
+                net::SpecSend(w, MSG_SPEC_END, &frame, 4);
         return -1;
     }
     if (g_mode == 3)

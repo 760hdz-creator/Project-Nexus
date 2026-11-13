@@ -268,6 +268,10 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
 - The spectator never predicts or rolls back: each frame start waits (presenting) for that frame's entry.
   Frame 0 has no BeforeFrame, so Begin fetches its entry (missing it let the script pad leak in: desync from
   frame 1). Host, joiner and spectator write the PADRead status through one function (WritePads).
+- Match end: the host's log only holds frames with a final remote input (up to kMaxAhead behind). When the
+  host's session ends at frame E it logs the remaining frames as it simulated them (g_used), then sends
+  MSG_SPEC_END(E); the spectator stops waiting at E. Full match (lag 100): spectator left scMelee at frame 7440
+  with the players, 62/62 checkpoints in sync.
 - Gate: the spectator sends each checkpoint hash at once (its frames are final); the host compares it with its
   final hash: "[net] spectator <id> frame N in sync" / "spectator <id> DESYNC".
 - Test: `SPEC=1 sh tools/net_test.sh` (SPEC_DELAY=<s> late start, SPEC_BACKEND default null). Results: vanilla
