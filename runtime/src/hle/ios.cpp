@@ -223,10 +223,31 @@ namespace
                 mem::Write32(countOut, count);
                 return IPC_OK;
             }
-            if (cmd == 12) // GetUsage(path) -> (blocks, inodes)
+            if (cmd == 12) // GetUsage(path) -> (blocks, inodes): real usage of the host folder
             {
-                mem::Write32(vb(nIn), 1);
-                mem::Write32(vb(nIn + 1), 1);
+                // NANDCheck adds the save's size to the home dir usage and fails above 0x400 blocks; Brawl
+                // asks for exactly 0x400 on first boot, so a fresh (empty) folder must report 0 blocks
+                // (the old stub's 1 showed "not enough space in Wii system memory"). Blocks = 16 KiB clusters.
+                // The home dir is "" here (= the nand root, where the saves land), and the root also holds
+                // the game's file cache /tmp, which on a Wii is not part of any title: skip it.
+                auto p = HostPath(GuestStr(vb(0)));
+                const auto tmp = HostPath("/tmp");
+                uint32_t blocks = 0, inodes = 0;
+                std::error_code ec;
+                if (fs::is_directory(p, ec))
+                    for (auto it = fs::recursive_directory_iterator(p, ec); it != fs::recursive_directory_iterator(); it.increment(ec))
+                    {
+                        if (fs::equivalent(it->path(), tmp, ec))
+                        {
+                            it.disable_recursion_pending();
+                            continue;
+                        }
+                        inodes++;
+                        if (it->is_regular_file(ec))
+                            blocks += uint32_t((it->file_size(ec) + 0x3FFF) / 0x4000);
+                    }
+                mem::Write32(vb(nIn), blocks);
+                mem::Write32(vb(nIn + 1), inodes);
                 return IPC_OK;
             }
         }
@@ -323,3 +344,4 @@ HLE(__ios_Ipc2)
 // (request types 3/4, between IOS_ReadAsync/IOS_WriteAsync/IOS_SeekAsync).
 PPC_FUNC(sub_80212730) { int32_t r = Read(ctx.r3.s32, ctx.r4.u32, ctx.r5.u32); Log("read", ctx.r3.s32, ctx.r4.u32, ctx.r5.u32, r); ctx.r3.s64 = r; }
 PPC_FUNC(sub_80212938) { int32_t r = Write(ctx.r3.s32, ctx.r4.u32, ctx.r5.u32); Log("write", ctx.r3.s32, ctx.r4.u32, ctx.r5.u32, r); ctx.r3.s64 = r; }
+

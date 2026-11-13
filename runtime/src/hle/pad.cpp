@@ -154,6 +154,14 @@ namespace
                 buttons = h.button & 0x1F7F; // drop host-only bits; USE_ORIGIN set below
                 sx = h.stickX; sy = h.stickY; cx = h.substickX; cy = h.substickY;
                 tl = h.triggerL; tr = h.triggerR;
+#ifdef PM_PPLUS
+                // Project+/REX read the digital L/R bit for air dodge / wavedash, the pause quit
+                // (L+R+A+Start), camera and stage alts. Analog-only sources (GameCube adapter through
+                // SDL, which reports no trigger click) never set it: click at a deep press like the real
+                // trigger (Aurora's own digital press reads as 180, same threshold).
+                if (tl >= 180) buttons |= PAD_L;
+                if (tr >= 180) buttons |= PAD_R;
+#endif
             }
         }
 #ifdef _WIN32
