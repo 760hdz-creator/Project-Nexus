@@ -14,6 +14,8 @@
 //   "P<n>/..." drives port n (1-4) instead of port 1, e.g. P2/scSelctCharacter@100:A.
 //   Token DUMP: at the entry's first read, write MEM1 to <PM_RAMDUMP>.<n> (n = 1, 2, ... in dump order),
 //   e.g. to find a menu cursor by diffing dumps taken on different tiles.
+#include <SDL3/SDL_gamepad.h>
+#include <string>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
@@ -458,6 +460,18 @@ PPC_FUNC(sub_80215FC4)
     if (rollback::ReplayPads(base, s))
         return; // rollback re-simulation: recorded pads, script/read count untouched
     readCount++;
+    if (readCount % 60 == 1) // log the connected controllers whenever the set changes (bug reports)
+    {
+        int n = 0;
+        SDL_JoystickID* ids = SDL_GetGamepads(&n);
+        std::string names;
+        for (int i = 0; i < n; i++)
+            names += std::string(i ? ", " : "") + (SDL_GetGamepadNameForID(ids[i]) ? SDL_GetGamepadNameForID(ids[i]) : "?");
+        SDL_free(ids);
+        static std::string last = "-";
+        if (names != last)
+            std::printf("[pad] controllers (%d): %s\n", n, n ? names.c_str() : "none (keyboard only)"), last = names;
+    }
     if (std::getenv("PM_PAD_LOG") && readCount % 100 == 0)
         std::printf("[pad] read %u at gx frame %llu\n", readCount, (unsigned long long)gxbridge::Frames());
     static const bool forceXInput = std::getenv("PM_PAD_XINPUT") != nullptr;

@@ -743,6 +743,9 @@ int main(int argc, char** argv)
             for (int v = 0; v < kCount; v++)
                 if (std::string(argv[i + 1]) == kVersions[v].id)
                     playIndex = v;
+    SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "1"); // GameCube adapter (see gx_bridge.cpp)
+    SDL_SetHint("SDL_HIDAPI_LIBUSB_GAMECUBE", "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "1");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
         return 1;
     root = FindRoot();

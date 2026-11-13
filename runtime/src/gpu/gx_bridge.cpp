@@ -17,6 +17,7 @@
 #include <vector>
 #include <aurora/aurora.h>
 #include <aurora/event.h>
+#include <SDL3/SDL_hints.h>
 #include "../memory.h"
 #include "icon_rgba.h"
 
@@ -564,6 +565,11 @@ namespace
         };
         if (std::getenv("PM_HEADLESS"))
             cfg.surface.type = AURORA_SURFACE_HEADLESS;
+        // Official GameCube adapter (WUP-028 on the WinUSB driver, as set up for Dolphin): SDL reads it only
+        // through its built-in libusb, which these hints turn on. Each plugged controller is then a gamepad.
+        SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "1");
+        SDL_SetHint("SDL_HIDAPI_LIBUSB_GAMECUBE", "1");
+        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "1");
         char arg0[] = "projectm";
         char* argv[] = { arg0, nullptr };
         aurora_initialize(1, argv, &cfg);
