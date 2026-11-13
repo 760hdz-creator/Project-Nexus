@@ -389,28 +389,60 @@ def build(game, wbfs, mod, jobs):
     step("Finding build tools")
     env = find_toolchain()
     jobs = jobs or default_jobs()
-    if not RECOMP_EXE.exists():
-        step("Building the recompiler (1-2 min)")
-        cmake_build(ROOT / "recomp", ROOT / "recomp" / "build", [], env, jobs, "XenonRecomp", logs / "recomp.log",
-                    "recompiler")
+    # Always (incremental: seconds when nothing changed; an update may bring a new recompiler).
+    step("Building the recompiler (1-2 min the first time)")
+    cmake_build(ROOT / "recomp", ROOT / "recomp" / "build", [], env, jobs, "XenonRecomp", logs / "recomp.log",
+                "recompiler")
     step("Linking the game modules (prelink, 1-2 min)")
     prelink(game)
     progress(PHASE["prelink"][1])
     step("Translating PowerPC code to C++ (XenonRecomp)")
     cfg = {"brawl": "brawl_config.toml", "pplus": "pplus_config.toml", "rex": "rex_config.toml"}[game]
     gen = ROOT / {"brawl": "generated", "pplus": "generated_pplus", "rex": "generated_rex"}[game]
-    shutil.rmtree(gen, ignore_errors=True)
+    # Generate into a scratch dir, then replace only files whose bytes changed: after an update ninja
+    # recompiles just those (the config points at gen, so swap the dirs around the run).
+    tmp = gen.with_name(gen.name + "_new")
+    shutil.rmtree(tmp, ignore_errors=True)
+    old = gen.with_name(gen.name + "_old")
+    shutil.rmtree(old, ignore_errors=True)
+    if gen.exists():
+        gen.rename(old)
     gen.mkdir()
-    run([RECOMP_EXE, ROOT / "config" / cfg, ROOT / "recomp/XenonUtils/ppc_context.h"], log=logs / f"recomp_{game}.log",
-        phase="recomp")
+    try:
+        run([RECOMP_EXE, ROOT / "config" / cfg, ROOT / "recomp/XenonUtils/ppc_context.h"], log=logs / f"recomp_{game}.log",
+            phase="recomp")
+    except SystemExit:
+        shutil.rmtree(gen, ignore_errors=True)
+        if old.exists():
+            old.rename(gen)
+        raise
+    if old.exists():
+        gen.rename(tmp)
+        old.rename(gen)
+        changed = 0
+        for f in tmp.iterdir():
+            dst = gen / f.name
+            if not dst.exists() or dst.read_bytes() != f.read_bytes():
+                shutil.copy2(f, dst)
+                changed += 1
+        for f in gen.iterdir():
+            if not (tmp / f.name).exists():
+                f.unlink()
+        shutil.rmtree(tmp, ignore_errors=True)
+        print(f"{changed} generated files changed", flush=True)
     step(f"Compiling (10-40 min, {jobs} jobs; the PC will be busy)")
     cmake_build(ROOT / "runtime", ROOT / "runtime" / g["build"], g["cmake"], env, jobs, "projectm",
                 logs / f"runtime_{game}.log", "compile")
     exe = ROOT / "runtime" / g["build"] / "projectm.exe"
     if not exe.exists():
         fail("build finished without projectm.exe")
-    # Built only to run; the generated C++ and objects are large and rebuilt from the disc when needed.
+    (exe.parent / "nexus_version.txt").write_text(app_version() + chr(10))  # launcher: rebuild after an update
     step(f"Done: {g['name']} is ready")
+
+
+def app_version():
+    v = ROOT / "VERSION"
+    return v.read_text().strip() if v.exists() else "dev"
 
 
 def check():

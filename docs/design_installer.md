@@ -22,10 +22,24 @@ The launcher's **SET UP** button builds each game on the player's PC from their 
 - Launcher: cards say "Set up: needs ..."; button SET UP -> SDL file dialog (disc) -> folder dialog (mod, the
   folder holding `<mod>/pf` is searched under the pick) -> build process (logs/setup_<id>.log).
 
+## Updates (launcher "Updates..." panel, runtime/launcher/updater.h)
+- Version lives in `VERSION` (installer AppVersion, launcher, game build stamp runtime/<build>/nexus_version.txt).
+- Launcher checks `https://git.8gramlabs.com/api/v1/repos/8gramlabs/Project-Nexus/releases/latest` at start (404 = no
+  release = up to date). Newer tag -> green "Update available!" -> downloads the release's `ProjectNexus-Setup*.exe`
+  asset to %TEMP%, runs it `/SILENT /CLOSEAPPLICATIONS /MERGETASKS="!buildtools" /DIR=<root>`, quits; the installer
+  starts the new launcher (`Check: WizardSilent`). Games stamped with an older version show UPDATE GAME: a rebuild
+  that only recompiles changed files (nexus_build swaps in generated files whose bytes changed).
+- Dev testing: PM_UPDATE_REPO=<owner/repo>, PM_UPDATE_ASSET=<asset prefix> (verified 2026-11-13 against
+  8gramlabs/TCSCC-Recomp v0.1.7: check, notes, 89 MB download).
+
 ## Release steps
 1. `python -I tools/package.py` (needs `git add` of new tracked files first: it stages the index).
 2. `"%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" installer\nexus.iss` -> `dist/ProjectNexus-Setup-<ver>.exe`.
 3. Test in Windows Sandbox (clean PC) before sharing.
+4. New version: bump `VERSION`, steps 1-2, tag `v<ver>`, then publish the installer on the forge (the launcher
+   updates from there) and GitLab: `tea release create --login forge --repo 8gramlabs/Project-Nexus --tag v<ver>
+   --title v<ver> --note "<notes>" --asset dist/ProjectNexus-Setup-<ver>.exe` and `glab release create v<ver>
+   dist/ProjectNexus-Setup-<ver>.exe`. Release notes show in the launcher's Updates panel.
 
 ## Verified
 - 2026-11-13: clean staged tree, embedded Python: WBFS -> extract -> hashes ok -> recompiler -> prelink ->

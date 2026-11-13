@@ -11,6 +11,7 @@
 #include "icon_rgba.h"
 #ifdef _WIN32
 #include "../src/net/lobby_client.h"
+#include "updater.h"
 #endif
 
 #include <algorithm>
@@ -77,12 +78,94 @@ namespace
 
     // Empty when playable, else what is missing. Set up (tools/nexus_build.py) builds the game on this PC
     // from the player's own disc image and mod download.
+    std::string appVersion = "dev"; // <root>/VERSION
+
+    // Version that built this game (runtime/<build>/nexus_version.txt, written by nexus_build.py); empty = unknown.
+    std::string BuiltVersion(const Version& v)
+    {
+        std::ifstream f(ExePath(v).parent_path() / "nexus_version.txt");
+        std::string s;
+        std::getline(f, s);
+        return s;
+    }
+
     std::string Missing(const Version& v)
     {
         if (!fs::exists(root / "assets" / (std::string(v.image) + ".elf")) || !fs::exists(ExePath(v)))
             return !HaveDisc() ? "Set up: needs your Brawl (USA) disc image." :
                    !HaveMod(v) ? std::string("Set up: needs ") + v.dataLabel + "." : "Set up: ready to build.";
+        std::string built = BuiltVersion(v);
+        if (!built.empty() && built != appVersion) // updated launcher: rebuild with the new runtime
+            return "Updated to " + appVersion + ": press UPDATE GAME to rebuild (only changed parts, a few minutes).";
         return {};
+    }
+
+    upd::Updater updater;
+
+    // Updates panel: current / latest version, release notes, download progress.
+    void DrawUpdates(bool& open, float scale, bool busy, bool& quitForUpdate, std::string& status, bool& statusError)
+    {
+        if (!open)
+            return;
+        ImGui::SetNextWindowSize(ImVec2(520 * scale, 320 * scale), ImGuiCond_Appearing);
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20 * scale, 16 * scale));
+        const bool visible = ImGui::Begin("Updates", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
+        ImGui::PopStyleVar();
+        if (!visible)
+            return ImGui::End();
+        using U = upd::Updater;
+        const int st = updater.state;
+        std::string latest, notes, error;
+        {
+            std::lock_guard<std::mutex> l(updater.m);
+            latest = updater.latest, notes = updater.notes, error = updater.error;
+        }
+        ImGui::Text("Installed: %s", appVersion.c_str());
+        if (st == U::Checking)
+            ImGui::TextUnformatted("Checking for updates...");
+        else if (st == U::UpToDate)
+            ImGui::TextUnformatted("You have the latest version.");
+        else if (st == U::Failed)
+            ImGui::TextWrapped("%s", error.c_str());
+        else if (st >= U::Available)
+            ImGui::Text("New version: %s", latest.c_str());
+        ImGui::Separator();
+        if (!notes.empty() && st >= U::Available)
+        {
+            ImGui::BeginChild("notes", ImVec2(0, -60 * scale), true);
+            ImGui::TextWrapped("%s", notes.c_str());
+            ImGui::EndChild();
+        }
+        else
+            ImGui::Dummy(ImVec2(0, std::max(0.f, ImGui::GetContentRegionAvail().y - 60 * scale)));
+        if (st == U::Downloading)
+        {
+            float f = updater.total > 0 ? float(updater.got) / float(updater.total) : 0.f;
+            char label[64];
+            std::snprintf(label, sizeof(label), "%.0f / %.0f MB", updater.got / 1048576.0, updater.total / 1048576.0);
+            ImGui::ProgressBar(f, ImVec2(-1, 0), label);
+        }
+        else if (st == U::Available)
+        {
+            ImGui::BeginDisabled(busy);
+            if (ImGui::Button("Download and install", ImVec2(-1, 40 * scale)))
+                updater.Download();
+            ImGui::EndDisabled();
+            if (busy)
+                ImGui::TextDisabled("Wait for the game or the set up to finish first.");
+        }
+        else if (st == U::Ready)
+        {
+            std::string err;
+            if (updater.RunInstaller(root, err))
+                quitForUpdate = true; // the installer replaces our files, then starts the new launcher
+            else
+                status = err, statusError = true, open = false;
+        }
+        else if (ImGui::Button("Check for updates", ImVec2(-1, 40 * scale)))
+            updater.Check();
+        ImGui::End();
     }
 
     void SetEnv(const char* name, const char* value);
@@ -580,7 +663,7 @@ namespace
         s.FrameRounding = s.GrabRounding = 5;
         s.WindowBorderSize = 0;
         ImVec4* c = s.Colors;
-        c[ImGuiCol_WindowBg] = ImVec4(0, 0, 0, 0);
+        c[ImGuiCol_WindowBg] = ImVec4(0.07f, 0.08f, 0.11f, 0.98f); // panels (Online, Updates); the main window draws no background
         c[ImGuiCol_FrameBg] = ImVec4(1, 1, 1, 0.08f);
         c[ImGuiCol_FrameBgHovered] = ImVec4(1, 1, 1, 0.14f);
         c[ImGuiCol_FrameBgActive] = ImVec4(1, 1, 1, 0.20f);
@@ -623,6 +706,17 @@ int main(int argc, char** argv)
     root = FindRoot();
     LoadSettings();
     setup.lock = SDL_CreateMutex();
+    {
+        std::ifstream vf(root / "VERSION");
+        std::getline(vf, appVersion);
+        while (!appVersion.empty() && isspace((unsigned char)appVersion.back()))
+            appVersion.pop_back();
+        if (appVersion.empty())
+            appVersion = "dev";
+        updater.current = appVersion;
+        if (appVersion != "dev")
+            updater.Check(); // quiet check at start; the Updates button turns green when one exists
+    }
 
     float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     if (scale <= 0)
@@ -675,6 +769,7 @@ int main(int argc, char** argv)
     ImVec4 accent = kAccent[settings.selected];
     bool running = true;
     bool onlineOpen = false;
+    bool updatesOpen = false, quitForUpdate = false;
     while (running)
     {
         if (gameProcess)
@@ -802,6 +897,9 @@ int main(int argc, char** argv)
 #ifdef _WIN32
         online.Poll();
         DrawOnline(onlineOpen, scale);
+        DrawUpdates(updatesOpen, scale, gameProcess != nullptr || setup.step == 3, quitForUpdate, status, statusError);
+        if (quitForUpdate)
+            running = false;
         // pm_net says GO: start that version as host or joiner (pm_net relays port 28100 over Steam).
         if (!online.goRole.empty())
         {
@@ -903,6 +1001,16 @@ int main(int argc, char** argv)
         if (ImGui::Button("Online..."))
             onlineOpen = true;
 #endif
+        ImGui::SameLine(0, 16 * scale);
+        {
+            const bool avail = updater.state == upd::Updater::Available;
+            if (avail)
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.55f, 0.30f, 1));
+            if (ImGui::Button(avail ? "Update available!" : "Updates..."))
+                updatesOpen = true;
+            if (avail)
+                ImGui::PopStyleColor();
+        }
         ImGui::PopFont();
 
         const ImVec2 bs(230 * scale, 60 * scale);
@@ -935,7 +1043,8 @@ int main(int argc, char** argv)
             dl->AddRectFilled(ba, bb, IM_COL32(40, 42, 50, 220), 12 * scale);
             dl->AddRect(ba, bb, IM_COL32(255, 255, 255, 30), 12 * scale);
         }
-        const char* playText = ready ? "PLAY" : canSetUp ? "SET UP" : "SETTING UP...";
+        const bool rebuild = Missing(sel).rfind("Updated to", 0) == 0;
+        const char* playText = ready ? "PLAY" : !canSetUp ? "SETTING UP..." : rebuild ? "UPDATE GAME" : "SET UP";
         ImVec2 pts = fonts.button->CalcTextSizeA(fonts.button->FontSize, FLT_MAX, 0, playText);
         TextShadow(dl, fonts.button, ImVec2(ba.x + (bs.x - pts.x) * 0.5f, ba.y + (bs.y - pts.y) * 0.5f - 1 * scale),
             active ? IM_COL32(255, 255, 255, 255) : IM_COL32(140, 144, 156, 255), playText, 1.5f * scale);

@@ -86,7 +86,7 @@ target_link_libraries(aurora_quad PRIVATE ${AURORA_LIBS} imm32 version setupapi 
 set(IMGUI_SRC "${AURORA_BUILD}/_deps/imgui-src")
 add_executable(launcher WIN32 launcher/launcher.cpp "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc")
 target_include_directories(launcher PRIVATE "${PM_ICON_DIR}" "${AURORA_BUILD}/_deps/tracy-src/profiler/src" "${IMGUI_SRC}" "${IMGUI_SRC}/backends" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include")
-target_link_libraries(launcher PRIVATE "${AURORA_BUILD}/extern/imgui.lib" "${AURORA_BUILD}/extern/imgui_backends.lib"
+target_link_libraries(launcher PRIVATE winhttp "${AURORA_BUILD}/extern/imgui.lib" "${AURORA_BUILD}/extern/imgui_backends.lib"
     "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/lib/SDL3.lib" "${AURORA_BUILD}/_deps/freetype-build/freetype.lib"
     "${AURORA_BUILD}/_deps/png-build/libpng16.lib" "${AURORA_BUILD}/_deps/zlib-build/zlib.lib")
 

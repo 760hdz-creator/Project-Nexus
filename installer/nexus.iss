@@ -2,7 +2,8 @@
 ;   iscc installer\nexus.iss   ->  dist\ProjectNexus-Setup-<ver>.exe
 ; Ships only Project Nexus code + licensed third-party parts (tools/package.py allowlist). The games are
 ; built on the player's PC from their own disc image / mod download by the launcher's SET UP button.
-#define AppVer "0.1.0"
+; Version: <repo>/VERSION (also read by the launcher's update check and the game build stamp).
+#define AppVer Trim(FileRead(FileOpen(AddBackslash(SourcePath) + "..\VERSION")))
 #define Stage "..\dist\ProjectNexus"
 
 [Setup]
@@ -59,6 +60,8 @@ Name: "{autodesktop}\Project Nexus"; Filename: "{app}\runtime\build\launcher.exe
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\installer\install_toolchain.ps1"""; Verb: runas; Flags: shellexec waituntilterminated runhidden; StatusMsg: "Installing build tools (this can take 5-20 minutes)..."; Tasks: buildtools
 Filename: "{app}\runtime\build\launcher.exe"; Description: "Open Project Nexus"; Flags: nowait postinstall skipifsilent
+; Update from the launcher (it runs us with /SILENT): start the new launcher when done.
+Filename: "{app}\runtime\build\launcher.exe"; Flags: nowait; Check: WizardSilent
 
 [UninstallDelete]
 ; Everything the launcher built or extracted from the player's files.
