@@ -768,7 +768,10 @@ int main(int argc, char** argv)
         {
             const Version& v = kVersions[i];
             std::string missing = Missing(v);
-            int state = missing.empty() ? 0 : missing == "Not built yet." ? 1 : 2;
+            // 0 ready, 1 not set up, 2 this card is being set up (description = current step).
+            int state = missing.empty() ? 0 : setup.step && setup.index == i ? 2 : 1;
+            if (state == 2)
+                missing = setup.step == 3 ? setup.progress : "Pick your files...";
             ImVec2 a(px0, y), b(px1, y + cardH);
             ImGui::SetCursorScreenPos(a);
             ImGui::PushID(i);

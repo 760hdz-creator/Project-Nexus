@@ -29,6 +29,7 @@ WIT = ROOT / "external" / "wit" / "wit-v3.05a-r8638-cygwin64" / "bin" / "wit.exe
 RECOMP_EXE = ROOT / "recomp" / "build" / "XenonRecomp" / "XenonRecomp.exe"
 SEVENZIP = ROOT / "external" / "7zip" / "7z.exe"  # 7-Zip 25.01 (LGPL + unRAR license): unpacks mod downloads
 ARCHIVES = (".zip", ".rar", ".7z")
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # never flash a console window
 PY = [sys.executable, "-I"]
 TOOLS_HINT = ("Run the Project Nexus setup again with 'Install the build tools' checked. "
               "If that failed, see %TEMP%\\ProjectNexus_toolchain.log.")
@@ -89,7 +90,7 @@ def run(cmd, env=None, cwd=ROOT, log=None, phase=None):
     lo, hi = PHASE[phase] if phase else (0, 0)
     out = open(log, "wb") if log else None
     p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL)
+                         stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     buf = b""
     while True:
         chunk = p.stdout.read1(4096) if hasattr(p.stdout, "read1") else p.stdout.read(4096)
@@ -280,13 +281,13 @@ def find_toolchain():
     vs = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
                          "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "Microsoft.VisualStudio.Component.VC.CMake.Project",
                          "-property", "installationPath"],
-                        capture_output=True, text=True).stdout.strip().splitlines()
+                        capture_output=True, text=True, creationflags=NO_WINDOW).stdout.strip().splitlines()
     if not vs:
         fail("Visual Studio Build Tools are missing the C++ tools or CMake. " + TOOLS_HINT)
     vcvars = Path(vs[0]) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
     # stdin=DEVNULL: the launcher starts us without a console or stdin, and vcvars' cmd chain needs one.
     r = subprocess.run(f'cmd /s /c ""{vcvars}" && set"', capture_output=True, text=True, shell=True,
-                       stdin=subprocess.DEVNULL)
+                       stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     out = r.stdout
     if "VCToolsInstallDir=" not in out:
         print(out[-2000:] + r.stderr[-2000:], flush=True)

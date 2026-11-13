@@ -3,7 +3,7 @@
 #   - Microsoft Visual C++ Redistributable (the launcher and the game)
 #   - Visual Studio 2022 Build Tools, C++ workload (MSVC headers/libs, Windows SDK, CMake, Ninja)
 #   - LLVM (clang-cl, the compiler the game code is tested with)
-# Skips anything already present. Log: %TEMP%\ProjectNexus_toolchain.log
+# Runs hidden; each installer shows its own progress window (passive mode). Skips anything already present. Log: %TEMP%\ProjectNexus_toolchain.log
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'  # PS 5.1 Invoke-WebRequest is very slow with the progress bar
 $LlvmVersion = '23.1.4'
@@ -22,7 +22,7 @@ function Get-File($url, $name) {
 
 # 1. VC++ runtime (exit 1638 = newer already installed)
 $redist = Get-File 'https://aka.ms/vs/17/release/vc_redist.x64.exe' 'vc_redist.x64.exe'
-$p = Start-Process $redist -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
+$p = Start-Process $redist -ArgumentList '/install', '/passive', '/norestart' -Wait -PassThru
 Write-Host "vc_redist exit $($p.ExitCode)"
 
 # 2. Build Tools with the C++ workload
@@ -45,7 +45,7 @@ $clang = Join-Path $env:ProgramFiles 'LLVM\bin\clang-cl.exe'
 if (-not (Test-Path $clang)) {
     $llvm = Get-File "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LlvmVersion/LLVM-$LlvmVersion-win64.msi" 'llvm.msi'
     Write-Host "Installing LLVM $LlvmVersion"
-    $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$llvm`"", '/qn', '/norestart' -Wait -PassThru
+    $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$llvm`"", '/passive', '/norestart' -Wait -PassThru
     if (-not (Test-Path $clang)) { throw "LLVM install failed ($($p.ExitCode))" }
 }
 Write-Host 'Build tools ready.'

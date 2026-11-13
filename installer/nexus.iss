@@ -54,7 +54,7 @@ Name: "{autoprograms}\Project Nexus"; Filename: "{app}\runtime\build\launcher.ex
 Name: "{autodesktop}\Project Nexus"; Filename: "{app}\runtime\build\launcher.exe"; WorkingDir: "{app}\runtime\build"; Tasks: desktopicon
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\install_toolchain.ps1"""; Verb: runas; Flags: shellexec waituntilterminated; StatusMsg: "Installing build tools (this can take 5-20 minutes)..."; Tasks: buildtools
+Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\installer\install_toolchain.ps1"""; Verb: runas; Flags: shellexec waituntilterminated runhidden; StatusMsg: "Installing build tools (this can take 5-20 minutes)..."; Tasks: buildtools
 Filename: "{app}\runtime\build\launcher.exe"; Description: "Open Project Nexus"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
