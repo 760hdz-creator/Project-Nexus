@@ -124,7 +124,8 @@ static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
     auto code = ep->ExceptionRecord->ExceptionCode;
     if (code == kArmWatchAddr || code == EXCEPTION_SINGLE_STEP)
         return WatchAddrHit(ep);
-    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_BREAKPOINT && code != EXCEPTION_ILLEGAL_INSTRUCTION)
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_BREAKPOINT && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_INT_OVERFLOW && code != EXCEPTION_STACK_OVERFLOW)
         return EXCEPTION_CONTINUE_SEARCH;
 
     uintptr_t rip = ep->ContextRecord->Rip;
@@ -340,7 +341,7 @@ int main(int argc, char** argv)
 
     auto root = argc > 1 ? std::filesystem::path(argv[1]) : FindRoot(argv[0]);
     g_root = root;
-    std::printf("Project M runtime, root %s\n", root.string().c_str());
+    std::printf("Project Nexus runtime, root %s\n", root.string().c_str());
 
     const uint32_t tableSize = uint32_t(PPC_CODE_SIZE * 2);
     if (!mem::Init(tableSize))
