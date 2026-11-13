@@ -23,15 +23,18 @@ build=${BUILD:-build}
 tag=${build#build}; tag=${tag#_}; tag=${tag:+${tag}_}
 if [ -n "$RELAY" ]; then
     joinport=28101
-    runtime/build/pm_net.exe --game-connect 28100 --peer-listen 28200 > regress_out/relay_host.log 2>&1 &
+    runtime/build/pm_net.exe --game-connect 28100 --peer-listen 28200 ${SPEC:+--spec-listen 28210} > regress_out/relay_host.log 2>&1 &
     runtime/build/pm_net.exe --game-listen 28101 --peer-connect 28200 > regress_out/relay_join.log 2>&1 &
+    # RELAY=1 SPEC=1: the spectator too goes through its own pm_net (game 28111 -> TCP 28210 -> host pm_net, which
+    # opens one connection per spectator to the host game's 28110).
+    [ -n "$SPEC" ] && runtime/build/pm_net.exe --game-listen 28111 --peer-connect 28210 --spectate > regress_out/relay_spec.log 2>&1 &
 fi
 env $common "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_host} PM_NET=host PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}host.script)" runtime/$build/projectm.exe > regress_out/net_host.log 2>&1 &
 hostpid=$!
 sleep ${JOIN_DELAY:-2} # JOIN_DELAY=<s>: the joiner arrives that much later (host waits at its scMelee)
 specpid=
 if [ -n "$SPEC" ]; then
-    (sleep ${SPEC_DELAY:-0}; env $jcommon PM_WATCHDOG=$((secs + ${SPEC_DELAY:-0})) "$@" PM_NET=spectate PM_GFX_BACKEND=${SPEC_BACKEND:-null} PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}join.script)" runtime/$build/projectm.exe > regress_out/net_spec.log 2>&1) &
+    (sleep ${SPEC_DELAY:-0}; env $jcommon PM_WATCHDOG=$((secs + ${SPEC_DELAY:-0})) "$@" PM_NET=spectate ${RELAY:+PM_NET_SPEC_PORT=28111} PM_GFX_BACKEND=${SPEC_BACKEND:-null} PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}join.script)" runtime/$build/projectm.exe > regress_out/net_spec.log 2>&1) &
     specpid=$!
 fi
 env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_join} PM_NET=join PM_NET_PORT=$joinport PM_GFX_BACKEND=${JOIN_BACKEND:-vulkan} PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}join.script)" runtime/$build/projectm.exe > regress_out/net_join.log 2>&1

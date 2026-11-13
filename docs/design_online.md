@@ -277,8 +277,17 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
 - Test: `SPEC=1 sh tools/net_test.sh` (SPEC_DELAY=<s> late start, SPEC_BACKEND default null). Results: vanilla
   null 37/37, vulkan 36/36 + 37/37, SPEC_DELAY=20 with PM_NET_LAG=100 28/28 (rest after the host exited), P+
   lag 23/23 x2, REX lag 16/16. No player-side regressions (host/joiner 0 DESYNC in all runs).
-- Open: Steam spectators (pm_net is a one-peer pipe: the host relay needs a spectator role that opens one
-  game TCP per Steam spectator to 28110), lobby UI join-as-spectator (session::Arm(3)), a real spectator
-  still walks through the CSS to reach scMelee (auto-nav gets it to the CSS only), a spectator arriving after
-  the host's session ended gets nothing, no catch-up (a late spectator stays behind by its join time).
+- Steam path (UNVERIFIED: needs 3 PCs/accounts): spectator streams use Steam channel 1. The host's pm_net
+  (`--spec-game 28110`, set by GO host) accepts session requests from lobby members and opens one game
+  connection to 28110 per Steam user sending on channel 1. A spectator's pm_net (`--spectate`, GO spectate)
+  listens on 28110 for its game and talks to the host on channel 1. `--spec-listen <port>` = TCP spectators
+  for tests: `RELAY=1 SPEC=1 sh tools/net_test.sh` (spectator game 28111 -> its pm_net -> TCP 28210 -> host
+  pm_net -> host game 28110): 33/33 in sync.
+- Lobby: 10 members; JOIN or WATCH; each member sets member data role = play|watch, the host reports PEER /
+  WATCHER and keeps lobby data "players"; START picks the first "play" member and leaves the lobby joinable;
+  a watcher entering a started lobby gets GO spectate at once. UI (overlay + launcher): Join / Watch per
+  lobby, "(n/2) in match", "n watching". GO spectate -> session::Arm(3) / PM_NET=spectate.
+- Open: a spectator still walks through the CSS and stage select to reach scMelee (auto-nav stops at the
+  CSS; any pick works, MatchSetup takes the host's head), a spectator arriving after the host's session
+  ended gets nothing, no catch-up (a late spectator stays behind by its join time).
 

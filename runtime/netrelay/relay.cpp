@@ -10,6 +10,10 @@
 //   peer side:  --peer-steam <steamid>   SteamNetworkingMessages to that user (Valve relays)
 //               --peer-steam-any         Steam, the first user who sends to us (the host side)
 //               --peer-listen <port> / --peer-connect <port>   plain TCP (tests: two relays on one PC)
+//   spectators: --spectate               this relay carries a spectator's game (Steam channel 1 to the host)
+//               --spec-game <port>       host: fan spectators out to the game's spectator port (28110): every
+//                                        Steam user sending on channel 1 gets its own game connection
+//               --spec-listen <port>     host: also TCP spectators (tests; each accepted socket = one spectator)
 //
 // The relay is a byte pipe: TCP reads go out as reliable messages of at most 64 KB on channel 0 (ordered),
 // and arrive as writes to the game socket, so the game's {size, type, payload} frames pass unchanged and a
@@ -25,6 +29,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -45,6 +51,8 @@ SOCKET g_peer = INVALID_SOCKET; // TCP peer mode only
 std::atomic<bool> g_done{ false };
 std::mutex g_pendingLock;
 std::deque<std::vector<uint8_t>> g_toGame; // peer data that arrived before the game connected
+int g_channel = 0;                          // Steam channel of the game stream: 0 player, 1 spectator (--spectate)
+int g_specGamePort = 0;                     // host: the game's spectator port (--spec-game), 0 = no spectators
 
 void Log(const char* fmt, ...)
 {
@@ -76,7 +84,7 @@ void NoDelay(SOCKET s)
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof(on));
 }
 
-SOCKET ListenOne(uint16_t port)
+SOCKET ListenSocket(uint16_t port, int backlog)
 {
     SOCKET l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     sockaddr_in a{};
@@ -85,13 +93,21 @@ SOCKET ListenOne(uint16_t port)
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     BOOL on = TRUE;
     setsockopt(l, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&on), sizeof(on));
-    if (bind(l, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(l, 1) != 0)
+    if (bind(l, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(l, backlog) != 0)
     {
         Log("cannot listen on 127.0.0.1:%u", port);
         closesocket(l);
         return INVALID_SOCKET;
     }
     Log("listening on 127.0.0.1:%u", port);
+    return l;
+}
+
+SOCKET ListenOne(uint16_t port)
+{
+    SOCKET l = ListenSocket(port, 1);
+    if (l == INVALID_SOCKET)
+        return INVALID_SOCKET;
     SOCKET s = accept(l, nullptr, nullptr);
     closesocket(l);
     if (s != INVALID_SOCKET)
@@ -142,10 +158,103 @@ void GameConnected(SOCKET s)
     Log("game connected");
 }
 
+// Host side: one spectator = a connection to the game's spectator port <-> a remote (TCP socket or Steam user on
+// channel 1). Remote data is buffered until the game connection exists.
+struct SpecLink
+{
+    SOCKET game = INVALID_SOCKET, tcp = INVALID_SOCKET;
+    uint64_t steam = 0;
+    std::mutex lock;
+    std::deque<std::vector<uint8_t>> pending;
+    std::atomic<bool> dead{ false };
+};
+bool SteamSendTo(uint64_t user, int channel, const uint8_t* p, size_t n);
+
+void SpecToGame(SpecLink& l, const uint8_t* p, size_t n)
+{
+    std::lock_guard g(l.lock);
+    if (l.game == INVALID_SOCKET)
+        l.pending.emplace_back(p, p + n);
+    else if (!SendAll(l.game, p, n))
+        l.dead = true;
+}
+
+// Game -> remote until either side closes.
+void SpecRun(std::shared_ptr<SpecLink> l)
+{
+    SOCKET game = ConnectRetry(uint16_t(g_specGamePort));
+    {
+        std::lock_guard g(l->lock);
+        l->game = game;
+        for (auto& b : l->pending)
+            SendAll(game, b.data(), b.size());
+        l->pending.clear();
+    }
+    Log("spectator %llu: game connected", (unsigned long long)(l->steam ? l->steam : uint64_t(l->tcp)));
+    std::vector<uint8_t> buf(kChunk);
+    while (!l->dead)
+    {
+        const int k = recv(game, reinterpret_cast<char*>(buf.data()), int(buf.size()), 0);
+        if (k <= 0)
+            break;
+        const bool ok = l->tcp != INVALID_SOCKET ? SendAll(l->tcp, buf.data(), size_t(k)) : SteamSendTo(l->steam, 1, buf.data(), size_t(k));
+        if (!ok)
+            break;
+    }
+    l->dead = true;
+    shutdown(game, SD_BOTH);
+    if (l->tcp != INVALID_SOCKET)
+        shutdown(l->tcp, SD_BOTH);
+    Log("spectator %llu: closed", (unsigned long long)(l->steam ? l->steam : uint64_t(l->tcp)));
+}
+
+// --spec-listen: TCP spectators (tests).
+void SpecAcceptTcp(uint16_t port)
+{
+    SOCKET ls = ListenSocket(port, 8);
+    if (ls == INVALID_SOCKET)
+        return;
+    for (;;)
+    {
+        SOCKET s = accept(ls, nullptr, nullptr);
+        if (s == INVALID_SOCKET)
+            return;
+        NoDelay(s);
+        auto l = std::make_shared<SpecLink>();
+        l->tcp = s;
+        std::thread(SpecRun, l).detach();
+        std::thread([l] {
+            std::vector<uint8_t> buf(kChunk);
+            for (;;)
+            {
+                const int k = recv(l->tcp, reinterpret_cast<char*>(buf.data()), int(buf.size()), 0);
+                if (k <= 0)
+                    break;
+                SpecToGame(*l, buf.data(), size_t(k));
+            }
+            l->dead = true;
+            std::lock_guard g(l->lock);
+            if (l->game != INVALID_SOCKET)
+                shutdown(l->game, SD_BOTH);
+        }).detach();
+    }
+}
+
 #ifdef PM_HAVE_STEAM
 CSteamID g_steamPeer;
 std::atomic<bool> g_anyPeer{ false };
 std::mutex g_steamLock; // SteamNetworkingMessages calls from two threads
+std::map<uint64_t, std::shared_ptr<SpecLink>> g_specSteam; // host: spectators by SteamID (pump thread only)
+CSteamID g_lobby;                                          // control mode: our lobby
+bool InLobby(const CSteamID& who)
+{
+    if (!g_lobby.IsValid())
+        return true; // no lobby (command-line relay): any user
+    for (int i = 0; i < SteamMatchmaking()->GetNumLobbyMembers(g_lobby); ++i)
+        if (SteamMatchmaking()->GetLobbyMemberByIndex(g_lobby, i) == who)
+            return true;
+    return false;
+}
 
 struct Callbacks
 {
@@ -158,10 +267,10 @@ void Callbacks::OnSessionRequest(SteamNetworkingMessagesSessionRequest_t* r)
     const CSteamID who = r->m_identityRemote.GetSteamID();
     if (g_anyPeer && !g_steamPeer.IsValid())
         g_steamPeer = who;
-    if (who == g_steamPeer)
+    if (who == g_steamPeer || (g_specGamePort && InLobby(who)))
     {
         SteamNetworkingMessages()->AcceptSessionWithUser(r->m_identityRemote);
-        Log("peer %llu connected", (unsigned long long)who.ConvertToUint64());
+        Log("%s %llu connected", who == g_steamPeer ? "peer" : "spectator", (unsigned long long)who.ConvertToUint64());
     }
     else
         Log("ignored session request from %llu", (unsigned long long)who.ConvertToUint64());
@@ -199,16 +308,16 @@ bool SteamStart()
     return true;
 }
 
-bool SteamSend(const uint8_t* p, size_t n)
+bool SteamSendTo(uint64_t user, int channel, const uint8_t* p, size_t n)
 {
     std::lock_guard l(g_steamLock);
-    if (!g_steamPeer.IsValid())
+    if (!user)
         return false;
     SteamNetworkingIdentity id;
-    id.SetSteamID(g_steamPeer);
+    id.SetSteamID(CSteamID(uint64(user)));
     for (;;)
     {
-        const EResult r = SteamNetworkingMessages()->SendMessageToUser(id, p, uint32_t(n), k_nSteamNetworkingSend_Reliable, 0);
+        const EResult r = SteamNetworkingMessages()->SendMessageToUser(id, p, uint32_t(n), k_nSteamNetworkingSend_Reliable, channel);
         if (r == k_EResultOK)
             return true;
         if (r != k_EResultLimitExceeded) // send queue full: wait for it to drain
@@ -222,6 +331,11 @@ bool SteamSend(const uint8_t* p, size_t n)
     }
 }
 
+bool SteamSend(const uint8_t* p, size_t n)
+{
+    return g_steamPeer.IsValid() && SteamSendTo(g_steamPeer.ConvertToUint64(), g_channel, p, n);
+}
+
 void SteamPump()
 {
     Callbacks cb;
@@ -229,10 +343,10 @@ void SteamPump()
     {
         SteamAPI_RunCallbacks();
         SteamNetworkingMessage_t* msgs[32];
-        int n;
+        int n, ns = 0;
         {
             std::lock_guard l(g_steamLock);
-            n = SteamNetworkingMessages()->ReceiveMessagesOnChannel(0, msgs, 32);
+            n = SteamNetworkingMessages()->ReceiveMessagesOnChannel(g_channel, msgs, 32);
         }
         for (int k = 0; k < n; ++k)
         {
@@ -240,10 +354,33 @@ void SteamPump()
                 ToGame(static_cast<const uint8_t*>(msgs[k]->m_pData), size_t(msgs[k]->m_cbSize));
             msgs[k]->Release();
         }
-        if (n == 0)
+        // Host: spectators' streams (channel 1), one game connection each.
+        if (g_specGamePort && g_channel == 0)
+        {
+            {
+                std::lock_guard l(g_steamLock);
+                ns = SteamNetworkingMessages()->ReceiveMessagesOnChannel(1, msgs, 32);
+            }
+            for (int k = 0; k < ns; ++k)
+            {
+                const uint64_t who = msgs[k]->m_identityPeer.GetSteamID().ConvertToUint64();
+                auto& l = g_specSteam[who];
+                if (!l || l->dead)
+                {
+                    l = std::make_shared<SpecLink>();
+                    l->steam = who;
+                    std::thread(SpecRun, l).detach();
+                }
+                SpecToGame(*l, static_cast<const uint8_t*>(msgs[k]->m_pData), size_t(msgs[k]->m_cbSize));
+                msgs[k]->Release();
+            }
+        }
+        if (n == 0 && ns == 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
+#else
+bool SteamSendTo(uint64_t, int, const uint8_t*, size_t) { return false; }
 #endif
 
 // Game socket <-> peer until the game closes; then the process ends.
@@ -287,15 +424,21 @@ void SteamPump()
 // --control <port>: lobbies for the launcher (its Online tab), one text line per command/event on a TCP
 // socket to 127.0.0.1:<port> (not stdout: Steam's libraries print there). Lobby data "pm" = the launcher's
 // tag (game id + build hash), so only matching builds see each other.
-//   launcher -> pm_net: HOST <tag> | LIST <tag> | JOIN <lobby> | START | LEAVE
-//   pm_net -> launcher: ME <steamid> <name> | HOSTED <lobby> | LOBBY <lobby> <members> <owner name> | LIST_END |
-//                       JOINED <lobby> <owner> | JOIN_FAILED | PEER <steamid> <name> | PEER_LEFT <steamid> |
-//                       INVITE <lobby> (a friend's Join Game) | GO host|join <peer> (start the game now) | ERROR <text>
-// After GO the relay runs here (host: --game-connect 28100, join: --game-listen 28100) until the game closes.
+//   launcher -> pm_net: HOST <tag> | LIST <tag> | JOIN <lobby> | WATCH <lobby> | START | LEAVE
+//   pm_net -> launcher: ME <steamid> <name> | HOSTED <lobby> | LOBBY <lobby> <players> <started 0|1> <owner name> |
+//                       LIST_END | JOINED <lobby> <owner> | JOIN_FAILED | PEER <steamid> <name> | PEER_LEFT <steamid> |
+//                       WATCHER <steamid> <name> | WATCHER_LEFT <steamid> | INVITE <lobby> (a friend's Join Game) |
+//                       GO host|join|spectate <peer> (start the game now) | ERROR <text>
+// After GO the relay runs here (host: --game-connect 28100 + spectators to 28110, join: --game-listen 28100,
+// spectate: --game-listen 28110 on channel 1) until the game closes.
+// Lobby: up to 10 members. Each member sets member data "role" = play|watch after entering; the host reports
+// PEER/WATCHER on that, keeps lobby data "players" (host + role play) and starts with the first "play" member.
+// The lobby stays joinable after START (lobby data "start" = host SteamID): watchers entering then get GO
+// spectate at once.
 SOCKET g_ctl = INVALID_SOCKET;
 std::mutex g_ctlLock;
-CSteamID g_lobby;
-bool g_hosting = false;
+bool g_hosting = false, g_watching = false;
+std::map<uint64_t, std::string> g_roles; // host: member -> role it reported
 std::string g_tag;
 
 void Emit(const std::string& line)
@@ -309,8 +452,23 @@ void Emit(const std::string& line)
 void Go(bool host, CSteamID peer)
 {
     g_steamPeer = peer;
-    Emit(std::string("GO ") + (host ? "host " : "join ") + std::to_string(peer.ConvertToUint64()));
-    std::thread([host] { GameLoop(host ? 0 : 28100, host ? 28100 : 0, true); }).detach();
+    if (host)
+        g_specGamePort = 28110;
+    if (g_watching)
+        g_channel = 1;
+    Emit(std::string("GO ") + (host ? "host " : g_watching ? "spectate " : "join ") + std::to_string(peer.ConvertToUint64()));
+    const int listen = host ? 0 : g_watching ? 28110 : 28100;
+    std::thread([host, listen] { GameLoop(listen, host ? 28100 : 0, true); }).detach();
+}
+
+// Host: lobby data "players" = host + members that reported role play.
+void CountPlayers()
+{
+    int players = 1;
+    for (auto& [id, role] : g_roles)
+        if (role == "play")
+            ++players;
+    SteamMatchmaking()->SetLobbyData(g_lobby, "players", std::to_string(players).c_str());
 }
 
 struct Lobbies
@@ -327,6 +485,8 @@ struct Lobbies
             return Emit("ERROR lobby not created");
         g_lobby = CSteamID(r->m_ulSteamIDLobby);
         g_hosting = true;
+        g_roles.clear();
+        SteamMatchmaking()->SetLobbyData(g_lobby, "players", "1");
         SteamMatchmaking()->SetLobbyData(g_lobby, "pm", g_tag.c_str());
         SteamMatchmaking()->SetLobbyData(g_lobby, "name", SteamFriends()->GetPersonaName());
         Emit("HOSTED " + std::to_string(g_lobby.ConvertToUint64()));
@@ -336,8 +496,10 @@ struct Lobbies
         for (uint32 i = 0; !ioFail && i < r->m_nLobbiesMatching; ++i)
         {
             const CSteamID id = SteamMatchmaking()->GetLobbyByIndex(int(i));
-            Emit("LOBBY " + std::to_string(id.ConvertToUint64()) + " " + std::to_string(SteamMatchmaking()->GetNumLobbyMembers(id)) +
-                 " " + SteamMatchmaking()->GetLobbyData(id, "name"));
+            const char* players = SteamMatchmaking()->GetLobbyData(id, "players");
+            const char* start = SteamMatchmaking()->GetLobbyData(id, "start");
+            Emit("LOBBY " + std::to_string(id.ConvertToUint64()) + " " + std::to_string(players && *players ? std::atoi(players) : 1) +
+                 " " + (start && *start ? "1" : "0") + " " + SteamMatchmaking()->GetLobbyData(id, "name"));
         }
         Emit("LIST_END");
     }
@@ -351,8 +513,12 @@ void Lobbies::OnEnter(LobbyEnter_t* e)
     if (e->m_EChatRoomEnterResponse != k_EChatRoomEnterResponseSuccess)
         return Emit("JOIN_FAILED");
     g_lobby = CSteamID(e->m_ulSteamIDLobby);
+    SteamMatchmaking()->SetLobbyMemberData(g_lobby, "role", g_watching ? "watch" : "play");
     Emit("JOINED " + std::to_string(g_lobby.ConvertToUint64()) + " " +
          std::to_string(SteamMatchmaking()->GetLobbyOwner(g_lobby).ConvertToUint64()));
+    // A watcher entering a lobby whose match already started: spectate now.
+    if (const char* s = SteamMatchmaking()->GetLobbyData(g_lobby, "start"); g_watching && s && *s && !g_steamPeer.IsValid())
+        Go(false, CSteamID(uint64(std::strtoull(s, nullptr, 10))));
 }
 
 void Lobbies::OnChat(LobbyChatUpdate_t* c)
@@ -360,16 +526,36 @@ void Lobbies::OnChat(LobbyChatUpdate_t* c)
     if (CSteamID(c->m_ulSteamIDLobby) != g_lobby || CSteamID(c->m_ulSteamIDUserChanged) == SteamUser()->GetSteamID())
         return;
     const CSteamID who(c->m_ulSteamIDUserChanged);
-    if (c->m_rgfChatMemberStateChange & k_EChatMemberStateChangeEntered)
-        Emit("PEER " + std::to_string(who.ConvertToUint64()) + " " + SteamFriends()->GetFriendPersonaName(who));
-    else
-        Emit("PEER_LEFT " + std::to_string(who.ConvertToUint64()));
+    // Entered: reported once the member's role arrives (OnData). Left: by the role it had.
+    if (!(c->m_rgfChatMemberStateChange & k_EChatMemberStateChangeEntered) && g_hosting)
+    {
+        const auto it = g_roles.find(who.ConvertToUint64());
+        const bool watcher = it != g_roles.end() && it->second == "watch";
+        if (it != g_roles.end())
+            g_roles.erase(it);
+        CountPlayers();
+        Emit(std::string(watcher ? "WATCHER_LEFT " : "PEER_LEFT ") + std::to_string(who.ConvertToUint64()));
+    }
 }
 
 void Lobbies::OnData(LobbyDataUpdate_t* d)
 {
-    // The joiner: the host set "start" (its SteamID) -> start our game.
-    if (g_hosting || CSteamID(d->m_ulSteamIDLobby) != g_lobby || d->m_ulSteamIDMember != d->m_ulSteamIDLobby || g_steamPeer.IsValid())
+    if (CSteamID(d->m_ulSteamIDLobby) != g_lobby)
+        return;
+    // Host: a member's role arrived (or changed).
+    if (g_hosting && d->m_ulSteamIDMember != d->m_ulSteamIDLobby)
+    {
+        const CSteamID who(d->m_ulSteamIDMember);
+        const std::string role = SteamMatchmaking()->GetLobbyMemberData(g_lobby, who, "role");
+        if (role.empty() || who == SteamUser()->GetSteamID() || g_roles[who.ConvertToUint64()] == role)
+            return;
+        g_roles[who.ConvertToUint64()] = role;
+        CountPlayers();
+        Emit(std::string(role == "watch" ? "WATCHER " : "PEER ") + std::to_string(who.ConvertToUint64()) + " " + SteamFriends()->GetFriendPersonaName(who));
+        return;
+    }
+    // The joiner or a watcher: the host set "start" (its SteamID) -> start our game.
+    if (g_hosting || d->m_ulSteamIDMember != d->m_ulSteamIDLobby || g_steamPeer.IsValid())
         return;
     if (const char* s = SteamMatchmaking()->GetLobbyData(g_lobby, "start"); s && *s)
         Go(false, CSteamID(uint64(std::strtoull(s, nullptr, 10))));
@@ -388,7 +574,7 @@ void Command(const std::string& line)
     if (cmd == "HOST")
     {
         g_tag = arg;
-        g_lobbies->created.Set(SteamMatchmaking()->CreateLobby(k_ELobbyTypePublic, 2), g_lobbies, &Lobbies::OnCreated);
+        g_lobbies->created.Set(SteamMatchmaking()->CreateLobby(k_ELobbyTypePublic, 10), g_lobbies, &Lobbies::OnCreated);
     }
     else if (cmd == "LIST")
     {
@@ -396,15 +582,19 @@ void Command(const std::string& line)
         SteamMatchmaking()->AddRequestLobbyListDistanceFilter(k_ELobbyDistanceFilterWorldwide);
         g_lobbies->listed.Set(SteamMatchmaking()->RequestLobbyList(), g_lobbies, &Lobbies::OnListed);
     }
-    else if (cmd == "JOIN")
+    else if (cmd == "JOIN" || cmd == "WATCH")
+    {
+        g_watching = cmd == "WATCH";
         SteamMatchmaking()->JoinLobby(CSteamID(uint64(std::strtoull(arg.c_str(), nullptr, 10))));
+    }
     else if (cmd == "START" && g_hosting)
     {
         for (int i = 0; i < SteamMatchmaking()->GetNumLobbyMembers(g_lobby); ++i)
-            if (const CSteamID m = SteamMatchmaking()->GetLobbyMemberByIndex(g_lobby, i); m != SteamUser()->GetSteamID())
+            if (const CSteamID m = SteamMatchmaking()->GetLobbyMemberByIndex(g_lobby, i);
+                m != SteamUser()->GetSteamID() && g_roles[m.ConvertToUint64()] == "play")
             {
+                // Stays joinable: watchers may still come (they spectate from the start state).
                 SteamMatchmaking()->SetLobbyData(g_lobby, "start", std::to_string(SteamUser()->GetSteamID().ConvertToUint64()).c_str());
-                SteamMatchmaking()->SetLobbyJoinable(g_lobby, false);
                 Go(true, m);
                 return;
             }
@@ -414,7 +604,8 @@ void Command(const std::string& line)
     {
         SteamMatchmaking()->LeaveLobby(g_lobby);
         g_lobby = CSteamID();
-        g_hosting = false;
+        g_hosting = g_watching = false;
+        g_roles.clear();
     }
 }
 
@@ -465,6 +656,7 @@ int main(int argc, char** argv)
     int gameListen = 0, gameConnect = 0, peerListen = 0, peerConnect = 0, control = 0;
     unsigned long long steamPeer = 0;
     bool steamAny = false;
+    int specListen = 0;
     for (int i = 1; i < argc; ++i)
     {
         const std::string a = argv[i];
@@ -476,6 +668,9 @@ int main(int argc, char** argv)
         else if (a == "--peer-steam") steamPeer = std::strtoull(v, nullptr, 10), ++i;
         else if (a == "--peer-steam-any") steamAny = true;
         else if (a == "--control") control = std::atoi(v), ++i;
+        else if (a == "--spectate") g_channel = 1;
+        else if (a == "--spec-game") g_specGamePort = std::atoi(v), ++i;
+        else if (a == "--spec-listen") specListen = std::atoi(v), ++i;
     }
     if (control)
     {
@@ -493,6 +688,12 @@ int main(int argc, char** argv)
         return 2;
     }
 
+    if (specListen)
+    {
+        if (!g_specGamePort)
+            g_specGamePort = 28110;
+        std::thread(SpecAcceptTcp, uint16_t(specListen)).detach();
+    }
     // Peer link first (data from the peer is buffered until the game connects).
     const bool steam = steamPeer || steamAny;
     if (steam)

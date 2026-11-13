@@ -253,18 +253,23 @@ namespace
                 for (const S::Lobby& l : online.lobbies)
                 {
                     ImGui::PushID(l.id.c_str());
-                    ImGui::BeginDisabled(l.members >= 2);
+                    ImGui::BeginDisabled(l.players >= 2 || l.started);
                     if (ImGui::Button("Join"))
                         online.Join(l.id);
                     ImGui::EndDisabled();
                     ImGui::SameLine();
-                    ImGui::Text("%s  (%d/2)", l.name.c_str(), l.members);
+                    if (ImGui::Button("Watch"))
+                        online.Watch(l.id);
+                    ImGui::SameLine();
+                    ImGui::Text("%s  (%d/2)%s", l.name.c_str(), l.players, l.started ? "  in match" : "");
                     ImGui::PopID();
                 }
                 ImGui::EndChild();
             }
             else
             {
+                if (online.state == S::Hosting && online.watchers > 0)
+                    ImGui::Text("%d watching", online.watchers);
                 if (online.state == S::Hosting)
                 {
                     ImGui::BeginDisabled(online.peerName.empty());

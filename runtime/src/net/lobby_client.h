@@ -2,7 +2,8 @@
 // overlay (net/online_overlay.cpp) and the launcher. Steam itself runs in pm_net.exe (netrelay/relay.cpp):
 // SteamAPI as app 480 hides the controllers from the process that starts it. This side listens on an
 // ephemeral 127.0.0.1 port, starts `pm_net --control <port>` and talks to it in text lines. On "GO" the
-// caller starts (or arms) the session as host or joiner on port 28100; pm_net relays it over Steam.
+// caller starts (or arms) the session as host or joiner on port 28100, or as a spectator (port 28110); pm_net
+// relays it over Steam.
 // Windows only for now (process start); the rest is plain sockets.
 #pragma once
 #ifdef _WIN32
@@ -32,10 +33,11 @@ struct LobbyClient
     SOCKET listener = INVALID_SOCKET, ctl = INVALID_SOCKET;
     HANDLE proc = nullptr;
     std::string in, me, message, peerName;
-    bool messageError = false, listing = false;
-    struct Lobby { std::string id, name; int members; };
+    bool messageError = false, listing = false, watching = false;
+    int watchers = 0; // hosting: members watching
+    struct Lobby { std::string id, name; int players; bool started; };
     std::vector<Lobby> lobbies;
-    std::string goRole; // "host"/"join" once the match should start; the caller takes it
+    std::string goRole; // "host"/"join"/"spectate" once the match should start; the caller takes it
     std::string tag;    // "<game id>:<exe hash>": only identical builds list each other
 
     // FNV-64 of a file (the game exe: generated code + runtime; different builds would desync).
@@ -116,6 +118,8 @@ struct LobbyClient
         lobbies.clear();
         peerName.clear();
         message.clear();
+        watching = false;
+        watchers = 0;
     }
 
     void Send(const std::string& line)
@@ -128,9 +132,10 @@ struct LobbyClient
 
     void Host() { Send("HOST " + tag); }
     void Refresh() { lobbies.clear(); listing = true; Send("LIST " + tag); }
-    void Join(const std::string& id) { Send("JOIN " + id); }
+    void Join(const std::string& id) { watching = false; Send("JOIN " + id); }
+    void Watch(const std::string& id) { watching = true; Send("WATCH " + id); }
     void StartMatch() { Send("START"); }
-    void Leave() { Send("LEAVE"); state = Ready; peerName.clear(); message.clear(); Refresh(); }
+    void Leave() { Send("LEAVE"); state = Ready; peerName.clear(); message.clear(); watching = false; watchers = 0; Refresh(); }
 
     void Line(const std::string& l)
     {
@@ -150,17 +155,22 @@ struct LobbyClient
         else if (cmd == "HOSTED")
             state = Hosting, message = "Lobby open. Waiting for a player to join...", messageError = false;
         else if (cmd == "LOBBY")
-            lobbies.push_back({ word(0), rest(2), std::atoi(word(1).c_str()) });
+            lobbies.push_back({ word(0), rest(3), std::atoi(word(1).c_str()), word(2) == "1" });
         else if (cmd == "LIST_END")
             listing = false;
         else if (cmd == "JOINED")
-            state = Joined, message = "Joined. Waiting for the host to start the match...", messageError = false;
+            state = Joined, messageError = false,
+            message = watching ? "Watching. The match shows here once the host starts it." : "Joined. Waiting for the host to start the match...";
         else if (cmd == "JOIN_FAILED")
             message = "Could not join that lobby (full or gone).", messageError = true;
         else if (cmd == "PEER")
             peerName = rest(1), message = peerName + " joined your lobby.", messageError = false;
         else if (cmd == "PEER_LEFT")
             peerName.clear(), message = "The other player left.", messageError = false;
+        else if (cmd == "WATCHER")
+            ++watchers, message = rest(1) + " is watching.", messageError = false;
+        else if (cmd == "WATCHER_LEFT")
+            watchers = std::max(0, watchers - 1);
         else if (cmd == "INVITE")
             Join(arg);
         else if (cmd == "GO")

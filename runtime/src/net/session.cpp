@@ -529,7 +529,7 @@ bool SpecBeforeFrame(uint32_t frame)
 } // namespace
 
 // The in-game Online menu (net/online_overlay.cpp) got GO from its Steam lobby: run a session as host (1) or
-// joiner (2) from the next scMelee, like PM_NET=host|join.
+// joiner (2) or spectator (3) from the next scMelee, like PM_NET=host|join|spectate.
 void Arm(int mode)
 {
     Config();
