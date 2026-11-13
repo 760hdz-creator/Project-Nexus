@@ -241,3 +241,15 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   FIGHT is preselected (cursor 81531020 = 6).
 - Off when PM_INPUT_SCRIPT is set (net tests drive the menus) unless PM_AUTONAV=1; PM_AUTONAV=0 disables it.
   PM_AUTONAV_LOG=1 prints each top/sub menu cursor change in muMenuMain.
+
+## Sound handle id counter (2026-11-12)
+- sndSystem::playSE (800742B0) returns lbl_805A01D4 (adds 0x100 per start, masked 0x7FFFFF00) + the voice slot
+  (sndSystem+724 + slot*32: handle, id at +728). r13 = 805A4420. The counter was outside the set, so re-simulated
+  frames advanced it (the high bits of the ids differed). It is now in kAdd (granule 805A01C0; the granule's other
+  sound bytes are kExcludeWords, so they keep their live value) and in the start sync.
+- Not hashed: a slot is free once nw4r detaches its handle on the sound thread, which runs on wall-clock AX ticks
+  and is never re-simulated. So the slot byte, and through isPlay branches sometimes one extra start, differ
+  between runs. Sync test n=8 PM_RB_ALT, exclusions off: 232/239 clean, 6 diffs only in the slot byte, 1 a
+  counter step. The handle-id words (kSoundIdWords) stay excluded; PM_RB_SOUND_EXCL=0 drops them (diagnostic).
+- Net gate (lag 100, delay 0): REX 3/3 in sync (1 healed single diff at 1560), P+ 23/0, vanilla 36/0.
+- Real fix: Sound heap + AX voice state in the set and audio frame-locked (the full sound step).

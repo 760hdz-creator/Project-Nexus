@@ -112,6 +112,7 @@ const Range kAdd[] = {
     { 0x805BF860, 0x5760 }, { 0x805CA1C0, 0xA0 }, { 0x805BB860, 0x20 },                     // file IO, archives
     { 0x80494E00, 0x3C0 }, { 0x805B7480, 0x1E0 }, { 0x8049EDD8, 0x5068 }, { 0x804A3E70, 0x20 }, // render, ef
     { 0x800030C8, 0x8 }, { 0x805BC0C0, 0x3C8 },                                             // modules
+    { 0x805A01C0, 0x20 },                                                                   // sound handle id counter 805A01D4 (granule)
 #ifdef PM_PPLUS
     { 0x807824D4, 0x4 }, { 0x935F0000, 0x2000 }, { 0x805A7400, 0x2000 }, { 0x80584080, 0x20 }, { 0x80588000, 0x4C0 },
 #endif
@@ -125,11 +126,22 @@ const Range kAdd[] = {
 // 80623150 0000FC0F vs 0000F017): a 4-word array of sound handle ids (counter << 8 | slot) from the Sound
 // heap's id counter, which re-simulated frames advance. Whole array, all builds, until the sound heaps step.
 // 935F0938 (P+ code variables, seen in REX: 0001711F vs 0001771E): another handle id of that form.
-const Range kExcludeWords[] = { { 0x805B5014, 0x4 }, { 0x805B5070, 0x38 }, { 0x80623148, 0x10 },
+// Sound handle ids: playSE (sndSystem::playSE 800742B0) returns lbl_805A01D4 (+0x100 per start, masked
+// 0x7FFFFF00) + the voice slot. 805A01D4 is in the set (granule 805A01C0); the granule's other sound words keep
+// their live value. PM_RB_SOUND_EXCL=0 drops the handle-id exclusions below (to test the counter fix).
+const Range kExcludeWords[] = { { 0x805B5014, 0x4 }, { 0x805B5070, 0x38 }, { 0x805A01C0, 0x14 }, { 0x805A01D8, 0x8 } };
+const Range kSoundIdWords[] = { { 0x80623148, 0x10 },
 #ifdef PM_PPLUS
     { 0x935F0938, 0x4 },
 #endif
 };
+const std::vector<Range> g_excludeWords = [] {
+    std::vector<Range> v(std::begin(kExcludeWords), std::end(kExcludeWords));
+    const char* e = std::getenv("PM_RB_SOUND_EXCL");
+    if (!e || std::atoi(e) != 0)
+        v.insert(v.end(), std::begin(kSoundIdWords), std::end(kSoundIdWords));
+    return v;
+}();
 const Range kExclude[] = { { 0x804A3E90, 0x578 }, { 0x80611F40, 0x20 }, { 0x805B7660, 0x20 }, { 0x805B5034, 0x20 },
     { 0x805BACC0, 0x40 }, { 0x805B85E0, 0x40 } }; // OSAlarms in System FW (pad alarm, a sleep alarm): queue links
 
@@ -281,7 +293,7 @@ uint32_t Read32(uint32_t guest)
 // stay (a deterministic replay rebuilds the same ones; their pads drive it).
 bool ExcludedWord(uint32_t guest)
 {
-    for (const Range& r : kExcludeWords)
+    for (const Range& r : g_excludeWords)
         if (guest - r.addr < r.size)
             return true;
     return false;
@@ -289,9 +301,10 @@ bool ExcludedWord(uint32_t guest)
 
 void Rewind(uint32_t to)
 {
-    uint8_t keep[sizeof(kExcludeWords) / sizeof(Range)][0x40];
-    for (size_t k = 0; k < std::size(kExcludeWords); ++k)
-        std::memcpy(keep[k], Host(kExcludeWords[k].addr), kExcludeWords[k].size);
+    uint8_t keep[16][0x40];
+    const std::vector<Range>& ex = g_excludeWords;
+    for (size_t k = 0; k < ex.size(); ++k)
+        std::memcpy(keep[k], Host(ex[k].addr), ex[k].size);
     for (auto it = g_frames.rbegin(); it != g_frames.rend() && it->number >= to; ++it)
         for (size_t k = 0; k < it->pages.size(); ++k)
         {
@@ -307,11 +320,11 @@ void Rewind(uint32_t to)
                     std::memcpy(g_shadow.data() + ofs + g, src + g, 32);
                 }
         }
-    for (size_t k = 0; k < std::size(kExcludeWords); ++k)
+    for (size_t k = 0; k < ex.size(); ++k)
     {
-        std::memcpy(Host(kExcludeWords[k].addr), keep[k], kExcludeWords[k].size);
-        if (uint32_t ofs; ShadowOfs(kExcludeWords[k].addr, ofs))
-            std::memcpy(g_shadow.data() + ofs, keep[k], kExcludeWords[k].size);
+        std::memcpy(Host(ex[k].addr), keep[k], ex[k].size);
+        if (uint32_t ofs; ShadowOfs(ex[k].addr, ofs))
+            std::memcpy(g_shadow.data() + ofs, keep[k], ex[k].size);
     }
     std::memset(g_ppcDirtyPages, 0, sizeof(g_ppcDirtyPages));
 }
@@ -662,6 +675,9 @@ void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out, bool startSync)
     BuildSet(startSync);
     // Desync checksums leave the Tmp heap out (still rewound): per-frame scratch whose struct copies carry
     // stale stack bytes (8105DBCC vanilla, 8105C38C REX) that can differ two checkpoints in a row, then heal.
+    // The sound handle id counter 805A01D4 is rewound and start-synced but not hashed: playSE outcomes depend
+    // on voice slots the sound thread frees on wall-clock time, so it can drift by a start and never heal.
+    const uint32_t soundLo = startSync ? 0 : 0x805A01D4, soundSize = startSync ? 0 : 4;
     uint32_t tmpLo = 0, tmpSize = 0;
     if (auto t = g_heaps.find("Tmp"); !startSync && t != g_heaps.end())
         tmpLo = t->second.first, tmpSize = t->second.second - t->second.first;
@@ -673,7 +689,8 @@ void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out, bool startSync)
             continue;
         std::memcpy(page.data(), Host(guest), kPage);
         for (uint32_t b = 0; b < kPage; ++b)
-            if (!g_set[(ofs + b) >> kGranuleShift] || ExcludedWord(guest + b) || guest + b - tmpLo < tmpSize)
+            if (!g_set[(ofs + b) >> kGranuleShift] || ExcludedWord(guest + b) || guest + b - tmpLo < tmpSize ||
+                guest + b - soundLo < soundSize)
                 page[b] = 0;
         out.push_back({ guest, Fnv(page.data(), kPage) });
     }
