@@ -32,7 +32,7 @@ ExtraDiskSpaceRequired=8589934592
 ReadyLabel2a=Setup will install Project Nexus.%n%nNo game files are included. After setup, open Project Nexus and press SET UP: it asks for your own Super Smash Bros. Brawl (USA) disc image (and your Project+ or REX download for those), then builds the game on this PC (10-40 minutes; about 7 GB for the extracted Brawl files plus 1-2 GB per game).
 
 [Tasks]
-Name: buildtools; Description: "Install the build tools (Microsoft C++ Build Tools + LLVM, free, about 3 GB download; needed to set up a game)"; Check: NeedsToolchain
+Name: buildtools; Description: "Install the build tools (Microsoft C++ Build Tools + LLVM, free, about 3 GB download; needed to set up a game; skips what is already installed)"
 Name: desktopicon; Description: "Create a desktop shortcut"
 
 [Files]
@@ -59,12 +59,3 @@ Type: filesandordirs; Name: "{app}\recomp"
 Type: filesandordirs; Name: "{app}\logs"
 Type: filesandordirs; Name: "{app}\Project+.v3.2.1.Wii"
 Type: filesandordirs; Name: "{app}\REX Release 0* Hotfix 1 - Wii"
-
-[Code]
-function NeedsToolchain: Boolean;
-var
-  VsWhere: String;
-begin
-  VsWhere := ExpandConstant('{commonpf32}\Microsoft Visual Studio\Installer\vswhere.exe');
-  Result := (not FileExists(VsWhere)) or (not FileExists(ExpandConstant('{commonpf64}\LLVM\bin\clang-cl.exe')));
-end;

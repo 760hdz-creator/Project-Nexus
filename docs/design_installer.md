@@ -31,6 +31,14 @@ The launcher's **SET UP** button builds each game on the player's PC from their 
 - 2026-11-13: clean staged tree, embedded Python: WBFS -> extract -> hashes ok -> recompiler -> prelink ->
   generated C++ bit-identical to the dev tree (366/366 files, brawl.elf same).
 
+- 2026-11-13: clean staged tree, PATH stripped to System32: P+ and REX (mod picked as the parent download folder)
+  -> copy + mod hashes ok -> generated_pplus / generated_rex identical to dev; regress pplus_vs + rex_vs reach
+  match #2. Launcher SET UP (button click) -> build -> Done. Fixes found by it: app-local VC++/Aurora DLLs next to
+  launcher.exe, vcvars env keys uppercased (cmd prints `Path`), LLVM is an .msi (no .exe asset), stdin=DEVNULL.
+
 ## Open
+- Not run on a clean PC: install_toolchain.ps1 (VS Build Tools + LLVM msi) and the file dialogs. Test in Windows
+  Sandbox or a friend's PC.
+- Shipped launcher.exe embeds runtime/res/local icon (user art) when built on the dev box.
 - Records (`records/*_rec.txt`) contain a few P+/REX code words (W lines): ask the mod teams before a public release.
 - Re-record + `--make-manifest` whenever a mod release changes.

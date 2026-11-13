@@ -115,7 +115,7 @@ namespace
 
     void PickDisc(SDL_Window* w)
     {
-        static const SDL_DialogFileFilter filters[] = { { "Wii disc image (.wbfs, .iso)", "wbfs;iso" }, { "All files", "*" } };
+        static const SDL_DialogFileFilter filters[] = { { "Wii disc image (.wbfs, .iso)", "wbfs;iso;rvz;gcz" }, { "All files", "*" } };
         setup.step = 1;
         SDL_ShowOpenFileDialog(OnPicked, nullptr, w, filters, 2, nullptr, false);
     }

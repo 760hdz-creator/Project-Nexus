@@ -5,6 +5,7 @@
 #   - LLVM (clang-cl, the compiler the game code is tested with)
 # Skips anything already present. Log: %TEMP%\ProjectNexus_toolchain.log
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'  # PS 5.1 Invoke-WebRequest is very slow with the progress bar
 $LlvmVersion = '23.1.4'
 $log = Join-Path $env:TEMP 'ProjectNexus_toolchain.log'
 Start-Transcript -Path $log -Append | Out-Null
@@ -42,9 +43,9 @@ if (-not $haveVc) {
 # 3. LLVM clang-cl
 $clang = Join-Path $env:ProgramFiles 'LLVM\bin\clang-cl.exe'
 if (-not (Test-Path $clang)) {
-    $llvm = Get-File "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LlvmVersion/LLVM-$LlvmVersion-win64.exe" 'llvm.exe'
+    $llvm = Get-File "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LlvmVersion/LLVM-$LlvmVersion-win64.msi" 'llvm.msi'
     Write-Host "Installing LLVM $LlvmVersion"
-    $p = Start-Process $llvm -ArgumentList '/S' -Wait -PassThru
+    $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$llvm`"", '/qn', '/norestart' -Wait -PassThru
     if (-not (Test-Path $clang)) { throw "LLVM install failed ($($p.ExitCode))" }
 }
 Write-Host 'Build tools ready.'

@@ -26,6 +26,8 @@ RECORDS = ROOT / "records"
 WIT = ROOT / "external" / "wit" / "wit-v3.05a-r8638-cygwin64" / "bin" / "wit.exe"
 RECOMP_EXE = ROOT / "recomp" / "build" / "XenonRecomp" / "XenonRecomp.exe"
 PY = [sys.executable, "-I"]
+TOOLS_HINT = ("Run the Project Nexus setup again with 'Install the build tools' checked. "
+              "If that failed, see %TEMP%\\ProjectNexus_toolchain.log.")
 FIXED = "27=8070A940:80B84DC0,1=806BB480:80708C40,11=806B08C0:806BB380,18=806A3A60:806B07E0," \
         "10=80682800:806A3960,17=80680C40:80682720,16=80673FA0:80680AA0"
 
@@ -62,9 +64,10 @@ def run(cmd, env=None, cwd=ROOT, log=None):
         cmd = [shutil.which(str(cmd[0]), path=env["PATH"]) or cmd[0], *cmd[1:]]
     if log:
         with open(log, "w", encoding="utf-8", errors="replace") as f:
-            r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT)
+            r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT,
+                           stdin=subprocess.DEVNULL)
     else:
-        r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env)
+        r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, stdin=subprocess.DEVNULL)
     if r.returncode:
         fail(f"{Path(str(cmd[0])).name} exited with {r.returncode}" + (f" (log: {log})" if log else ""))
 
@@ -103,6 +106,9 @@ def extract_disc(wbfs):
     wbfs = Path(wbfs)
     if not wbfs.exists():
         fail(f"disc image not found: {wbfs}")
+    if wbfs.suffix.lower() in (".rvz", ".gcz"):
+        fail(f"{wbfs.suffix} images are not supported. In Dolphin: right-click the game > Convert File... > "
+             "Format ISO, then pick the .iso here.")
     step(f"Extracting {wbfs.name} (1-3 min)")
     tmp = ROOT / "Disc" / "_extract"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -185,19 +191,26 @@ def find_toolchain():
     """Environment with MSVC (vcvars64) + clang-cl + cmake + ninja on PATH."""
     vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
     if not vswhere.exists():
-        fail("Visual Studio Build Tools are not installed. Run the Project Nexus setup again (Install build tools).")
+        fail("Visual Studio Build Tools are not installed. " + TOOLS_HINT)
     vs = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
-                         "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"],
+                         "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "Microsoft.VisualStudio.Component.VC.CMake.Project",
+                         "-property", "installationPath"],
                         capture_output=True, text=True).stdout.strip().splitlines()
     if not vs:
-        fail("Visual Studio Build Tools have no C++ tools. Run the Project Nexus setup again (Install build tools).")
+        fail("Visual Studio Build Tools are missing the C++ tools or CMake. " + TOOLS_HINT)
     vcvars = Path(vs[0]) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
-    out = subprocess.run(f'cmd /s /c ""{vcvars}" >nul && set"', capture_output=True, text=True, shell=True).stdout
-    env = dict(os.environ)
+    # stdin=DEVNULL: the launcher starts us without a console or stdin, and vcvars' cmd chain needs one.
+    r = subprocess.run(f'cmd /s /c ""{vcvars}" && set"', capture_output=True, text=True, shell=True,
+                       stdin=subprocess.DEVNULL)
+    out = r.stdout
+    if "VCToolsInstallDir=" not in out:
+        print(out[-2000:] + r.stderr[-2000:], flush=True)
+        fail("vcvars64.bat did not set up the C++ tools. " + TOOLS_HINT)
+    env = {k.upper(): v for k, v in os.environ.items()}
     for line in out.splitlines():
         k, sep, v = line.partition("=")
-        if sep:
-            env[k] = v
+        if sep and k:
+            env[k.upper()] = v  # Windows names are case-insensitive: cmd prints "Path", os.environ has "PATH"
     llvm = [Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "LLVM" / "bin",
             Path(vs[0]) / "VC" / "Tools" / "Llvm" / "x64" / "bin"]
     for d in llvm:
@@ -205,10 +218,10 @@ def find_toolchain():
             env["PATH"] = str(d) + os.pathsep + env["PATH"]
             break
     else:
-        fail("clang-cl not found. Run the Project Nexus setup again (Install build tools).")
+        fail("clang-cl (LLVM) not found. " + TOOLS_HINT)
     for tool in ("cmake", "ninja"):
         if not shutil.which(tool, path=env["PATH"]):
-            fail(f"{tool} not found. Run the Project Nexus setup again (Install build tools).")
+            fail(f"{tool} not found. " + TOOLS_HINT)
     return env
 
 
