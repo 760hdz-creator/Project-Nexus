@@ -57,6 +57,9 @@ def main():
     wit = ROOT / "external" / "wit" / "wit-v3.05a-r8638-cygwin64"
     shutil.copytree(wit, out / "external/wit/wit-v3.05a-r8638-cygwin64")
     (out / "external/wit/SOURCE.txt").write_text("wit 3.05a by Wiimm, GPLv2. Source: https://wit.wiimm.de/download.html\n")
+    # 7-Zip 25.01 (LGPL + unRAR license: extraction only): unpacks Project+/REX downloads (.zip/.rar/.7z).
+    shutil.copytree(ROOT / "external" / "7zip", out / "external/7zip")
+    copy(ROOT / "external" / "7zip" / "License.txt", out / "licenses" / "7zip-License.txt")
     # Aurora (MIT) prebuilt: headers, static libs, runtime DLLs, licenses.
     shutil.copytree(AURORA / "include", out / "external/aurora/include")
     for f in (p for p in AURORA.glob("LICENSE*") if p.is_file()):

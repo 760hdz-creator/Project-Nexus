@@ -5,18 +5,20 @@ disc image (and optionally their Project+ / REX download), checks every file aga
 then runs the same pipeline as the dev box: wit extract -> prelink -> XenonRecomp -> C++ build.
 
 Usage (from anywhere; paths are relative to the install root):
-  python -I tools/nexus_build.py --game brawl|pplus|rex [--wbfs <image>] [--mod <mod folder>] [--jobs N]
+  python -I tools/nexus_build.py --game brawl|pplus|rex [--wbfs <image>] [--mod <download>] [--jobs N]
+    --mod: the mod's .zip/.rar/.7z download, its extracted folder, or any file inside that folder
   python -I tools/nexus_build.py --check            (print what is present / missing, exit 0)
   python -I tools/nexus_build.py --make-manifest pplus|rex   (dev box: write records/<game>_files.sha1)
 
-Output: runtime/<build dir>/projectm.exe, what the launcher starts. Progress lines start with "## ".
+Output: runtime/<build dir>/projectm.exe, what the launcher starts. Launcher reads "## <step>", "%% <percent>"
+and "ERROR: <text>" lines from our stdout.
 """
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,6 +27,8 @@ DECOMP = ROOT / "external" / "brawl-decomp" / "config" / "RSBE01_02"
 RECORDS = ROOT / "records"
 WIT = ROOT / "external" / "wit" / "wit-v3.05a-r8638-cygwin64" / "bin" / "wit.exe"
 RECOMP_EXE = ROOT / "recomp" / "build" / "XenonRecomp" / "XenonRecomp.exe"
+SEVENZIP = ROOT / "external" / "7zip" / "7z.exe"  # 7-Zip 25.01 (LGPL + unRAR license): unpacks mod downloads
+ARCHIVES = (".zip", ".rar", ".7z")
 PY = [sys.executable, "-I"]
 TOOLS_HINT = ("Run the Project Nexus setup again with 'Install the build tools' checked. "
               "If that failed, see %TEMP%\\ProjectNexus_toolchain.log.")
@@ -58,18 +62,61 @@ def sha1(p):
     return h.hexdigest()
 
 
-def run(cmd, env=None, cwd=ROOT, log=None):
+_last_pct = [-1]
+
+
+def progress(pct):
+    """Overall progress for the launcher's bar: lines '%% <0-100>'."""
+    p = int(max(0, min(100, pct)))
+    if p != _last_pct[0]:
+        _last_pct[0] = p
+        print(f"%% {p}", flush=True)
+
+
+# Phase ranges of the overall bar (compile is most of the time).
+PHASE = {"extract": (0, 12), "mod": (12, 16), "recompiler": (16, 19), "prelink": (19, 23), "recomp": (23, 27),
+         "compile": (27, 100)}
+_RE_PCT = re.compile(rb"(\d{1,3})%")          # wit "NN% copied", 7-Zip "NN% ..."
+_RE_NINJA = re.compile(rb"^\[(\d+)/(\d+)\]")  # ninja "[n/m] ..."
+
+
+def run(cmd, env=None, cwd=ROOT, log=None, phase=None):
+    """Runs cmd; output to log (or ours). phase = PHASE key: its sub-progress (percent lines or ninja [n/m])
+    moves the overall bar."""
     print("> " + " ".join(str(c) for c in cmd), flush=True)
     if env and not Path(str(cmd[0])).is_absolute():  # Windows looks up the exe on OUR PATH, not env's
         cmd = [shutil.which(str(cmd[0]), path=env["PATH"]) or cmd[0], *cmd[1:]]
-    if log:
-        with open(log, "w", encoding="utf-8", errors="replace") as f:
-            r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT,
-                           stdin=subprocess.DEVNULL)
-    else:
-        r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, stdin=subprocess.DEVNULL)
-    if r.returncode:
-        fail(f"{Path(str(cmd[0])).name} exited with {r.returncode}" + (f" (log: {log})" if log else ""))
+    lo, hi = PHASE[phase] if phase else (0, 0)
+    out = open(log, "wb") if log else None
+    p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL)
+    buf = b""
+    while True:
+        chunk = p.stdout.read1(4096) if hasattr(p.stdout, "read1") else p.stdout.read(4096)
+        if not chunk:
+            break
+        if out:
+            out.write(chunk)
+        else:
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.flush()
+        if phase:
+            buf += chunk
+            parts = re.split(rb"[\r\n\b]", buf)
+            buf = parts.pop()
+            for line in parts:
+                m = _RE_NINJA.match(line.strip())
+                if m and int(m.group(2)):
+                    progress(lo + (hi - lo) * int(m.group(1)) / int(m.group(2)))
+                elif (m := _RE_PCT.search(line)) and int(m.group(1)) <= 100:
+                    progress(lo + (hi - lo) * int(m.group(1)) / 100)
+    rc = p.wait()
+    if out:
+        out.close()
+    if rc:
+        fail(f"{Path(str(cmd[0])).name} exited with {rc}" + (f" (log: {log})" if log else ""))
+    if phase:
+        progress(hi)
 
 
 # ---------------------------------------------------------------- inputs
@@ -112,7 +159,8 @@ def extract_disc(wbfs):
     step(f"Extracting {wbfs.name} (1-3 min)")
     tmp = ROOT / "Disc" / "_extract"
     shutil.rmtree(tmp, ignore_errors=True)
-    run([WIT, "extract", "--psel", "DATA", "--overwrite", wbfs, tmp])
+    run([WIT, "extract", "--psel", "DATA", "--overwrite", "--progress", wbfs, tmp],
+        log=ROOT / "logs" / "build" / "extract.log", phase="extract")
     # wit puts the partition either straight into tmp or into tmp/DATA.
     src = tmp if (tmp / "sys" / "main.dol").exists() else tmp / "DATA"
     if not (src / "sys" / "main.dol").exists():
@@ -153,33 +201,70 @@ def mod_ok(game, verbose=False):
     return not bad
 
 
-def find_sd_root(folder, mod):
-    """The folder that holds <mod>/pf, searched from what the user picked (zip layouts nest it)."""
-    folder = Path(folder)
-    if (folder / mod / "pf").is_dir():
-        return folder
-    for p in folder.rglob("pf"):
+def find_sd_root(pick, mod):
+    """The folder that holds <mod>/pf. pick = a folder (searched down: download layouts nest it) or any file
+    inside the extracted download (its folders are searched up)."""
+    pick = Path(pick)
+    if pick.is_file():
+        for anc in pick.parents:
+            if (anc / mod / "pf").is_dir():
+                return anc
+        pick = pick.parent
+    if (pick / mod / "pf").is_dir():
+        return pick
+    for p in pick.rglob("pf"):
         if p.is_dir() and p.parent.name == mod:
             return p.parent.parent
     return None
 
 
-def install_mod(game, folder):
+def unpack(archive, dest):
+    """Unpacks a mod download with the bundled 7-Zip (zip/rar/7z), progress in the 'mod' phase."""
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    exe = SEVENZIP if SEVENZIP.exists() else shutil.which("7z")
+    if exe:
+        run([exe, "x", "-y", "-bsp1", f"-o{dest}", archive], log=ROOT / "logs" / "build" / "unpack.log", phase="mod")
+    elif archive.suffix.lower() == ".zip":
+        import zipfile
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(dest)
+    else:
+        fail(f"cannot unpack {archive.suffix} without 7-Zip (external/7zip/7z.exe is missing)")
+
+
+def install_mod(game, pick):
     g = GAMES[game]
     dest = ROOT / g["sd"]
     if mod_ok(game):
         step(f"{g['name']} files already in place and verified")
         return
-    if not folder:
-        fail(f"{g['name']} files are missing. Pick the folder you extracted the {g['name']} download to.")
-    src = find_sd_root(folder, g["mod"])
+    if not pick:
+        fail(f"{g['name']} files are missing. Pick your {g['name']} (Wii) download (.zip/.rar/.7z) or its folder.")
+    pick = Path(pick)
+    if not pick.exists():
+        fail(f"not found: {pick}")
+    tmp = None
+    if pick.is_file() and pick.suffix.lower() in ARCHIVES:
+        step(f"Unpacking {pick.name} (1-3 min)")
+        tmp = ROOT / "_unpack" / game
+        unpack(pick, tmp)
+        pick = tmp
+    src = find_sd_root(pick, g["mod"])
     if not src:
-        fail(f"no '{g['mod']}/pf' folder under {folder}. Pick the extracted {g['name']} (Wii) download.")
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+        fail(f"no '{g['mod']}/pf' folder in {pick}. Pick the {g['name']} Wii download.")
     if src.resolve() != dest.resolve():
-        step(f"Copying {g['name']} files (this can take a minute)")
         shutil.rmtree(dest, ignore_errors=True)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dest)
+        if tmp:  # our own unpack: move instead of copy
+            src.rename(dest)
+            shutil.rmtree(tmp, ignore_errors=True)
+        else:
+            step(f"Copying {g['name']} files (this can take a minute)")
+            shutil.copytree(src, dest)
+    progress(PHASE["mod"][1])
     step(f"Checking {g['name']} against known hashes")
     if not mod_ok(game, verbose=True):
         fail(f"These files are not {g['name']}. Only that exact release works.")
@@ -243,11 +328,11 @@ def default_jobs():
         return max(1, cores // 2)
 
 
-def cmake_build(src, build, extra, env, jobs, target, log):
+def cmake_build(src, build, extra, env, jobs, target, log, phase):
     run(["cmake", "-S", src, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
          "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl", *extra], env=env, log=log)
     run(["cmake", "--build", build, "--config", "Release", "--target", target, "--", f"-j{jobs}"], env=env,
-        log=log.with_suffix(".build.log"))
+        log=log.with_suffix(".build.log"), phase=phase)
 
 
 # ---------------------------------------------------------------- pipeline
@@ -305,17 +390,21 @@ def build(game, wbfs, mod, jobs):
     jobs = jobs or default_jobs()
     if not RECOMP_EXE.exists():
         step("Building the recompiler (1-2 min)")
-        cmake_build(ROOT / "recomp", ROOT / "recomp" / "build", [], env, jobs, "XenonRecomp", logs / "recomp.log")
+        cmake_build(ROOT / "recomp", ROOT / "recomp" / "build", [], env, jobs, "XenonRecomp", logs / "recomp.log",
+                    "recompiler")
     step("Linking the game modules (prelink, 1-2 min)")
     prelink(game)
+    progress(PHASE["prelink"][1])
     step("Translating PowerPC code to C++ (XenonRecomp)")
     cfg = {"brawl": "brawl_config.toml", "pplus": "pplus_config.toml", "rex": "rex_config.toml"}[game]
     gen = ROOT / {"brawl": "generated", "pplus": "generated_pplus", "rex": "generated_rex"}[game]
     shutil.rmtree(gen, ignore_errors=True)
     gen.mkdir()
-    run([RECOMP_EXE, ROOT / "config" / cfg, ROOT / "recomp/XenonUtils/ppc_context.h"], log=logs / f"recomp_{game}.log")
+    run([RECOMP_EXE, ROOT / "config" / cfg, ROOT / "recomp/XenonUtils/ppc_context.h"], log=logs / f"recomp_{game}.log",
+        phase="recomp")
     step(f"Compiling (10-40 min, {jobs} jobs; the PC will be busy)")
-    cmake_build(ROOT / "runtime", ROOT / "runtime" / g["build"], g["cmake"], env, jobs, "projectm", logs / f"runtime_{game}.log")
+    cmake_build(ROOT / "runtime", ROOT / "runtime" / g["build"], g["cmake"], env, jobs, "projectm",
+                logs / f"runtime_{game}.log", "compile")
     exe = ROOT / "runtime" / g["build"] / "projectm.exe"
     if not exe.exists():
         fail("build finished without projectm.exe")

@@ -103,7 +103,35 @@ namespace
         HANDLE proc = nullptr;
 #endif
         double nextPoll = 0;
+        int pct = 0;             // overall percent ("%% n" lines)
+        double startTime = 0;    // seconds (SDL_GetTicks) when the build started
+        double compileStart = 0; // when pct first reached the compile phase (27), for the time estimate
     } setup;
+
+    double Now() { return SDL_GetTicks() / 1000.0; }
+
+    std::string Minutes(double s)
+    {
+        int m = int(s / 60 + 0.5);
+        return m < 1 ? "under a minute" : m == 1 ? "about 1 minute" : "about " + std::to_string(m) + " minutes";
+    }
+
+    // "12:34 elapsed - about 9 minutes left" (estimate from the compile rate, the long part).
+    std::string BuildTimes()
+    {
+        double t = Now() - setup.startTime;
+        char el[32];
+        std::snprintf(el, sizeof(el), "%d:%02d elapsed", int(t) / 60, int(t) % 60);
+        std::string s = el;
+        if (setup.compileStart > 0 && setup.pct >= 31)
+        {
+            double rate = (Now() - setup.compileStart) / (setup.pct - 27);
+            s += "  \xC2\xB7  " + Minutes(rate * (100 - setup.pct)) + " left";
+        }
+        else if (setup.pct < 100)
+            s += "  \xC2\xB7  estimating time left...";
+        return s;
+    }
 
     void SDLCALL OnPicked(void*, const char* const* files, int)
     {
@@ -113,17 +141,31 @@ namespace
         SDL_UnlockMutex(setup.lock);
     }
 
+    void OpenDialog(SDL_Window* w, const SDL_DialogFileFilter* filters, int n, const std::string& title)
+    {
+        SDL_PropertiesID p = SDL_CreateProperties();
+        SDL_SetPointerProperty(p, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, w);
+        SDL_SetPointerProperty(p, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, (void*)filters);
+        SDL_SetNumberProperty(p, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, n);
+        SDL_SetStringProperty(p, SDL_PROP_FILE_DIALOG_TITLE_STRING, title.c_str());
+        SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFILE, OnPicked, nullptr, p);
+        SDL_DestroyProperties(p);
+    }
+
     void PickDisc(SDL_Window* w)
     {
         static const SDL_DialogFileFilter filters[] = { { "Wii disc image (.wbfs, .iso)", "wbfs;iso;rvz;gcz" }, { "All files", "*" } };
         setup.step = 1;
-        SDL_ShowOpenFileDialog(OnPicked, nullptr, w, filters, 2, nullptr, false);
+        OpenDialog(w, filters, 2, "Pick your Super Smash Bros. Brawl (USA) disc image");
     }
 
+    // The mod's download as it comes (.zip/.rar/.7z), or any file inside an already extracted copy.
     void PickMod(SDL_Window* w)
     {
+        static const SDL_DialogFileFilter filters[] = { { "Mod download (.zip, .rar, .7z)", "zip;rar;7z" },
+                                                        { "Any file in the extracted folder", "*" } };
         setup.step = 2;
-        SDL_ShowOpenFolderDialog(OnPicked, nullptr, w, nullptr, false);
+        OpenDialog(w, filters, 2, std::string("Pick ") + kVersions[setup.index].dataLabel + " (.zip/.rar/.7z, or any file in its folder)");
     }
 
     bool StartBuild(std::string& err)
@@ -159,6 +201,9 @@ namespace
         setup.proc = pi.hProcess;
         setup.step = 3;
         setup.progress = "Starting...";
+        setup.pct = 0;
+        setup.startTime = Now();
+        setup.compileStart = 0;
         return true;
 #else
         err = "Set up is Windows only for now.";
@@ -175,6 +220,12 @@ namespace
         {
             if (line.rfind("## ", 0) == 0)
                 setup.progress = line.substr(3);
+            else if (line.rfind("%% ", 0) == 0)
+            {
+                setup.pct = std::atoi(line.c_str() + 3);
+                if (setup.pct >= 27 && setup.compileStart == 0)
+                    setup.compileStart = Now();
+            }
             else if (line.rfind("ERROR: ", 0) == 0)
                 setup.error = line.substr(7);
         }
@@ -750,7 +801,24 @@ int main(int argc, char** argv)
             dl->AddText(fonts.body, fonts.body->FontSize, ImVec2(tx, ty), IM_COL32(178, 184, 200, 255), state == 0 ? v.desc : missing.c_str());
 
             // status pill
-            const char* label = kStatusLabel[state];
+            std::string pillText = state == 2 && setup.step == 3 ? "SETTING UP  " + std::to_string(setup.pct) + "%" : kStatusLabel[state];
+            const char* label = pillText.c_str();
+            if (state == 2 && setup.step == 3)
+            {
+                // Progress bar along the card bottom + time line, accent fill with a moving sheen.
+                const float bx0 = tx, bx1 = b.x - 18 * scale, by0 = b.y - 22 * scale, by1 = by0 + 7 * scale;
+                const float f = std::clamp(setup.pct / 100.f, 0.f, 1.f), fx = bx0 + (bx1 - bx0) * f;
+                dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), IM_COL32(255, 255, 255, 26), 4 * scale);
+                if (f > 0)
+                {
+                    dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(fx, by1), Col(ac, 0.95f), 4 * scale);
+                    float sh = bx0 + (fx - bx0) * SDL_fmodf(time * 0.6f, 1.f);
+                    dl->AddRectFilledMultiColor(ImVec2(std::max(bx0, sh - 40 * scale), by0), ImVec2(std::min(fx, sh + 40 * scale), by1),
+                        IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255, 90), IM_COL32(255, 255, 255, 90), IM_COL32(255, 255, 255, 0));
+                }
+                std::string times = BuildTimes();
+                dl->AddText(fonts.small, fonts.small->FontSize, ImVec2(bx0, by0 - fonts.small->FontSize - 4 * scale), IM_COL32(150, 156, 172, 255), times.c_str());
+            }
             ImVec2 ts = fonts.small->CalcTextSizeA(fonts.small->FontSize, FLT_MAX, 0, label);
             ImVec2 pb(b.x - 18 * scale, a.y + 18 * scale), pa(pb.x - ts.x - 20 * scale, pb.y);
             pb.y += ts.y + 8 * scale;

@@ -1,4 +1,4 @@
-; Project Nexus installer (Inno Setup 6). Build: python -I tools/package.py, then
+﻿; Project Nexus installer (Inno Setup 6). Build: python -I tools/package.py, then
 ;   iscc installer\nexus.iss   ->  dist\ProjectNexus-Setup-<ver>.exe
 ; Ships only Project Nexus code + licensed third-party parts (tools/package.py allowlist). The games are
 ; built on the player's PC from their own disc image / mod download by the launcher's SET UP button.
@@ -15,7 +15,6 @@ DefaultGroupName=Project Nexus
 DisableProgramGroupPage=yes
 ; Per-user install: the launcher builds games into the install folder, so it must stay writable.
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
@@ -24,12 +23,23 @@ SetupIconFile=..\runtime\res\icon.ico
 UninstallDisplayIcon={app}\runtime\build\launcher.exe
 Compression=lzma2/max
 SolidCompression=yes
-WizardStyle=modern
+; Dark wizard (Inno 6.7+) with art from installer/art (python tools/gen_installer_art.py).
+WizardStyle=modern dark
+WizardImageFile=art\side_100.png,art\side_125.png,art\side_150.png,art\side_200.png
+WizardSmallImageFile=art\small_100.png,art\small_125.png,art\small_150.png,art\small_200.png
+WizardImageBackColor=#0e0f16
+DisableWelcomePage=no
+WizardBackColor=#0e0f16
+WizardSizePercent=110
 ; Each built game needs several GB (generated C++ + objects); see the Ready page text.
 ExtraDiskSpaceRequired=8589934592
 
 [Messages]
+WelcomeLabel1=Welcome to Project Nexus
+WelcomeLabel2=Super Smash Bros. Brawl, natively recompiled for Windows, with Project+ and REX built in.%n%n• Native PC port: no emulator, any controller or keyboard%n• Online play with rollback netcode and spectating (Steam)%n• Your game, your files: nothing from the disc is included. Project Nexus builds the game on this PC from your own copy.%n%nSetup takes about a minute. Then press SET UP in Project Nexus.
 ReadyLabel2a=Setup will install Project Nexus.%n%nNo game files are included. After setup, open Project Nexus and press SET UP: it asks for your own Super Smash Bros. Brawl (USA) disc image (and your Project+ or REX download for those), then builds the game on this PC (10-40 minutes; about 7 GB for the extracted Brawl files plus 1-2 GB per game).
+FinishedHeadingLabel=Project Nexus is installed
+FinishedLabel=Open Project Nexus, pick a game and press SET UP.%n%nYou need: your Super Smash Bros. Brawl (USA) .wbfs or .iso, and for Project+ / REX their Wii download (.zip/.rar/.7z is fine).
 
 [Tasks]
 Name: buildtools; Description: "Install the build tools (Microsoft C++ Build Tools + LLVM, free, about 3 GB download; needed to set up a game; skips what is already installed)"
