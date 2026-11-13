@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -58,12 +59,12 @@ bool Startup()
     return true;
 }
 
-bool RecvAll(void* p, size_t n)
+bool RecvAll(Socket sock, void* p, size_t n)
 {
     auto* b = static_cast<char*>(p);
     while (n)
     {
-        const int got = recv(g_sock, b, int(n), 0);
+        const int got = recv(sock, b, int(n), 0);
         if (got <= 0)
             return false;
         b += got;
@@ -72,18 +73,49 @@ bool RecvAll(void* p, size_t n)
     return true;
 }
 
+// One framed message from `sock` (false when the connection closed).
+bool RecvMessage(Socket sock, Message& m)
+{
+    uint8_t head[5];
+    if (!RecvAll(sock, head, 5))
+        return false;
+    const uint32_t size = uint32_t(head[0]) | (uint32_t(head[1]) << 8) | (uint32_t(head[2]) << 16) | (uint32_t(head[3]) << 24);
+    if (size == 0)
+        return false;
+    m.type = head[4];
+    m.data.resize(size - 1);
+    return size == 1 || RecvAll(sock, m.data.data(), m.data.size());
+}
+
+std::vector<char> Framed(uint8_t type, const void* data, size_t size)
+{
+    const uint32_t n = uint32_t(size + 1);
+    std::vector<char> buf(5 + size);
+    buf[0] = char(n), buf[1] = char(n >> 8), buf[2] = char(n >> 16), buf[3] = char(n >> 24), buf[4] = char(type);
+    if (size)
+        std::memcpy(buf.data() + 5, data, size);
+    return buf;
+}
+
+bool SendAll(Socket sock, const char* p, size_t left)
+{
+    while (left)
+    {
+        const int sent = send(sock, p, int(left), 0);
+        if (sent <= 0)
+            return false;
+        p += sent;
+        left -= size_t(sent);
+    }
+    return true;
+}
+
 void Reader()
 {
     for (;;)
     {
-        uint8_t head[5];
-        if (!RecvAll(head, 5))
-            break;
-        const uint32_t size = uint32_t(head[0]) | (uint32_t(head[1]) << 8) | (uint32_t(head[2]) << 16) | (uint32_t(head[3]) << 24);
         Message m;
-        m.type = head[4];
-        m.data.resize(size - 1);
-        if (size > 1 && !RecvAll(m.data.data(), m.data.size()))
+        if (!RecvMessage(g_sock, m))
             break;
         {
             std::lock_guard<std::mutex> l(g_lock);
@@ -184,23 +216,9 @@ bool Send(uint8_t type, const void* data, size_t size)
 {
     if (!g_connected)
         return false;
-    const uint32_t n = uint32_t(size + 1);
-    std::vector<char> buf(5 + size);
-    buf[0] = char(n), buf[1] = char(n >> 8), buf[2] = char(n >> 16), buf[3] = char(n >> 24), buf[4] = char(type);
-    if (size)
-        std::memcpy(buf.data() + 5, data, size);
+    const std::vector<char> buf = Framed(type, data, size);
     std::lock_guard<std::mutex> l(g_sendLock);
-    const char* p = buf.data();
-    size_t left = buf.size();
-    while (left)
-    {
-        const int sent = send(g_sock, p, int(left), 0);
-        if (sent <= 0)
-            return false;
-        p += sent;
-        left -= size_t(sent);
-    }
-    return true;
+    return SendAll(g_sock, buf.data(), buf.size());
 }
 
 bool Poll(Message& out)
@@ -241,5 +259,172 @@ void Close()
         CloseSocket(g_sock);
     g_sock = INVALID_SOCKET;
     g_connected = false;
+}
+
+// ---- Spectators (host side) ----
+namespace
+{
+struct Spectator
+{
+    Socket sock = INVALID_SOCKET;
+    std::atomic<bool> up{ true };
+    std::mutex lock;
+    std::condition_variable cv;
+    std::deque<std::vector<char>> out; // framed messages waiting for the writer thread
+};
+std::mutex g_specLock;                           // guards g_specs and g_specEvents
+std::vector<std::shared_ptr<Spectator>> g_specs; // index = spectator id
+std::deque<std::pair<int, Message>> g_specEvents;
+bool g_specServing = false;
+
+void SpecWriter(std::shared_ptr<Spectator> sp)
+{
+    for (;;)
+    {
+        std::vector<char> buf;
+        {
+            std::unique_lock<std::mutex> l(sp->lock);
+            sp->cv.wait(l, [&] { return !sp->out.empty() || !sp->up; });
+            if (!sp->up)
+                return;
+            buf = std::move(sp->out.front());
+            sp->out.pop_front();
+        }
+        if (!SendAll(sp->sock, buf.data(), buf.size()))
+        {
+            sp->up = false;
+            return;
+        }
+    }
+}
+
+void SpecReader(int id, std::shared_ptr<Spectator> sp)
+{
+    for (;;)
+    {
+        Message m;
+        if (!sp->up || !RecvMessage(sp->sock, m))
+            break;
+        std::lock_guard<std::mutex> l(g_specLock);
+        g_specEvents.push_back({ id, std::move(m) });
+    }
+    {
+        std::lock_guard<std::mutex> l(sp->lock);
+        sp->up = false;
+    }
+    sp->cv.notify_all();
+    std::printf("[net] spectator %d disconnected\n", id);
+    std::fflush(stdout);
+}
+
+void SpecAcceptor(Socket l)
+{
+    for (;;)
+    {
+        Socket s = accept(l, nullptr, nullptr);
+        if (s == INVALID_SOCKET)
+            return;
+        int one = 1;
+        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+        auto sp = std::make_shared<Spectator>();
+        sp->sock = s;
+        int id;
+        {
+            std::lock_guard<std::mutex> g(g_specLock);
+            id = int(g_specs.size());
+            g_specs.push_back(sp);
+            g_specEvents.push_back({ id, Message{} }); // type 0: connected
+        }
+        std::thread(SpecWriter, sp).detach();
+        std::thread(SpecReader, id, sp).detach();
+        std::printf("[net] spectator %d connected\n", id);
+        std::fflush(stdout);
+    }
+}
+
+std::shared_ptr<Spectator> SpecGet(int id)
+{
+    std::lock_guard<std::mutex> l(g_specLock);
+    return id >= 0 && size_t(id) < g_specs.size() ? g_specs[size_t(id)] : nullptr;
+}
+
+void SpecQueue(const std::shared_ptr<Spectator>& sp, const std::vector<char>& buf)
+{
+    {
+        std::lock_guard<std::mutex> l(sp->lock);
+        if (!sp->up)
+            return;
+        sp->out.push_back(buf);
+    }
+    sp->cv.notify_one();
+}
+} // namespace
+
+void SpecServe(uint16_t port)
+{
+    if (g_specServing || !Startup())
+        return;
+    Socket l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (l == INVALID_SOCKET)
+        return;
+    int one = 1;
+    setsockopt(l, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(l, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(l, 8) != 0)
+    {
+        std::printf("[net] cannot listen for spectators on port %u\n", port);
+        CloseSocket(l);
+        return;
+    }
+    g_specServing = true;
+    std::thread(SpecAcceptor, l).detach();
+    std::printf("[net] spectators: port %u\n", port);
+    std::fflush(stdout);
+}
+
+bool SpecPoll(int& id, Message& out)
+{
+    std::lock_guard<std::mutex> l(g_specLock);
+    if (g_specEvents.empty())
+        return false;
+    id = g_specEvents.front().first;
+    out = std::move(g_specEvents.front().second);
+    g_specEvents.pop_front();
+    return true;
+}
+
+void SpecSend(int id, uint8_t type, const void* data, size_t size)
+{
+    if (auto sp = SpecGet(id); sp && sp->up)
+        SpecQueue(sp, Framed(type, data, size));
+}
+
+void SpecSendAll(uint8_t type, const void* data, size_t size)
+{
+    std::vector<std::shared_ptr<Spectator>> all;
+    {
+        std::lock_guard<std::mutex> l(g_specLock);
+        all = g_specs;
+    }
+    const std::vector<char> buf = Framed(type, data, size);
+    for (auto& sp : all)
+        if (sp->up)
+            SpecQueue(sp, buf);
+}
+
+void SpecDrop(int id)
+{
+    if (auto sp = SpecGet(id))
+    {
+        {
+            std::lock_guard<std::mutex> l(sp->lock);
+            sp->up = false;
+        }
+        sp->cv.notify_all();
+        CloseSocket(sp->sock); // ends the reader
+    }
 }
 } // namespace net

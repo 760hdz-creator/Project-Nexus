@@ -22,4 +22,12 @@ bool Poll(Message& out);                            // next received message, if
 bool Wait(Message& out, int timeoutMs);             // blocks until one arrives (false on timeout/close)
 bool Connected();
 void Close();
+
+// Host side of spectating: a second listen port, any number of spectators. Never blocks the game thread:
+// each spectator has its own send queue and writer thread; a dead one is dropped.
+void SpecServe(uint16_t port);                       // start accepting (idempotent)
+bool SpecPoll(int& id, Message& out);                // next event: type 0 = spectator `id` connected, else its message
+void SpecSend(int id, uint8_t type, const void* data, size_t size); // queued; no-op for a dropped spectator
+void SpecSendAll(uint8_t type, const void* data, size_t size);      // to every connected spectator
+void SpecDrop(int id);
 } // namespace net

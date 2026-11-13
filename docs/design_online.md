@@ -253,3 +253,28 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   counter step. The handle-id words (kSoundIdWords) stay excluded; PM_RB_SOUND_EXCL=0 drops them (diagnostic).
 - Net gate (lag 100, delay 0): REX 3/3 in sync (1 healed single diff at 1560), P+ 23/0, vanilla 36/0.
 - Real fix: Sound heap + AX voice state in the set and audio frame-locked (the full sound step).
+
+## Spectating (2026-11-12, loopback; Steam path not done)
+- `PM_NET=spectate` (PM_NET_ADDR, PM_NET_SPEC_PORT, default PM_NET_PORT + 10 = 28110). The host listens for
+  spectators from its MatchSetup on (net::SpecServe: acceptor thread, per-spectator reader + writer thread and
+  send queue, so a slow or dead spectator never blocks the players' game thread).
+- A spectator gets the match head (MSG_MELEE) when it connects (or once the host has it), loads the match like
+  the joiner, and at its own barrier sends its page hashes. The host answers from its stored session START
+  state (taken in Begin before frame 0: start-sync pages, registers, time base, retrace count, locked cache),
+  not from its live state: the start sync is only proven between instances at the same point after the same
+  load (live state can point into Sound/Thread allocations made later). Then it streams the confirmed input
+  log from frame 0 (MSG_SPEC_INPUT: frame, port 1 pad, port 2 pad; an entry is logged once both inputs are
+  final). A late spectator simply watches from the start, further behind.
+- The spectator never predicts or rolls back: each frame start waits (presenting) for that frame's entry.
+  Frame 0 has no BeforeFrame, so Begin fetches its entry (missing it let the script pad leak in: desync from
+  frame 1). Host, joiner and spectator write the PADRead status through one function (WritePads).
+- Gate: the spectator sends each checkpoint hash at once (its frames are final); the host compares it with its
+  final hash: "[net] spectator <id> frame N in sync" / "spectator <id> DESYNC".
+- Test: `SPEC=1 sh tools/net_test.sh` (SPEC_DELAY=<s> late start, SPEC_BACKEND default null). Results: vanilla
+  null 37/37, vulkan 36/36 + 37/37, SPEC_DELAY=20 with PM_NET_LAG=100 28/28 (rest after the host exited), P+
+  lag 23/23 x2, REX lag 16/16. No player-side regressions (host/joiner 0 DESYNC in all runs).
+- Open: Steam spectators (pm_net is a one-peer pipe: the host relay needs a spectator role that opens one
+  game TCP per Steam spectator to 28110), lobby UI join-as-spectator (session::Arm(3)), a real spectator
+  still walks through the CSS to reach scMelee (auto-nav gets it to the CSS only), a spectator arriving after
+  the host's session ended gets nothing, no catch-up (a late spectator stays behind by its join time).
+

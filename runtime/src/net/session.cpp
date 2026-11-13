@@ -10,6 +10,14 @@
 // prediction (the last one received); a late input that differs from its prediction rewinds to that frame and
 // re-simulates (rollback.cpp). Every 120 frames the set's hash is taken at the frame's start (again when a
 // rollback re-simulates it) and exchanged once that frame is final ("[net] DESYNC" when two checkpoints in a row differ). The session ends when scMelee ends.
+//
+// Spectators (PM_NET=spectate, PM_NET_ADDR, PM_NET_SPEC_PORT default PM_NET_PORT + 10): they connect to the
+// host's spectator port, get the match rules (MSG_MELEE) when they connect, load the match, and at their own
+// barrier get the host's stored session start state (frame 0: page diff against their hashes, registers, time
+// base, locked cache) plus the confirmed input log (both ports, every frame since 0). They run the same frames
+// a little behind, never predict or roll back, and send their checkpoint hashes to the host, which compares
+// them with its final ones ("[net] spectator <id> frame N in sync" / "spectator <id> DESYNC"). The host never
+// blocks on a spectator (net::Spec* queue sends on writer threads).
 #include "ppc_recomp_shared.h"
 #include "transport.h"
 #include "../memory.h"
@@ -46,14 +54,15 @@ uint64_t SetHash();
 
 namespace session
 {
+bool WaitPresenting(net::Message& m, int timeoutMs);
 namespace
 {
-enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6 };
+enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7 };
 constexpr int kMaxAhead = 8;        // frames the local side may run past the last remote input
 uint32_t g_checkEvery = 120;     // PM_NET_CHECK_EVERY
 using Pad = std::array<uint8_t, 12>;
 
-int g_mode = 0;                     // 0 off, 1 host, 2 join
+int g_mode = 0;                     // 0 off, 1 host, 2 join, 3 spectate
 int g_delay = 2;
 int64_t g_startReads = 120;
 bool g_running = false, g_ended = false;
@@ -66,6 +75,29 @@ std::map<uint32_t, std::vector<uint8_t>> g_snaps; // PM_NET_DUMP: raw set (guest
 uint32_t g_rollbacks = 0, g_rolledFrames = 0, g_stalls = 0;
 uint32_t g_meleeVisit = 0;          // the scMelee visit MatchSetup ran on: the session runs in that one
 bool g_lastDiffered = false;             // the previous checkpoint differed (CompareChecks)
+
+// Host: what spectators get. The session start state (taken in Begin, before frame 0 runs), the match rules
+// (MatchSetup) and the confirmed input log (frame f = g_log[f]: port 1, port 2).
+struct StartState
+{
+    bool ready = false;
+    uint64_t tb = 0;
+    uint32_t retrace = 0;
+    PPCContext ctx{};
+    std::map<uint32_t, uint64_t> hashes;    // set page -> hash (start sync set)
+    std::map<uint32_t, std::vector<uint8_t>> pages;
+    std::vector<uint8_t> lc;                // locked cache
+};
+StartState g_start;
+std::vector<uint8_t> g_head;                // gmGlobalModeMelee head after MatchSetup
+std::vector<std::pair<std::array<uint8_t, 12>, std::array<uint8_t, 12>>> g_log;
+std::map<int, size_t> g_specLive;           // spectator id -> log entries sent
+std::vector<int> g_specWaitHead;            // connected before MatchSetup
+std::map<int, std::vector<uint8_t>> g_specHashes; // MSG_HASHES received before the start state existed
+std::map<uint32_t, uint64_t> g_finalChecks; // host: final checkpoint hashes (spectator compare)
+std::map<std::pair<int, uint32_t>, uint64_t> g_specChecks; // spectator checkpoint hashes not compared yet
+// Spectator: inputs per frame (port 1, port 2).
+std::map<uint32_t, std::pair<std::array<uint8_t, 12>, std::array<uint8_t, 12>>> g_spec;
 
 Pad Neutral()
 {
@@ -84,7 +116,7 @@ void Config()
         return;
     done = true;
     const char* m = std::getenv("PM_NET");
-    g_mode = !m ? 0 : !std::strcmp(m, "host") ? 1 : !std::strcmp(m, "join") ? 2 : 0;
+    g_mode = !m ? 0 : !std::strcmp(m, "host") ? 1 : !std::strcmp(m, "join") ? 2 : !std::strcmp(m, "spectate") ? 3 : 0;
     if (const char* e = std::getenv("PM_NET_DELAY"))
         g_delay = std::clamp(std::atoi(e), 0, 6);
     if (const char* e = std::getenv("PM_NET_CHECK_EVERY"))
@@ -97,6 +129,26 @@ uint16_t Port()
 {
     const char* e = std::getenv("PM_NET_PORT");
     return uint16_t(e ? std::atoi(e) : 28100);
+}
+
+uint16_t SpecPort()
+{
+    const char* e = std::getenv("PM_NET_SPEC_PORT");
+    return uint16_t(e ? std::atoi(e) : Port() + 10);
+}
+
+const char* PeerAddr() { return std::getenv("PM_NET_ADDR") ? std::getenv("PM_NET_ADDR") : "127.0.0.1"; }
+
+// The session's PADRead result: port 1 and 2 from the session, ports 3-4 unplugged. Host, joiner and spectator
+// all write it through here so the bytes match exactly.
+void WritePads(uint8_t* base, uint32_t status, const Pad& p1, const Pad& p2)
+{
+    mem::MarkDirty(status, 48);
+    std::memset(base + status, 0, 48);
+    std::memcpy(base + status, p1.data(), 12);
+    std::memcpy(base + status + 12, p2.data(), 12);
+    for (int port = 2; port < 4; ++port)
+        base[status + 12 * port + 10] = 0xFF; // PAD_ERR_NO_CONTROLLER
 }
 
 template <class T> void Put(std::vector<uint8_t>& b, const T& v)
@@ -206,11 +258,12 @@ bool Link()
         gxbridge::PresentIdle();
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
     };
-    const bool ok = g_mode == 1 ? net::Listen(Port(), idle)
-                                : net::Connect(std::getenv("PM_NET_ADDR") ? std::getenv("PM_NET_ADDR") : "127.0.0.1", Port(), idle);
+    const bool ok = g_mode == 1 ? net::Listen(Port(), idle) : net::Connect(PeerAddr(), g_mode == 3 ? SpecPort() : Port(), idle);
     online::SetWaiting(nullptr);
     return ok;
 }
+
+bool SpecBeforeFrame(uint32_t frame);
 
 bool Begin(PPCContext& ctx)
 {
@@ -219,13 +272,14 @@ bool Begin(PPCContext& ctx)
     std::vector<std::pair<uint32_t, uint64_t>> mine;
     rollback::PageHashes(mine, true);
     net::Message m;
-    if (g_mode == 2)
+    if (g_mode == 2 || g_mode == 3)
     {
         std::vector<uint8_t> b;
         for (auto& [g, h] : mine)
             Put(b, g), Put(b, h);
         net::Send(MSG_HASHES, b.data(), b.size());
-        if (!net::Wait(m, 120000) || m.type != MSG_STATE)
+        // A spectator may wait long: the host sends the start state only once its own session started.
+        if (!(g_mode == 3 ? WaitPresenting(m, 600000) : net::Wait(m, 120000)) || m.type != MSG_STATE)
             return false;
         const uint8_t* p = m.data.data();
         const uint64_t tb = Get<uint64_t>(p);
@@ -240,6 +294,8 @@ bool Begin(PPCContext& ctx)
             rollback::ApplyPage(g, p);
             p += 4096;
         }
+        if (g_mode == 3 && size_t(p - m.data.data()) + mem::LOCKED_CACHE_SIZE <= m.data.size())
+            std::memcpy(mem::Host(mem::LOCKED_CACHE), p, mem::LOCKED_CACHE_SIZE);
         timebase::SetBase(tb, 0);
         timebase::SetGuestRetraceCount(retrace);
         std::printf("[net] state from the host: %u pages\n", n);
@@ -273,17 +329,194 @@ bool Begin(PPCContext& ctx)
         net::Send(MSG_STATE, b.data(), b.size());
         timebase::SetBase(tb, 0);
         std::printf("[net] state to the joiner: %zu of %zu pages differ\n", send.size(), mine.size());
+        // Kept for spectators (they start from this frame 0 whenever they arrive).
+        g_start = StartState{};
+        g_start.tb = tb;
+        g_start.retrace = timebase::GuestRetraceCount();
+        g_start.ctx = ctx;
+        for (auto& [g, h] : mine)
+        {
+            g_start.hashes[g] = h;
+            const uint8_t* d = rollback::PageData(g);
+            g_start.pages[g].assign(d, d + 4096);
+        }
+        g_start.lc.assign(mem::Host(mem::LOCKED_CACHE), mem::Host(mem::LOCKED_CACHE) + mem::LOCKED_CACHE_SIZE);
+        g_start.ready = true;
+        g_log.clear();
+        g_finalChecks.clear();
+        g_specLive.clear(); // spectators of an earlier match restart from their next MSG_HASHES
+        g_specChecks.clear();
     }
     rollback::SessionStart();
-    for (int f = 0; f < g_delay; ++f)
-    {
-        g_local[uint32_t(f)] = Neutral();
-        SendInput(uint32_t(f), Neutral());
-    }
+    if (g_mode != 3)
+        for (int f = 0; f < g_delay; ++f)
+        {
+            g_local[uint32_t(f)] = Neutral();
+            SendInput(uint32_t(f), Neutral());
+        }
     g_lastDiffered = false;
-    std::printf("[net] session started (%s, port %d, input delay %d)\n", g_mode == 1 ? "host" : "join", MyPort() + 1, g_delay);
+    // Frame 0 starts right after Begin, without a BeforeFrame: its inputs must be here now.
+    if (g_mode == 3 && !SpecBeforeFrame(0))
+        return false;
+    if (g_mode == 3)
+        std::printf("[net] session started (spectator)\n");
+    else
+        std::printf("[net] session started (%s, port %d, input delay %d)\n", g_mode == 1 ? "host" : "join", MyPort() + 1, g_delay);
     std::fflush(stdout);
     return true;
+}
+// Host: the start state for one spectator (pages that differ from its hashes) and the input log so far.
+void SpecStart(int id, const std::vector<uint8_t>& hashes)
+{
+    std::map<uint32_t, uint64_t> theirs;
+    for (const uint8_t* p = hashes.data(); p + 12 <= hashes.data() + hashes.size();)
+    {
+        const uint32_t g = Get<uint32_t>(p);
+        theirs[g] = Get<uint64_t>(p);
+    }
+    std::vector<uint8_t> b;
+    Put(b, g_start.tb);
+    Put(b, g_start.retrace);
+    b.insert(b.end(), reinterpret_cast<const uint8_t*>(&g_start.ctx), reinterpret_cast<const uint8_t*>(&g_start.ctx) + sizeof(PPCContext));
+    uint32_t n = 0;
+    const size_t at = b.size();
+    Put(b, n);
+    for (auto& [g, h] : g_start.hashes)
+        if (auto t = theirs.find(g); t == theirs.end() || t->second != h)
+        {
+            Put(b, g);
+            b.insert(b.end(), g_start.pages[g].begin(), g_start.pages[g].end());
+            ++n;
+        }
+    std::memcpy(b.data() + at, &n, 4);
+    b.insert(b.end(), g_start.lc.begin(), g_start.lc.end());
+    net::SpecSend(id, MSG_STATE, b.data(), b.size());
+    g_specLive[id] = 0;
+    std::printf("[net] spectator %d: start state %u of %zu pages\n", id, n, g_start.hashes.size());
+    std::fflush(stdout);
+}
+
+void SpecCompare()
+{
+    for (auto it = g_specChecks.begin(); it != g_specChecks.end();)
+    {
+        auto mine = g_finalChecks.find(it->first.second);
+        if (mine == g_finalChecks.end())
+        {
+            ++it;
+            continue;
+        }
+        if (mine->second == it->second)
+            std::printf("[net] spectator %d frame %u in sync\n", it->first.first, it->first.second);
+        else
+            std::printf("[net] spectator %d DESYNC at frame %u (%016llX here, %016llX there)\n", it->first.first,
+                it->first.second, (unsigned long long)mine->second, (unsigned long long)it->second);
+        std::fflush(stdout);
+        it = g_specChecks.erase(it);
+    }
+}
+
+// Host, every frame start (before and during the session): spectator events, start states, new log entries.
+void PumpSpectators()
+{
+    if (g_mode != 1)
+        return;
+    int id;
+    net::Message m;
+    while (net::SpecPoll(id, m))
+    {
+        if (m.type == 0)
+        {
+            if (!g_head.empty())
+                net::SpecSend(id, MSG_MELEE, g_head.data(), g_head.size());
+            else
+                g_specWaitHead.push_back(id);
+        }
+        else if (m.type == MSG_HASHES)
+        {
+            if (g_start.ready)
+                SpecStart(id, m.data);
+            else
+                g_specHashes[id] = std::move(m.data);
+        }
+        else if (m.type == MSG_CHECK && m.data.size() >= 12)
+        {
+            const uint8_t* p = m.data.data();
+            const uint32_t f = Get<uint32_t>(p);
+            g_specChecks[{ id, f }] = Get<uint64_t>(p);
+        }
+    }
+    if (!g_head.empty())
+    {
+        for (int w : g_specWaitHead)
+            net::SpecSend(w, MSG_MELEE, g_head.data(), g_head.size());
+        g_specWaitHead.clear();
+    }
+    if (g_start.ready)
+    {
+        for (auto& [w, h] : g_specHashes)
+            SpecStart(w, h);
+        g_specHashes.clear();
+    }
+    // Confirmed frames (both inputs known) into the log; every live spectator gets what it has not seen.
+    if (g_running)
+        while (int64_t(g_log.size()) <= g_lastRemote && g_local.count(uint32_t(g_log.size())) && g_remote.count(uint32_t(g_log.size())))
+        {
+            const uint32_t f = uint32_t(g_log.size());
+            g_log.push_back({ g_local[f], g_remote[f] });
+        }
+    for (auto& [w, sent] : g_specLive)
+        if (sent < g_log.size())
+        {
+            std::vector<uint8_t> b;
+            for (; sent < g_log.size(); ++sent)
+            {
+                Put(b, uint32_t(sent));
+                b.insert(b.end(), g_log[sent].first.begin(), g_log[sent].first.end());
+                b.insert(b.end(), g_log[sent].second.begin(), g_log[sent].second.end());
+            }
+            net::SpecSend(w, MSG_SPEC_INPUT, b.data(), b.size());
+        }
+    SpecCompare();
+}
+
+// Spectator: received input log entries into g_spec.
+void SpecInputs(const net::Message& m)
+{
+    if (m.type != MSG_SPEC_INPUT)
+        return;
+    for (const uint8_t* p = m.data.data(); p + 28 <= m.data.data() + m.data.size();)
+    {
+        const uint32_t f = Get<uint32_t>(p);
+        auto& e = g_spec[f];
+        std::memcpy(e.first.data(), p, 12);
+        std::memcpy(e.second.data(), p + 12, 12);
+        p += 24;
+    }
+}
+
+// Spectator frame start: wait (presenting) until this frame's inputs are in; false when they never come.
+bool SpecBeforeFrame(uint32_t frame)
+{
+    net::Message m;
+    while (net::Poll(m))
+        SpecInputs(m);
+    if (!g_spec.count(frame))
+    {
+        online::SetWaiting("Waiting for the players...");
+        while (!g_spec.count(frame))
+        {
+            if (net::Wait(m, 16))
+                SpecInputs(m);
+            else if (!net::Connected())
+                break;
+            else
+                gxbridge::PresentIdle();
+        }
+        online::SetWaiting(nullptr);
+    }
+    g_spec.erase(g_spec.begin(), g_spec.lower_bound(frame > 8 ? frame - 8 : 0));
+    return g_spec.count(frame) != 0;
 }
 } // namespace
 
@@ -331,6 +564,11 @@ void MatchSetup()
     if (g_mode == 0 || g_ended || g_running)
         return;
     constexpr uint32_t kRecords = 0x98, kRecord = 0x5C, kHead = kRecords + 4 * kRecord;
+    if (g_mode == 1)
+    {
+        net::SpecServe(SpecPort());
+        g_head.clear();
+    }
     const uint32_t gg = mem::Read32(0x805A00E0), melee = gg ? mem::Read32(gg + 8) : 0;
     if (!melee || !Link())
     {
@@ -339,7 +577,18 @@ void MatchSetup()
     }
     const uint32_t sel = mem::Read32(gg + 0x10); // gmSelCharData: copy of the records at +0xB8
     net::Message m;
-    if (g_mode == 2)
+    if (g_mode == 3)
+    {
+        if (!WaitPresenting(m, 600000) || m.type != MSG_MELEE || m.data.size() != kHead)
+        {
+            std::printf("[net] match setup: no rules from the host (spectator, offline match)\n");
+            g_ended = true;
+            return;
+        }
+        std::memcpy(mem::Host(melee), m.data.data(), kHead);
+        mem::MarkDirty(melee, kHead);
+    }
+    else if (g_mode == 2)
     {
         net::Send(MSG_PICK, mem::Host(melee + kRecords), kRecord);
         if (!WaitPresenting(m, 300000) || m.type != MSG_MELEE || m.data.size() != kHead)
@@ -365,6 +614,9 @@ void MatchSetup()
         r[1] = 0; // human
         mem::MarkDirty(melee, kHead);
         net::Send(MSG_MELEE, mem::Host(melee), kHead);
+        g_head.assign(mem::Host(melee), mem::Host(melee) + kHead);
+        g_start.ready = false;
+        PumpSpectators(); // spectators that connected earlier get the rules now
     }
     if (sel)
     {
@@ -381,6 +633,7 @@ void MatchSetup()
 // Main loop frame start before the session runs: true once the barrier is passed and the state synced.
 bool TryBegin(PPCContext& ctx)
 {
+    PumpSpectators();
     if (g_running || g_ended || !g_meleeVisit || PmReadsInScene("scMelee", g_meleeVisit) < g_startReads)
         return false;
     g_running = Begin(ctx);
@@ -397,7 +650,7 @@ int64_t BeforeFrame(uint32_t frame)
 {
     if (!g_running)
         return -1;
-    if (PmReadsInScene("scMelee", g_meleeVisit) < 0 || !net::Connected())
+    if (PmReadsInScene("scMelee", g_meleeVisit) < 0 || (g_mode == 3 ? !SpecBeforeFrame(frame) : !net::Connected()))
     {
         std::printf("[net] session ended at frame %u (rollbacks %u, re-simulated frames %u, stalls %u)\n", frame,
             g_rollbacks, g_rolledFrames, g_stalls);
@@ -405,8 +658,11 @@ int64_t BeforeFrame(uint32_t frame)
         g_running = false;
         g_ended = true;
         rollback::SessionStop();
+        PumpSpectators();
         return -1;
     }
+    if (g_mode == 3)
+        return -1; // spectator: confirmed inputs only, never a rollback
     uint32_t wrong = UINT32_MAX;
     net::Message m;
     while (net::Poll(m))
@@ -442,11 +698,13 @@ int64_t BeforeFrame(uint32_t frame)
         if (g_lastRemote < int64_t(it->first) - 1 || (target >= 0 && uint32_t(target) < it->first))
             break;
         g_myChecks[it->first] = it->second;
+        g_finalChecks[it->first] = it->second;
         std::vector<uint8_t> b;
         Put(b, it->first), Put(b, it->second);
         net::Send(MSG_CHECK, b.data(), b.size());
         it = g_pending.erase(it);
     }
+    PumpSpectators();
     if (frame % 600 == 0)
         std::printf("[net] frame %u: newest remote input %lld\n", frame, (long long)g_lastRemote);
     // Forget what no rewind can reach any more.
@@ -463,6 +721,14 @@ void OnPads(uint8_t* base, uint32_t status, uint32_t frame)
 {
     if (!g_running)
         return;
+    if (g_mode == 3)
+    {
+        auto it = g_spec.find(frame);
+        if (it == g_spec.end())
+            std::printf("[net] spectator: no input for frame %u\n", frame);
+        WritePads(base, status, it != g_spec.end() ? it->second.first : Neutral(), it != g_spec.end() ? it->second.second : Neutral());
+        return;
+    }
     Pad local;
     std::memcpy(local.data(), base + status, 12);
     local[10] = 0; // connected
@@ -475,12 +741,7 @@ void OnPads(uint8_t* base, uint32_t status, uint32_t frame)
     const Pad mine = g_local.count(frame) ? g_local[frame] : Neutral();
     const Pad other = g_remote.count(frame) ? g_remote[frame] : Predict(frame);
     g_used[frame] = other;
-    mem::MarkDirty(status, 48);
-    std::memset(base + status, 0, 48);
-    std::memcpy(base + status + 12 * MyPort(), mine.data(), 12);
-    std::memcpy(base + status + 12 * OtherPort(), other.data(), 12);
-    for (int port = 2; port < 4; ++port)
-        base[status + 12 * port + 10] = 0xFF; // PAD_ERR_NO_CONTROLLER
+    WritePads(base, status, MyPort() == 0 ? mine : other, MyPort() == 0 ? other : mine);
     static const bool log = std::getenv("PM_NET_PADLOG") != nullptr;
     if (log && frame < 400)
     {
@@ -544,7 +805,14 @@ void AtFrameStart(uint32_t frame)
                     std::fclose(f);
                 }
         }
-        g_pending[frame] = h;
+        if (g_mode == 3)
+        {
+            std::vector<uint8_t> b;
+            Put(b, frame), Put(b, h);
+            net::Send(MSG_CHECK, b.data(), b.size());
+        }
+        else
+            g_pending[frame] = h;
     }
 }
 

@@ -7,6 +7,9 @@
 # the path a Steam session takes with the peer link swapped. Relay logs: regress_out/relay_host.log, relay_join.log
 # BUILD=build_pplus|build_rex: that runtime, scripts tools/regress/net_<pplus|rex>_<host|join>.script (pm_net
 # always from runtime/build).
+# SPEC=1: a third instance spectates (PM_NET=spectate on the host's port 28110, the joiner's CSS script), started
+# SPEC_DELAY seconds after the joiner (default 0), backend SPEC_BACKEND (default null). Log: regress_out/net_spec.log;
+# the host log has the spectator's checkpoint compares ("spectator 0 frame N in sync").
 cd "$(dirname "$0")/.." || exit 1
 secs=${1:-110}; [ $# -gt 0 ] && shift
 mkdir -p regress_out
@@ -26,11 +29,18 @@ fi
 env $common "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_host} PM_NET=host PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}host.script)" runtime/$build/projectm.exe > regress_out/net_host.log 2>&1 &
 hostpid=$!
 sleep ${JOIN_DELAY:-2} # JOIN_DELAY=<s>: the joiner arrives that much later (host waits at its scMelee)
+specpid=
+if [ -n "$SPEC" ]; then
+    (sleep ${SPEC_DELAY:-0}; env $jcommon PM_WATCHDOG=$((secs + ${SPEC_DELAY:-0})) "$@" PM_NET=spectate PM_GFX_BACKEND=${SPEC_BACKEND:-null} PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}join.script)" runtime/$build/projectm.exe > regress_out/net_spec.log 2>&1) &
+    specpid=$!
+fi
 env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_join} PM_NET=join PM_NET_PORT=$joinport PM_GFX_BACKEND=${JOIN_BACKEND:-vulkan} PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}join.script)" runtime/$build/projectm.exe > regress_out/net_join.log 2>&1
 wait $hostpid
+[ -n "$specpid" ] && wait $specpid
 [ -n "$RELAY" ] && taskkill //F //IM pm_net.exe > /dev/null 2>&1
-for s in host join; do
-    echo "== $s: $(grep -ac 'in sync' regress_out/net_$s.log) in sync, $(grep -ac DESYNC regress_out/net_$s.log) desync, $(grep -ac "checkpoint differs" regress_out/net_$s.log) single differing"
+for s in host join ${SPEC:+spec}; do
+    echo "== $s: $(grep -ac '^\[net\] frame [0-9]* in sync' regress_out/net_$s.log) in sync, $(grep -ac DESYNC regress_out/net_$s.log) desync, $(grep -ac "checkpoint differs" regress_out/net_$s.log) single differing"
     grep -a '^\[net\] \(state\|session\)\|^\*\*\* ' regress_out/net_$s.log
-    grep -a 'in sync' regress_out/net_$s.log | tail -1
+    grep -a '^\[net\] frame [0-9]* in sync' regress_out/net_$s.log | tail -1
 done
+[ -n "$SPEC" ] && echo "== spectator compares on the host: $(grep -ac 'spectator [0-9]* frame [0-9]* in sync' regress_out/net_host.log) in sync, $(grep -ac 'spectator [0-9]* DESYNC' regress_out/net_host.log) desync"
