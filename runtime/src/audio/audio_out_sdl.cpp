@@ -53,6 +53,13 @@ namespace audio_out
             return false;
         }
         SDL_ResumeAudioStreamDevice(stream);
+        SDL_AudioSpec dev{};
+        int devFrames = 0;
+        const SDL_AudioDeviceID id = SDL_GetAudioStreamDevice(stream);
+        SDL_GetAudioDeviceFormat(id, &dev, &devFrames);
+        std::printf("[audio] output: %s (driver %s, %d Hz, %d ch, %d-frame buffer)\n", SDL_GetAudioDeviceName(id),
+            SDL_GetCurrentAudioDriver(), dev.freq, dev.channels, devFrames);
+        std::fflush(stdout);
         return true;
     }
 
@@ -65,8 +72,19 @@ namespace audio_out
             if ((wavFrames & 0x3FFF) < count)
                 WriteWavHeader(); // keep the file valid if the process is killed
         }
+        static uint64_t submitted = 0, dropped = 0;
+        submitted += count;
         if (stream && QueuedFrames() < MAX_QUEUED_FRAMES)
             SDL_PutAudioStreamData(stream, frames, int(count * 4));
+        else
+            dropped += count;
+        static const bool log = std::getenv("PM_AUDIO_LOG") != nullptr;
+        if (log && submitted % (RATE * 5) < count)
+        {
+            std::printf("[audio] %llu s submitted, %llu frames dropped, queued %zu\n", (unsigned long long)(submitted / RATE),
+                (unsigned long long)dropped, QueuedFrames());
+            std::fflush(stdout);
+        }
     }
 
     size_t QueuedFrames()
