@@ -1,0 +1,345 @@
+"""Project Nexus: build one game on this PC from the user's own files.
+
+Nothing from Nintendo or the mod teams ships with Project Nexus. This script takes the user's Brawl
+disc image (and optionally their Project+ / REX download), checks every file against known hashes,
+then runs the same pipeline as the dev box: wit extract -> prelink -> XenonRecomp -> C++ build.
+
+Usage (from anywhere; paths are relative to the install root):
+  python -I tools/nexus_build.py --game brawl|pplus|rex [--wbfs <image>] [--mod <mod folder>] [--jobs N]
+  python -I tools/nexus_build.py --check            (print what is present / missing, exit 0)
+  python -I tools/nexus_build.py --make-manifest pplus|rex   (dev box: write records/<game>_files.sha1)
+
+Output: runtime/<build dir>/projectm.exe, what the launcher starts. Progress lines start with "## ".
+"""
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DISC = ROOT / "Disc" / "DATA"
+DECOMP = ROOT / "external" / "brawl-decomp" / "config" / "RSBE01_02"
+RECORDS = ROOT / "records"
+WIT = ROOT / "external" / "wit" / "wit-v3.05a-r8638-cygwin64" / "bin" / "wit.exe"
+RECOMP_EXE = ROOT / "recomp" / "build" / "XenonRecomp" / "XenonRecomp.exe"
+PY = [sys.executable, "-I"]
+FIXED = "27=8070A940:80B84DC0,1=806BB480:80708C40,11=806B08C0:806BB380,18=806A3A60:806B07E0," \
+        "10=80682800:806A3960,17=80680C40:80682720,16=80673FA0:80680AA0"
+
+# SD roots under ROOT (must match PM_MOD_SD in runtime/CMakeLists.txt) and the mod folder on that SD.
+GAMES = {
+    "brawl": {"name": "Super Smash Bros. Brawl", "build": "build", "cmake": []},
+    "pplus": {"name": "Project+ v3.2.1", "build": "build_pplus", "cmake": ["-DPM_PPLUS=ON"],
+              "sd": "Project+.v3.2.1.Wii/Project+ v3.2.1 (Wii)", "mod": "Project+"},
+    "rex": {"name": "Super Smash REX 0\u00bd Hotfix 1", "build": "build_rex", "cmake": ["-DPM_REX=ON"],
+            "sd": "REX Release 0\u00bd Hotfix 1 - Wii/REX Release 0\u00bd Hotfix 1 - Wii", "mod": "rex_"},
+}
+
+
+def step(msg):
+    print("## " + msg, flush=True)
+
+
+def fail(msg):
+    print("ERROR: " + msg, flush=True)
+    sys.exit(1)
+
+
+def sha1(p):
+    h = hashlib.sha1()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def run(cmd, env=None, cwd=ROOT, log=None):
+    print("> " + " ".join(str(c) for c in cmd), flush=True)
+    if env and not Path(str(cmd[0])).is_absolute():  # Windows looks up the exe on OUR PATH, not env's
+        cmd = [shutil.which(str(cmd[0]), path=env["PATH"]) or cmd[0], *cmd[1:]]
+    if log:
+        with open(log, "w", encoding="utf-8", errors="replace") as f:
+            r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT)
+    else:
+        r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env)
+    if r.returncode:
+        fail(f"{Path(str(cmd[0])).name} exited with {r.returncode}" + (f" (log: {log})" if log else ""))
+
+
+# ---------------------------------------------------------------- inputs
+
+def disc_entries():
+    """(path under Disc/DATA, sha1) for main.dol + every REL in the decomp's build.sha1."""
+    out = []
+    for line in (DECOMP / "build.sha1").read_text().splitlines():
+        if not line.strip():
+            continue
+        h, p = line.split()
+        name = Path(p).name
+        out.append((Path("sys") / "main.dol" if name == "main.dol" else Path("files") / "module" / name, h))
+    return out
+
+
+def disc_ok(verbose=False):
+    bad = []
+    for rel, h in disc_entries():
+        f = DISC / rel
+        if not f.exists() or sha1(f) != h:
+            bad.append(str(rel))
+    if verbose and bad:
+        print(f"   {len(bad)} disc files missing or different, first: {bad[0]}")
+    return not bad
+
+
+def extract_disc(wbfs):
+    if disc_ok():
+        step("Brawl files already extracted and verified")
+        return
+    if not wbfs:
+        fail("Brawl files are missing. Pick your Super Smash Bros. Brawl (USA) disc image (.wbfs/.iso).")
+    wbfs = Path(wbfs)
+    if not wbfs.exists():
+        fail(f"disc image not found: {wbfs}")
+    step(f"Extracting {wbfs.name} (1-3 min)")
+    tmp = ROOT / "Disc" / "_extract"
+    shutil.rmtree(tmp, ignore_errors=True)
+    run([WIT, "extract", "--psel", "DATA", "--overwrite", wbfs, tmp])
+    # wit puts the partition either straight into tmp or into tmp/DATA.
+    src = tmp if (tmp / "sys" / "main.dol").exists() else tmp / "DATA"
+    if not (src / "sys" / "main.dol").exists():
+        fail("wit did not produce sys/main.dol: is this a Brawl disc image?")
+    shutil.rmtree(DISC, ignore_errors=True)
+    DISC.parent.mkdir(parents=True, exist_ok=True)
+    src.rename(DISC)
+    shutil.rmtree(tmp, ignore_errors=True)
+    step("Checking the disc against known hashes")
+    if not disc_ok(verbose=True):
+        fail("This disc image is not Super Smash Bros. Brawl USA Rev 2 (RSBE01, rev 2). Only that version works.")
+
+
+def mod_manifest_files(game):
+    """Files the prelink reads from the mod folder (relative to the SD root)."""
+    sd = ROOT / GAMES[game]["sd"]
+    mod = sd / GAMES[game]["mod"]
+    files = []
+    for pat in ("pf/module/*.rel", "pf/plugins/*.rel", "pf/system/common2.pac", "pf/system/common3.pac"):
+        files += mod.glob(pat)
+    files += [p for p in mod.rglob("*") if p.suffix.lower() == ".gct"]
+    return sorted({p.relative_to(sd).as_posix() for p in files})
+
+
+def mod_ok(game, verbose=False):
+    sd = ROOT / GAMES[game]["sd"]
+    man = RECORDS / f"{game}_files.sha1"
+    bad = []
+    for line in man.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        h, p = line.split(" ", 1)
+        f = sd / p
+        if not f.exists() or sha1(f) != h:
+            bad.append(p)
+    if verbose and bad:
+        print(f"   {len(bad)} mod files missing or different, first: {bad[0]}")
+    return not bad
+
+
+def find_sd_root(folder, mod):
+    """The folder that holds <mod>/pf, searched from what the user picked (zip layouts nest it)."""
+    folder = Path(folder)
+    if (folder / mod / "pf").is_dir():
+        return folder
+    for p in folder.rglob("pf"):
+        if p.is_dir() and p.parent.name == mod:
+            return p.parent.parent
+    return None
+
+
+def install_mod(game, folder):
+    g = GAMES[game]
+    dest = ROOT / g["sd"]
+    if mod_ok(game):
+        step(f"{g['name']} files already in place and verified")
+        return
+    if not folder:
+        fail(f"{g['name']} files are missing. Pick the folder you extracted the {g['name']} download to.")
+    src = find_sd_root(folder, g["mod"])
+    if not src:
+        fail(f"no '{g['mod']}/pf' folder under {folder}. Pick the extracted {g['name']} (Wii) download.")
+    if src.resolve() != dest.resolve():
+        step(f"Copying {g['name']} files (this can take a minute)")
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, dest)
+    step(f"Checking {g['name']} against known hashes")
+    if not mod_ok(game, verbose=True):
+        fail(f"These files are not {g['name']}. Only that exact release works.")
+
+
+# ---------------------------------------------------------------- toolchain
+
+def find_toolchain():
+    """Environment with MSVC (vcvars64) + clang-cl + cmake + ninja on PATH."""
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    if not vswhere.exists():
+        fail("Visual Studio Build Tools are not installed. Run the Project Nexus setup again (Install build tools).")
+    vs = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
+                         "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"],
+                        capture_output=True, text=True).stdout.strip().splitlines()
+    if not vs:
+        fail("Visual Studio Build Tools have no C++ tools. Run the Project Nexus setup again (Install build tools).")
+    vcvars = Path(vs[0]) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+    out = subprocess.run(f'cmd /s /c ""{vcvars}" >nul && set"', capture_output=True, text=True, shell=True).stdout
+    env = dict(os.environ)
+    for line in out.splitlines():
+        k, sep, v = line.partition("=")
+        if sep:
+            env[k] = v
+    llvm = [Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "LLVM" / "bin",
+            Path(vs[0]) / "VC" / "Tools" / "Llvm" / "x64" / "bin"]
+    for d in llvm:
+        if (d / "clang-cl.exe").exists():
+            env["PATH"] = str(d) + os.pathsep + env["PATH"]
+            break
+    else:
+        fail("clang-cl not found. Run the Project Nexus setup again (Install build tools).")
+    for tool in ("cmake", "ninja"):
+        if not shutil.which(tool, path=env["PATH"]):
+            fail(f"{tool} not found. Run the Project Nexus setup again (Install build tools).")
+    return env
+
+
+def default_jobs():
+    """Ninja jobs: one per core, capped at one per 2 GB of RAM (generated files are large)."""
+    cores = os.cpu_count() or 4
+    try:
+        import ctypes
+
+        class MS(ctypes.Structure):
+            _fields_ = [("len", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
+                        ("avail", ctypes.c_ulonglong), ("a", ctypes.c_ulonglong), ("b", ctypes.c_ulonglong),
+                        ("c", ctypes.c_ulonglong), ("d", ctypes.c_ulonglong), ("e", ctypes.c_ulonglong)]
+        m = MS()
+        m.len = ctypes.sizeof(MS)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+        return max(1, min(cores, int(m.total // (2 << 30))))
+    except Exception:
+        return max(1, cores // 2)
+
+
+def cmake_build(src, build, extra, env, jobs, target, log):
+    run(["cmake", "-S", src, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+         "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl", *extra], env=env, log=log)
+    run(["cmake", "--build", build, "--config", "Release", "--target", target, "--", f"-j{jobs}"], env=env,
+        log=log.with_suffix(".build.log"))
+
+
+# ---------------------------------------------------------------- pipeline
+
+def copy_records(game):
+    """Hook records (taken from runs on the dev box) -> assets/, where prelink and the runtime read them."""
+    for p in RECORDS.glob(f"{game}.*"):
+        shutil.copy2(p, ROOT / "assets" / p.name)
+
+
+def prelink(game):
+    a = ROOT / "assets"
+    a.mkdir(exist_ok=True)
+    copy_records(game)
+    if game == "brawl":
+        run(PY + [ROOT / "tools/prelink.py", DISC, DECOMP, a / "brawl.elf"])
+        return
+    sd = Path(GAMES[game]["sd"])
+    md = sd / GAMES[game]["mod"]
+    if game == "pplus":
+        pd = Path("Project+.v3.2.1.Wii")
+        extra = pd / "extra_rels"
+        (ROOT / extra).mkdir(parents=True, exist_ok=True)
+        run(PY + [ROOT / "tools/pac_rels.py", md / "pf/system/common3.pac", DISC, pd / "common3_rels"])
+        run(PY + [ROOT / "tools/brawl_arc.py", md / "pf/system/common2.pac", "15", extra / "sy_core.rel"])
+        for p in (ROOT / md / "pf/plugins").glob("*.rel"):
+            shutil.copy2(p, ROOT / extra / p.name)
+        run(PY + [ROOT / "tools/prelink.py", DISC, DECOMP, a / "pplus.elf",
+                  "--overlay", md / "pf/module", "--overlay", pd / "common3_rels", "--extra", extra,
+                  "--fixed", FIXED, "--gecko", a / "pplus.gecko_rec.txt", md,
+                  "--syringe", a / "pplus.syringe_rec.txt", "--split", "config/pplus_splits.txt"])
+    else:
+        sdp = sd  # pac RELs extracted next to rex_ on the SD root, as tools/prelink_rex.sh
+        run(PY + [ROOT / "tools/pac_rels.py", md / "pf/system/common2.pac", DISC, sdp / "common2_rels"])
+        run(PY + [ROOT / "tools/pac_rels.py", md / "pf/system/common3.pac", DISC, sdp / "common3_rels"])
+        run(PY + [ROOT / "tools/prelink.py", DISC, DECOMP, a / "rex.elf",
+                  "--overlay", md / "pf/module", "--overlay", sdp / "common2_rels", "--overlay", sdp / "common3_rels",
+                  "--extra", md / "pf/plugins", "--fixed", FIXED + ",128=817B75C0:817DA3E0",
+                  "--gecko", a / "rex.gecko_rec.txt", md, "--syringe", a / "rex.syringe_rec.txt",
+                  "--split", "config/rex_splits.txt"])
+        if not (a / "rex.splices.bin").exists():
+            (a / "rex.splices.bin").write_bytes(b"\0\0\0\0")
+
+
+def build(game, wbfs, mod, jobs):
+    g = GAMES[game]
+    logs = ROOT / "logs" / "build"
+    logs.mkdir(parents=True, exist_ok=True)
+    step(f"Building {g['name']}")
+    extract_disc(wbfs)
+    if game != "brawl":
+        install_mod(game, mod)
+    step("Finding build tools")
+    env = find_toolchain()
+    jobs = jobs or default_jobs()
+    if not RECOMP_EXE.exists():
+        step("Building the recompiler (1-2 min)")
+        cmake_build(ROOT / "recomp", ROOT / "recomp" / "build", [], env, jobs, "XenonRecomp", logs / "recomp.log")
+    step("Linking the game modules (prelink, 1-2 min)")
+    prelink(game)
+    step("Translating PowerPC code to C++ (XenonRecomp)")
+    cfg = {"brawl": "brawl_config.toml", "pplus": "pplus_config.toml", "rex": "rex_config.toml"}[game]
+    gen = ROOT / {"brawl": "generated", "pplus": "generated_pplus", "rex": "generated_rex"}[game]
+    shutil.rmtree(gen, ignore_errors=True)
+    gen.mkdir()
+    run([RECOMP_EXE, ROOT / "config" / cfg, ROOT / "recomp/XenonUtils/ppc_context.h"], log=logs / f"recomp_{game}.log")
+    step(f"Compiling (10-40 min, {jobs} jobs; the PC will be busy)")
+    cmake_build(ROOT / "runtime", ROOT / "runtime" / g["build"], g["cmake"], env, jobs, "projectm", logs / f"runtime_{game}.log")
+    exe = ROOT / "runtime" / g["build"] / "projectm.exe"
+    if not exe.exists():
+        fail("build finished without projectm.exe")
+    # Built only to run; the generated C++ and objects are large and rebuilt from the disc when needed.
+    step(f"Done: {g['name']} is ready")
+
+
+def check():
+    print(f"brawl disc: {'ok' if disc_ok() else 'missing'}")
+    for k in ("pplus", "rex"):
+        print(f"{k} files: {'ok' if mod_ok(k) else 'missing'}")
+    for k, g in GAMES.items():
+        print(f"{k} build: {'ok' if (ROOT / 'runtime' / g['build'] / 'projectm.exe').exists() else 'missing'}")
+
+
+def make_manifest(game):
+    sd = ROOT / GAMES[game]["sd"]
+    lines = [f"{sha1(sd / p)} {p}" for p in mod_manifest_files(game)]
+    RECORDS.mkdir(exist_ok=True)
+    (RECORDS / f"{game}_files.sha1").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"{len(lines)} files -> records/{game}_files.sha1")
+
+
+def main():
+    a = sys.argv[1:]
+
+    def opt(name):
+        return a[a.index(name) + 1] if name in a else None
+    if "--check" in a:
+        return check()
+    if "--make-manifest" in a:
+        return make_manifest(opt("--make-manifest"))
+    game = opt("--game")
+    if game not in GAMES:
+        fail("usage: nexus_build.py --game brawl|pplus|rex [--wbfs <image>] [--mod <folder>] [--jobs N]")
+    build(game, opt("--wbfs"), opt("--mod"), int(opt("--jobs") or 0))
+
+
+if __name__ == "__main__":
+    main()

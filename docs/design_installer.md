@@ -1,0 +1,36 @@
+# Project Nexus installer (build-on-the-player's-PC)
+
+Nothing from Nintendo or the mod teams ships. The installer holds only our code and licensed third-party parts.
+The launcher's **SET UP** button builds each game on the player's PC from their own files.
+
+## Pieces
+- `tools/package.py` -> `dist/ProjectNexus/` from an ALLOWLIST: git-tracked files (minus docs/screenshots, regress
+  scripts, CLAUDE/STATE), `records/` (hook records + mod hash manifests), decomp `config/RSBE01_02` (CC0), wit
+  (GPLv2, source link in external/wit/SOURCE.txt), Aurora headers/libs/DLLs (MIT) + `licenses/`, prebuilt
+  `launcher.exe`, `pm_net.exe`, `steam_api64.dll`, `SDL3.dll`, embedded Python 3.15 (`python/`, `._pth` += `../tools`).
+  Aborts if a FORBIDDEN pattern (dol/rel/pac/gct/elf/generated/Disc/assets/projectm.exe...) is staged.
+- `installer/nexus.iss` (Inno Setup 6, `%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe`): per-user install to
+  `%LOCALAPPDATA%\Project Nexus` (must stay writable: builds land there). Task "buildtools" runs
+  `installer/install_toolchain.ps1` elevated: VC++ redist, VS 2022 Build Tools (VCTools workload
+  --includeRecommended: MSVC, Windows SDK, CMake, Ninja), LLVM 23.1.4 (same clang as the dev box). All from
+  their makers' servers. Uninstall removes built output, keeps `nand/` (saves).
+- `tools/nexus_build.py --game brawl|pplus|rex [--wbfs X] [--mod DIR]`: wit extract -> sha1 vs decomp
+  `build.sha1` -> mod copy to the fixed SD root + sha1 vs `records/<game>_files.sha1` -> vcvars env via vswhere ->
+  XenonRecomp build (once) -> prelink (ports of prelink_pplus.sh / prelink_rex.sh) -> XenonRecomp -> cmake/ninja
+  `projectm`. Jobs = min(cores, RAM/2 GB). Progress lines `## `, failure `ERROR: ` (launcher shows both).
+  `--check`, `--make-manifest pplus|rex` (dev box, after a mod update).
+- Launcher: cards say "Set up: needs ..."; button SET UP -> SDL file dialog (disc) -> folder dialog (mod, the
+  folder holding `<mod>/pf` is searched under the pick) -> build process (logs/setup_<id>.log).
+
+## Release steps
+1. `python -I tools/package.py` (needs `git add` of new tracked files first: it stages the index).
+2. `"%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" installer\nexus.iss` -> `dist/ProjectNexus-Setup-<ver>.exe`.
+3. Test in Windows Sandbox (clean PC) before sharing.
+
+## Verified
+- 2026-11-13: clean staged tree, embedded Python: WBFS -> extract -> hashes ok -> recompiler -> prelink ->
+  generated C++ bit-identical to the dev tree (366/366 files, brawl.elf same).
+
+## Open
+- Records (`records/*_rec.txt`) contain a few P+/REX code words (W lines): ask the mod teams before a public release.
+- Re-record + `--make-manifest` whenever a mod release changes.

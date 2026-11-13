@@ -49,15 +49,16 @@ namespace
         const char* image;    // assets/<image>.elf (prelinked game image)
         const char* data;     // game/mod files under the root
         const char* dataLabel;
+        const char* modDir;   // mod folder on the SD (holds pf/); nullptr = vanilla
     };
 
     const Version kVersions[] = {
         { "brawl", "Super Smash Bros. Brawl", "The original game (USA, Rev 2).",
-          "build", "brawl", "Disc/DATA", "the extracted disc (Disc/DATA)" },
+          "build", "brawl", "Disc/DATA", "the extracted disc (Disc/DATA)", nullptr },
         { "pplus", "Project+ v3.2.1", "Competitive Brawl mod, built in natively.",
-          "build_pplus", "pplus", "Project+.v3.2.1.Wii", "the Project+ v3.2.1 Wii package" },
+          "build_pplus", "pplus", "Project+.v3.2.1.Wii/Project+ v3.2.1 (Wii)", "your Project+ v3.2.1 (Wii) download", "Project+" },
         { "rex", "Super Smash REX 0\xC2\xBD", "Project+ based mod with new fighters. Port in progress.",
-          "build_rex", "rex", "REX Release 0\xC2\xBD Hotfix 1 - Wii", "the REX Wii package" },
+          "build_rex", "rex", "REX Release 0\xC2\xBD Hotfix 1 - Wii/REX Release 0\xC2\xBD Hotfix 1 - Wii", "your REX 0\xC2\xBD Hotfix 1 (Wii) download", "rex_" },
     };
     constexpr int kCount = int(sizeof(kVersions) / sizeof(kVersions[0]));
 
@@ -71,14 +72,124 @@ namespace
 
     fs::path ExePath(const Version& v) { return root / "runtime" / v.buildDir / kExeName; }
 
-    // Empty when playable, else what is missing.
+    bool HaveDisc() { return fs::exists(root / "Disc" / "DATA" / "sys" / "main.dol"); }
+    bool HaveMod(const Version& v) { return !v.modDir || fs::exists(root / fs::u8path(v.data) / v.modDir / "pf"); }
+
+    // Empty when playable, else what is missing. Set up (tools/nexus_build.py) builds the game on this PC
+    // from the player's own disc image and mod download.
     std::string Missing(const Version& v)
     {
-        if (!fs::exists(root / fs::u8path(v.data)))
-            return std::string("Needs ") + v.dataLabel + ".";
         if (!fs::exists(root / "assets" / (std::string(v.image) + ".elf")) || !fs::exists(ExePath(v)))
-            return "Not built yet.";
+            return !HaveDisc() ? "Set up: needs your Brawl (USA) disc image." :
+                   !HaveMod(v) ? std::string("Set up: needs ") + v.dataLabel + "." : "Set up: ready to build.";
         return {};
+    }
+
+    void SetEnv(const char* name, const char* value);
+
+    // ---- Set up: file pickers + the build process (one at a time) ----
+    struct Setup
+    {
+        int index = -1;          // version being set up
+        int step = 0;            // 0 idle, 1 disc dialog open, 2 mod dialog open, 3 building
+        std::string wbfs, mod;
+        SDL_Mutex* lock = nullptr;
+        std::string picked;      // dialog result (the callback may run on another thread)
+        bool pickDone = false;
+        std::string progress;    // last "## " line of the build log
+        std::string error;       // last "ERROR: " line
+        fs::path log;
+#ifdef _WIN32
+        HANDLE proc = nullptr;
+#endif
+        double nextPoll = 0;
+    } setup;
+
+    void SDLCALL OnPicked(void*, const char* const* files, int)
+    {
+        SDL_LockMutex(setup.lock);
+        setup.picked = files && files[0] ? files[0] : "";
+        setup.pickDone = true;
+        SDL_UnlockMutex(setup.lock);
+    }
+
+    void PickDisc(SDL_Window* w)
+    {
+        static const SDL_DialogFileFilter filters[] = { { "Wii disc image (.wbfs, .iso)", "wbfs;iso" }, { "All files", "*" } };
+        setup.step = 1;
+        SDL_ShowOpenFileDialog(OnPicked, nullptr, w, filters, 2, nullptr, false);
+    }
+
+    void PickMod(SDL_Window* w)
+    {
+        setup.step = 2;
+        SDL_ShowOpenFolderDialog(OnPicked, nullptr, w, nullptr, false);
+    }
+
+    bool StartBuild(std::string& err)
+    {
+        const Version& v = kVersions[setup.index];
+        fs::create_directories(root / "logs");
+        setup.log = root / "logs" / ("setup_" + std::string(v.id) + ".log");
+        setup.error.clear();
+#ifdef _WIN32
+        fs::path py = root / "python" / "python.exe"; // the install's embedded Python; dev box: PATH
+        std::wstring cmd = fs::exists(py) ? L"\"" + py.wstring() + L"\"" : L"python";
+        cmd += L" -I -u \"" + (root / "tools" / "nexus_build.py").wstring() + L"\" --game " + fs::u8path(v.id).wstring();
+        if (!setup.wbfs.empty())
+            cmd += L" --wbfs \"" + fs::u8path(setup.wbfs).wstring() + L"\"";
+        if (!setup.mod.empty())
+            cmd += L" --mod \"" + fs::u8path(setup.mod).wstring() + L"\"";
+        SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+        HANDLE out = CreateFileW(setup.log.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        STARTUPINFOW si{ sizeof(si) };
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = si.hStdError = out;
+        PROCESS_INFORMATION pi{};
+        BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                                 nullptr, root.c_str(), &si, &pi);
+        if (out != INVALID_HANDLE_VALUE)
+            CloseHandle(out);
+        if (!ok)
+        {
+            err = "Could not start the build (error " + std::to_string(GetLastError()) + ").";
+            return false;
+        }
+        CloseHandle(pi.hThread);
+        setup.proc = pi.hProcess;
+        setup.step = 3;
+        setup.progress = "Starting...";
+        return true;
+#else
+        err = "Set up is Windows only for now.";
+        return false;
+#endif
+    }
+
+    // Updates progress / error from the log; true once the build process has exited (code = exit code).
+    bool PollBuild(int& code)
+    {
+        std::ifstream f(setup.log);
+        std::string line;
+        while (std::getline(f, line))
+        {
+            if (line.rfind("## ", 0) == 0)
+                setup.progress = line.substr(3);
+            else if (line.rfind("ERROR: ", 0) == 0)
+                setup.error = line.substr(7);
+        }
+#ifdef _WIN32
+        if (WaitForSingleObject(setup.proc, 0) != WAIT_OBJECT_0)
+            return false;
+        DWORD c = 0;
+        GetExitCodeProcess(setup.proc, &c);
+        CloseHandle(setup.proc);
+        setup.proc = nullptr;
+        code = int(c);
+#else
+        code = 1;
+#endif
+        return true;
     }
 
     fs::path FindRoot()
@@ -412,6 +523,7 @@ int main(int argc, char** argv)
         return 1;
     root = FindRoot();
     LoadSettings();
+    setup.lock = SDL_CreateMutex();
 
     float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     if (scale <= 0)
@@ -487,6 +599,46 @@ int main(int argc, char** argv)
             fadeIn = 0;
             SDL_ShowWindow(window);
             SDL_RaiseWindow(window);
+        }
+
+        // Set up: dialog results, then the build's progress.
+        bool pickDone = false;
+        std::string picked;
+        SDL_LockMutex(setup.lock);
+        std::swap(pickDone, setup.pickDone);
+        picked = setup.picked;
+        SDL_UnlockMutex(setup.lock);
+        if (pickDone)
+        {
+            std::string err;
+            if (picked.empty())
+                setup.step = 0; // cancelled
+            else if (setup.step == 1 && (setup.wbfs = picked, !HaveMod(kVersions[setup.index])))
+                PickMod(window);
+            else
+            {
+                if (setup.step == 2)
+                    setup.mod = picked;
+                if (!StartBuild(err))
+                    setup.step = 0, status = err, statusError = true;
+                else
+                    status = "Building on this PC. You can minimize this window; closing it does not stop the build.", statusError = false;
+            }
+        }
+        if (setup.step == 3 && SDL_GetTicks() / 1000.0 >= setup.nextPoll)
+        {
+            setup.nextPoll = SDL_GetTicks() / 1000.0 + 0.5;
+            int code = 0;
+            if (PollBuild(code))
+            {
+                const Version& v = kVersions[setup.index];
+                setup.step = 0;
+                if (code == 0 && Missing(v).empty())
+                    status = std::string(v.name) + " is ready. Press PLAY.", statusError = false;
+                else
+                    status = "Set up failed: " + (setup.error.empty() ? "exit code " + std::to_string(code) : setup.error) +
+                             "  (log: logs/setup_" + v.id + ".log)", statusError = true;
+            }
         }
 
         SDL_Event e;
@@ -612,6 +764,8 @@ int main(int argc, char** argv)
         // Bottom bar: options left, Play right, status above.
         const Version& sel = kVersions[settings.selected];
         bool ready = Missing(sel).empty();
+        const bool canSetUp = !ready && setup.step == 0; // the button sets the game up instead
+        const bool active = ready || canSetUp;
         const float barY = H - 92 * scale;
         if (!status.empty())
         {
@@ -635,14 +789,15 @@ int main(int argc, char** argv)
         const ImVec2 bs(230 * scale, 60 * scale);
         ImVec2 ba(px1 - bs.x, barY), bb(px1, barY + bs.y);
         ImGui::SetCursorScreenPos(ba);
-        ImGui::BeginDisabled(!ready);
+        bool setUpNow = false;
+        ImGui::BeginDisabled(!active);
         if (ImGui::InvisibleButton("##play", bs))
-            launchNow = true;
+            (ready ? launchNow : setUpNow) = true;
         bool playHovered = ImGui::IsItemHovered();
         bool playHeld = ImGui::IsItemActive();
         ImGui::EndDisabled();
-        playHover = Approach(playHover, playHovered && ready ? 1.f : 0.f, dt);
-        if (ready)
+        playHover = Approach(playHover, playHovered && active ? 1.f : 0.f, dt);
+        if (active)
         {
             float pulse = 0.55f + 0.45f * (0.5f + 0.5f * SDL_sinf(time * 2.6f));
             Glow(dl, ba, bb, accent, pulse * (0.7f + 0.3f * playHover), 12 * scale, scale);
@@ -661,17 +816,17 @@ int main(int argc, char** argv)
             dl->AddRectFilled(ba, bb, IM_COL32(40, 42, 50, 220), 12 * scale);
             dl->AddRect(ba, bb, IM_COL32(255, 255, 255, 30), 12 * scale);
         }
-        const char* playText = ready ? "PLAY" : "UNAVAILABLE";
+        const char* playText = ready ? "PLAY" : canSetUp ? "SET UP" : "SETTING UP...";
         ImVec2 pts = fonts.button->CalcTextSizeA(fonts.button->FontSize, FLT_MAX, 0, playText);
         TextShadow(dl, fonts.button, ImVec2(ba.x + (bs.x - pts.x) * 0.5f, ba.y + (bs.y - pts.y) * 0.5f - 1 * scale),
-            ready ? IM_COL32(255, 255, 255, 255) : IM_COL32(140, 144, 156, 255), playText, 1.5f * scale);
+            active ? IM_COL32(255, 255, 255, 255) : IM_COL32(140, 144, 156, 255), playText, 1.5f * scale);
 
         // Footer hint.
         dl->AddText(fonts.small, fonts.small->FontSize, ImVec2(px0, H - 24 * scale), IM_COL32(120, 126, 142, 255),
             "Double-click or Enter to play  \xC2\xB7  game output: logs/");
 
-        if (ready && ImGui::IsKeyPressed(ImGuiKey_Enter, false) && !ImGui::IsAnyItemActive())
-            launchNow = true;
+        if (active && ImGui::IsKeyPressed(ImGuiKey_Enter, false) && !ImGui::IsAnyItemActive())
+            (ready ? launchNow : setUpNow) = true;
         ImGui::End();
         ImGui::PopStyleVar();
 
@@ -681,6 +836,25 @@ int main(int argc, char** argv)
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
         SDL_RenderPresent(renderer);
 
+        if (setUpNow && canSetUp)
+        {
+            SaveSettings();
+            setup.index = settings.selected;
+            setup.wbfs.clear(), setup.mod.clear();
+            status = "Pick your files. They stay on this PC; nothing is uploaded.", statusError = false;
+            if (!HaveDisc())
+                PickDisc(window);
+            else if (!HaveMod(sel))
+                PickMod(window);
+            else
+            {
+                std::string err;
+                if (!StartBuild(err))
+                    status = err, statusError = true;
+                else
+                    status = "Building on this PC. You can minimize this window; closing it does not stop the build.";
+            }
+        }
         if (launchNow && ready)
         {
             SaveSettings();
