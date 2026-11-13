@@ -36,8 +36,11 @@ ExtraDiskSpaceRequired=8589934592
 
 [Messages]
 WelcomeLabel1=Welcome to Project Nexus
-WelcomeLabel2=Super Smash Bros. Brawl, natively recompiled for Windows, with Project+ and REX built in.%n%n• Native PC port: no emulator, any controller or keyboard%n• Online play with rollback netcode and spectating (Steam)%n• Your game, your files: nothing from the disc is included. Project Nexus builds the game on this PC from your own copy.%n%nSetup takes about a minute. Then press SET UP in Project Nexus.
+WelcomeLabel2=Super Smash Bros. Brawl, natively recompiled for Windows, with Project+ and REX built in.%n%n• Native PC port: no emulator, any controller or keyboard%n• Online play with rollback netcode and spectating (Steam)%n• Your game, your files: nothing from the disc is included. Project Nexus builds the game on this PC from your own copy.%n%nSetup takes about a minute. If you install the build tools, Windows asks once to allow "Windows PowerShell" to make changes: click Yes.
 ReadyLabel2a=Setup will install Project Nexus.%n%nNo game files are included. After setup, open Project Nexus and press SET UP: it asks for your own Super Smash Bros. Brawl (USA) disc image (and your Project+ or REX download for those), then builds the game on this PC (10-40 minutes; about 7 GB for the extracted Brawl files plus 1-2 GB per game).
+WizardSelectTasks=Build tools and shortcuts
+SelectTasksDesc=Project Nexus builds each game on your PC from your own files.
+SelectTasksLabel2=About the build tools: Windows will ask "Do you want to allow Windows PowerShell to make changes to your device?" Click Yes. That is Project Nexus installing the free tools it needs to build the games (Microsoft Visual C++ Build Tools and LLVM, downloaded from their official sites). It asks only once; Microsoft's installer window then shows the progress (15-30 minutes). If you click No, Project Nexus still installs but cannot build games until you run setup again and click Yes.%n%nWant to check it first? The script is plain text: installer\install_toolchain.ps1 in the install folder.
 FinishedHeadingLabel=Project Nexus is installed
 FinishedLabel=Open Project Nexus, pick a game and press SET UP.%n%nYou need: your Super Smash Bros. Brawl (USA) .wbfs or .iso, and for Project+ / REX their Wii download (.zip/.rar/.7z is fine).
 
