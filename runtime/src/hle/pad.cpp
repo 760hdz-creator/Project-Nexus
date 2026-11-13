@@ -16,6 +16,7 @@
 //   e.g. to find a menu cursor by diffing dumps taken on different tiles.
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
@@ -304,13 +305,51 @@ PPC_FUNC(sub_802162A4) {}                     // PADControlMotor(chan, cmd)
 // Wi-Fi tile opens our overlay instead of the game's WFC flow; while the overlay is open every port reads
 // neutral (its widgets take the pad through SDL/ImGui).
 namespace online { bool Open(); void OpenMenu(); }
-namespace session { bool Enabled(); }
+namespace session { bool Enabled(); bool Spectating(); }
 
 // After GO (overlay) or a launcher-armed start (PM_NET), drive port 1 to the character select: A through the
 // title screens, then on the top menu move the cursor to tile 0 (vanilla Group, P+/REX Versus) and A twice
 // (Brawl / FIGHT is preselected in that submenu). It only acts after 60 reads without any real input, so the
 // player can still steer; it stops for good at the first scSelctCharacter. Off under PM_INPUT_SCRIPT (the net
 // tests drive the menus themselves) unless PM_AUTONAV=1; PM_AUTONAV=0 turns it off.
+// A spectator goes on through the CSS and the stage select (any pick: MatchSetup takes the host's whole match
+// head at scMelee) with the pick sequences of the net test scripts (tools/regress/net_*join.script), counted in
+// reads since the scene started and repeated until the scene changes.
+struct NavStep { uint16_t from, to, buttons; int8_t sx, sy; };
+#if defined(PM_PPLUS) || defined(PM_REX)
+static const NavStep kCssNav[] = { { 0, 400, 0, -100, -100 }, { 420, 429, 0, 100, 0 }, { 440, 476, 0, 0, 100 }, { 500, 502, PAD_A, 0, 0 },
+    { 550, 700, 0, -100, -100 }, { 710, 733, 0, 100, 0 }, { 740, 742, 0, 0, 100 }, { 770, 772, PAD_A, 0, 0 },
+    { 850, 852, PAD_START, 0, 0 }, { 950, 952, PAD_START, 0, 0 }, { 1050, 1052, PAD_START, 0, 0 } };
+constexpr uint32_t kCssStart = 300, kCssPeriod = 1300;
+#else
+static const NavStep kCssNav[] = { { 0, 2, PAD_A, 0, 0 }, { 50, 90, 0, 0, 100 }, { 120, 122, PAD_A, 0, 0 }, { 150, 194, 0, 40, -100 },
+    { 230, 232, PAD_A, 0, 0 }, { 310, 312, PAD_START, 0, 0 }, { 370, 372, PAD_START, 0, 0 }, { 430, 432, PAD_START, 0, 0 } };
+constexpr uint32_t kCssStart = 150, kCssPeriod = 600;
+#endif
+static const NavStep kStageNav[] = { { 0, 2, PAD_A, 0, 0 }, { 100, 102, PAD_A, 0, 0 }, { 200, 202, PAD_START, 0, 0 } };
+constexpr uint32_t kStageStart = 300, kStagePeriod = 300;
+
+static bool SpectatorPicks(uint32_t s)
+{
+    const bool css = curScene == "scSelctCharacter";
+    if (!css && curScene != "scSelStage")
+        return false;
+    const uint32_t start = css ? kCssStart : kStageStart, period = css ? kCssPeriod : kStagePeriod;
+    const uint32_t t = readCount - sceneStart;
+    uint16_t b = 0;
+    int8_t sx = 0, sy = 0;
+    const NavStep* steps = css ? kCssNav : kStageNav;
+    const size_t count = css ? std::size(kCssNav) : std::size(kStageNav);
+    for (size_t i = 0; t >= start && i < count; i++)
+        if ((t - start) % period >= steps[i].from && (t - start) % period <= steps[i].to)
+            b |= steps[i].buttons, sx = steps[i].sx ? steps[i].sx : sx, sy = steps[i].sy ? steps[i].sy : sy;
+    mem::Write16(s, b | PAD_USE_ORIGIN);
+    uint8_t* p = mem::Host(s);
+    p[2] = uint8_t(sx), p[3] = uint8_t(sy), p[4] = p[5] = 0, p[6] = p[7] = 0;
+    p[10] = uint8_t(PAD_ERR_NONE);
+    return true;
+}
+
 static void OnlineAutoNav(uint32_t s, bool busy)
 {
     static const bool log = std::getenv("PM_AUTONAV_LOG") != nullptr;
@@ -339,7 +378,8 @@ static void OnlineAutoNav(uint32_t s, bool busy)
     wasArmed = armed;
     if (!active)
         return;
-    if (!armed || curScene == "scSelctCharacter" || curScene == "scMelee")
+    const bool spectator = session::Spectating();
+    if (!armed || (curScene == "scSelctCharacter" && !spectator) || curScene == "scMelee")
     {
         active = false;
         std::printf("[online] auto-nav %s in %s\n", armed ? "done" : "cancelled", curScene.c_str());
@@ -348,6 +388,8 @@ static void OnlineAutoNav(uint32_t s, bool busy)
     }
     idle = busy ? 0 : idle + 1;
     if (idle < 60)
+        return;
+    if (spectator && SpectatorPicks(s))
         return;
 #if defined(PM_PPLUS) || defined(PM_REX)
     const uint32_t cursor = mem::Read32(0x81531020);

@@ -89,7 +89,7 @@ void Draw()
             return false;
         g_armed = true;
         g_armedText = !std::strcmp(m, "spectate")
-            ? "Spectating (lobby from the launcher): " PM_VS_PATH ", pick any fighter, add a CPU and any stage; the match comes from the host."
+            ? "Spectating (lobby from the launcher): the game goes to the match by itself (leave the pad alone); the match comes from the host."
             : "Online match (lobby from the launcher): " PM_VS_PATH ", pick your fighter as P1 and add a CPU.";
         return true;
     }();
@@ -102,7 +102,7 @@ void Draw()
         session::Arm(g_client.goRole == "host" ? 1 : g_client.goRole == "join" ? 2 : 3);
         g_armed = true;
         if (g_client.goRole == "spectate")
-            g_armedText = "Spectating: " PM_VS_PATH ", pick any fighter, add a CPU and any stage; the match comes from the host.";
+            g_armedText = "Spectating: the game goes to the match by itself (leave the pad alone); the match comes from the host.";
         else
             g_armedText = std::string("Online match with ") + (g_client.peerName.empty() ? "the host" : g_client.peerName) +
                           ": " PM_VS_PATH ", pick your fighter as P1 and add a CPU" + (g_client.goRole == "host" ? ", then pick the stage." : ".");

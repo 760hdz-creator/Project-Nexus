@@ -9,7 +9,8 @@
 # always from runtime/build).
 # SPEC=1: a third instance spectates (PM_NET=spectate on the host's port 28110, the joiner's CSS script), started
 # SPEC_DELAY seconds after the joiner (default 0), backend SPEC_BACKEND (default null). Log: regress_out/net_spec.log;
-# the host log has the spectator's checkpoint compares ("spectator 0 frame N in sync").
+# SPEC_NAV=1: the spectator runs without a script (its auto-nav reaches the match). The host log has the
+# spectator's checkpoint compares ("spectator 0 frame N in sync").
 cd "$(dirname "$0")/.." || exit 1
 secs=${1:-110}; [ $# -gt 0 ] && shift
 mkdir -p regress_out
@@ -34,7 +35,9 @@ hostpid=$!
 sleep ${JOIN_DELAY:-2} # JOIN_DELAY=<s>: the joiner arrives that much later (host waits at its scMelee)
 specpid=
 if [ -n "$SPEC" ]; then
-    (sleep ${SPEC_DELAY:-0}; env $jcommon PM_WATCHDOG=$((secs + ${SPEC_DELAY:-0})) "$@" PM_NET=spectate ${RELAY:+PM_NET_SPEC_PORT=28111} PM_GFX_BACKEND=${SPEC_BACKEND:-null} PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}join.script)" runtime/$build/projectm.exe > regress_out/net_spec.log 2>&1) &
+    # SPEC_NAV=1: no script, no autopress, no forced picks: the spectator's own auto-nav (hle/pad.cpp) walks boot -> scMelee.
+    if [ -n "$SPEC_NAV" ]; then scommon="PM_NO_AUDIO=1"; sscript=; else scommon=$jcommon; sscript="$(cat tools/regress/net_${tag}join.script)"; fi
+    (sleep ${SPEC_DELAY:-0}; env $scommon PM_WATCHDOG=$((secs + ${SPEC_DELAY:-0})) "$@" PM_NET=spectate ${RELAY:+PM_NET_SPEC_PORT=28111} PM_GFX_BACKEND=${SPEC_BACKEND:-null} ${sscript:+PM_INPUT_SCRIPT="$sscript"} runtime/$build/projectm.exe > regress_out/net_spec.log 2>&1) &
     specpid=$!
 fi
 env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_join} PM_NET=join PM_NET_PORT=$joinport PM_GFX_BACKEND=${JOIN_BACKEND:-vulkan} PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}join.script)" runtime/$build/projectm.exe > regress_out/net_join.log 2>&1

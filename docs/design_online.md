@@ -283,6 +283,12 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   listens on 28110 for its game and talks to the host on channel 1. `--spec-listen <port>` = TCP spectators
   for tests; like a Steam user, a TCP spectator's game connection opens on its first data, so the spectator
   game sends MSG_SPEC_HELLO right after connecting (it would otherwise wait for MSG_MELEE forever).
+- Spectator auto-nav (2026-11-12, hle/pad.cpp SpectatorPicks): once armed as spectator the auto-nav goes on
+  past the CSS: any pick works because MatchSetup copies the host's whole match head at scMelee. CSS and stage
+  select replay the net test scripts' pick sequences (P+/REX: corner moves from read 300, period 1300; vanilla:
+  A, add CPU, START from read 150, period 600; stage select A, A, START from read 300, period 300), repeated until
+  the scene changes, and only after 60 reads without real input. Test `SPEC=1 SPEC_NAV=1 sh tools/net_test.sh`
+  (spectator without script/autopress/forced picks): vanilla 55/55, P+ 73/73, REX 66/66 host-side compares.
   `RELAY=1 SPEC=1 sh tools/net_test.sh` (spectator game 28111 -> its pm_net -> TCP 28210 -> host pm_net ->
   host game 28110): 36/36 in sync; plain RELAY=1 37/37.
 - Bandwidth (not measured): a spectator's start state is ~10 MB from the host's uplink at up to the global

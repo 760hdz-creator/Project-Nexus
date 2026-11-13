@@ -543,6 +543,12 @@ bool Enabled()
     return g_mode != 0 && !g_ended;
 }
 
+bool Spectating()
+{
+    Config();
+    return g_mode == 3 && !g_ended;
+}
+
 // net::Wait that keeps the window alive (frames with the overlay's waiting line) while the other player is
 // still on their CSS / stage select.
 bool WaitPresenting(net::Message& m, int timeoutMs)
