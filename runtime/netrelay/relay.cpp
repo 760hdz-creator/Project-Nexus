@@ -13,7 +13,8 @@
 //   spectators: --spectate               this relay carries a spectator's game (Steam channel 1 to the host)
 //               --spec-game <port>       host: fan spectators out to the game's spectator port (28110): every
 //                                        Steam user sending on channel 1 gets its own game connection
-//               --spec-listen <port>     host: also TCP spectators (tests; each accepted socket = one spectator)
+//               --spec-listen <port>     host: also TCP spectators (tests; each accepted socket = one spectator,
+//                                        its game connection opens on its first data, as for Steam users)
 //
 // The relay is a byte pipe: TCP reads go out as reliable messages of at most 64 KB on channel 0 (ordered),
 // and arrive as writes to the game socket, so the game's {size, type, payload} frames pass unchanged and a
@@ -222,14 +223,15 @@ void SpecAcceptTcp(uint16_t port)
         NoDelay(s);
         auto l = std::make_shared<SpecLink>();
         l->tcp = s;
-        std::thread(SpecRun, l).detach();
         std::thread([l] {
             std::vector<uint8_t> buf(kChunk);
-            for (;;)
+            for (bool first = true;; first = false)
             {
                 const int k = recv(l->tcp, reinterpret_cast<char*>(buf.data()), int(buf.size()), 0);
                 if (k <= 0)
                     break;
+                if (first)
+                    std::thread(SpecRun, l).detach(); // like a Steam spectator: known from its first message
                 SpecToGame(*l, buf.data(), size_t(k));
             }
             l->dead = true;
@@ -433,8 +435,8 @@ bool SteamSendTo(uint64_t, int, const uint8_t*, size_t) { return false; }
 // spectate: --game-listen 28110 on channel 1) until the game closes.
 // Lobby: up to 10 members. Each member sets member data "role" = play|watch after entering; the host reports
 // PEER/WATCHER on that, keeps lobby data "players" (host + role play) and starts with the first "play" member.
-// The lobby stays joinable after START (lobby data "start" = host SteamID): watchers entering then get GO
-// spectate at once.
+// The lobby stays joinable after START (lobby data "start" = host SteamID, "player" = the chosen joiner's):
+// only that member goes GO join; every other member (watchers, late players, invites) goes GO spectate.
 SOCKET g_ctl = INVALID_SOCKET;
 std::mutex g_ctlLock;
 bool g_hosting = false, g_watching = false;
@@ -513,6 +515,9 @@ void Lobbies::OnEnter(LobbyEnter_t* e)
     if (e->m_EChatRoomEnterResponse != k_EChatRoomEnterResponseSuccess)
         return Emit("JOIN_FAILED");
     g_lobby = CSteamID(e->m_ulSteamIDLobby);
+    // A started lobby takes no more players: watch.
+    if (const char* s = SteamMatchmaking()->GetLobbyData(g_lobby, "start"); s && *s)
+        g_watching = true;
     SteamMatchmaking()->SetLobbyMemberData(g_lobby, "role", g_watching ? "watch" : "play");
     Emit("JOINED " + std::to_string(g_lobby.ConvertToUint64()) + " " +
          std::to_string(SteamMatchmaking()->GetLobbyOwner(g_lobby).ConvertToUint64()));
@@ -554,9 +559,13 @@ void Lobbies::OnData(LobbyDataUpdate_t* d)
         Emit(std::string(role == "watch" ? "WATCHER " : "PEER ") + std::to_string(who.ConvertToUint64()) + " " + SteamFriends()->GetFriendPersonaName(who));
         return;
     }
-    // The joiner or a watcher: the host set "start" (its SteamID) -> start our game.
+    // The joiner or a watcher: the host set "start" (its SteamID) -> start our game. Only the member named in
+    // "player" plays; anyone else spectates.
     if (g_hosting || d->m_ulSteamIDMember != d->m_ulSteamIDLobby || g_steamPeer.IsValid())
         return;
+    if (const char* p = SteamMatchmaking()->GetLobbyData(g_lobby, "player");
+        p && *p && std::strtoull(p, nullptr, 10) != SteamUser()->GetSteamID().ConvertToUint64())
+        g_watching = true;
     if (const char* s = SteamMatchmaking()->GetLobbyData(g_lobby, "start"); s && *s)
         Go(false, CSteamID(uint64(std::strtoull(s, nullptr, 10))));
 }
@@ -594,6 +603,7 @@ void Command(const std::string& line)
                 m != SteamUser()->GetSteamID() && g_roles[m.ConvertToUint64()] == "play")
             {
                 // Stays joinable: watchers may still come (they spectate from the start state).
+                SteamMatchmaking()->SetLobbyData(g_lobby, "player", std::to_string(m.ConvertToUint64()).c_str());
                 SteamMatchmaking()->SetLobbyData(g_lobby, "start", std::to_string(SteamUser()->GetSteamID().ConvertToUint64()).c_str());
                 Go(true, m);
                 return;

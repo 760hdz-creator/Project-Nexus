@@ -57,7 +57,7 @@ namespace session
 bool WaitPresenting(net::Message& m, int timeoutMs);
 namespace
 {
-enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7, MSG_SPEC_END = 8 };
+enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7, MSG_SPEC_END = 8, MSG_SPEC_HELLO = 9 };
 constexpr int kMaxAhead = 8;        // frames the local side may run past the last remote input
 uint32_t g_checkEvery = 120;     // PM_NET_CHECK_EVERY
 using Pad = std::array<uint8_t, 12>;
@@ -587,6 +587,9 @@ void MatchSetup()
     net::Message m;
     if (g_mode == 3)
     {
+        // Something must go out first: a host relay opens our game connection on our first message (Steam).
+        const uint8_t hello = 1;
+        net::Send(MSG_SPEC_HELLO, &hello, 1);
         if (!WaitPresenting(m, 600000) || m.type != MSG_MELEE || m.data.size() != kHead)
         {
             std::printf("[net] match setup: no rules from the host (spectator, offline match)\n");
