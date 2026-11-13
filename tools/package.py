@@ -23,7 +23,7 @@ AURORA = ROOT / "external" / "aurora"
 AURORA_LIB_SKIP = ["glfw3", "SDL3_test", "aurora_main", "imgui-src/examples"]
 # Prebuilt by us; the user PC builds only projectm.exe (+ XenonRecomp).
 PREBUILT = ["runtime/build/launcher.exe", "runtime/build/pm_net.exe", "runtime/build/steam_api64.dll",
-            "runtime/build/SDL3.dll"]
+            "runtime/build/SDL3.dll", "recomp/build/XenonRecomp/XenonRecomp.exe"]
 # Anything matching these is game data or built from it: abort if one slips into the tree.
 FORBIDDEN = ["*.wbfs", "*.iso", "*.dol", "*.rel", "*.pac", "*.gct", "*.elf", "*.brres", "*.thp", "*.brstm",
              "generated*/*", "Disc/*", "nand/*", "assets/*", "projectm.exe"]
@@ -80,6 +80,7 @@ def main():
         copy(lic, out / "licenses" / f"{lic.parent.name.removesuffix('-src')}-{lic.name}")
     for p in PREBUILT:
         copy(ROOT / p, out / p)
+    (out / "recomp/build/PREBUILT").write_text("XenonRecomp.exe ships prebuilt (tools/nexus_build.py does not rebuild it)" + chr(10))
     # Launcher deps before any build exists: Aurora DLLs (zlib1 etc.) + app-local VC++ runtime (VC\Redist,
     # redistributable by Microsoft's license). The game build later copies the same Aurora DLLs here.
     for dll in (out / "external/aurora/build").rglob("*.dll"):

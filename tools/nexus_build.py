@@ -89,8 +89,14 @@ def run(cmd, env=None, cwd=ROOT, log=None, phase=None):
         cmd = [shutil.which(str(cmd[0]), path=env["PATH"]) or cmd[0], *cmd[1:]]
     lo, hi = PHASE[phase] if phase else (0, 0)
     out = open(log, "wb") if log else None
-    p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    try:
+        p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    except OSError as e:
+        if getattr(e, "winerror", 0) == 225:  # ERROR_VIRUS_INFECTED: Defender blocked our freshly built tool
+            fail(f"Windows Security blocked {Path(str(cmd[0])).name} (a false positive on a freshly built program). "
+                 "Allow it in Windows Security > Virus & threat protection > Protection history, then press SET UP again.")
+        raise
     buf = b""
     while True:
         chunk = p.stdout.read1(4096) if hasattr(p.stdout, "read1") else p.stdout.read(4096)
@@ -390,9 +396,12 @@ def build(game, wbfs, mod, jobs):
     env = find_toolchain()
     jobs = jobs or default_jobs()
     # Always (incremental: seconds when nothing changed; an update may bring a new recompiler).
-    step("Building the recompiler (1-2 min the first time)")
-    cmake_build(ROOT / "recomp", ROOT / "recomp" / "build", [], env, jobs, "XenonRecomp", logs / "recomp.log",
-                "recompiler")
+    # Installs ship one prebuilt recompiler (recomp/build/PREBUILT): the same file on every PC, so a
+    # Defender false positive can be cleared once with Microsoft. Dev trees (no marker) rebuild it.
+    if not ((ROOT / "recomp" / "build" / "PREBUILT").exists() and RECOMP_EXE.exists()):
+        step("Building the recompiler (1-2 min the first time)")
+        cmake_build(ROOT / "recomp", ROOT / "recomp" / "build", [], env, jobs, "XenonRecomp", logs / "recomp.log",
+                    "recompiler")
     step("Linking the game modules (prelink, 1-2 min)")
     prelink(game)
     progress(PHASE["prelink"][1])
@@ -411,7 +420,7 @@ def build(game, wbfs, mod, jobs):
     try:
         run([RECOMP_EXE, ROOT / "config" / cfg, ROOT / "recomp/XenonUtils/ppc_context.h"], log=logs / f"recomp_{game}.log",
             phase="recomp")
-    except SystemExit:
+    except BaseException:  # failed or blocked (e.g. antivirus): put the previous generated code back
         shutil.rmtree(gen, ignore_errors=True)
         if old.exists():
             old.rename(gen)

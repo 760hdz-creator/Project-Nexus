@@ -4,6 +4,9 @@
 #   - Visual Studio 2022 Build Tools, C++ workload (MSVC headers/libs, Windows SDK, CMake, Ninja)
 #   - LLVM (clang-cl, the compiler the game code is tested with)
 # Runs hidden; each installer shows its own progress window (passive mode). Skips anything already present. Log: %TEMP%\ProjectNexus_toolchain.log
+# -ExcludeDir <folder>: also exclude that folder from Microsoft Defender (installer option; Defender's
+#   machine-learning scan can flag the unsigned programs a game build makes). -NoTools: only that.
+param([string]$ExcludeDir = '', [switch]$NoTools)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'  # PS 5.1 Invoke-WebRequest is very slow with the progress bar
 $LlvmVersion = '23.1.4'
@@ -12,6 +15,12 @@ Start-Transcript -Path $log -Append | Out-Null
 $tmp = Join-Path $env:TEMP 'ProjectNexus_setup'
 New-Item -ItemType Directory -Force $tmp | Out-Null
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+if ($ExcludeDir) {
+    try { Add-MpPreference -ExclusionPath $ExcludeDir; Write-Host "Defender exclusion added: $ExcludeDir" }
+    catch { Write-Host "Could not add the Defender exclusion: $_" }
+}
+if ($NoTools) { Stop-Transcript | Out-Null; exit 0 }
 
 function Get-File($url, $name) {
     $out = Join-Path $tmp $name
