@@ -126,12 +126,17 @@ namespace
         running = g;
         g_currentCtx = g->ctx;
         fiber::Switch(g->fiber);
+        // Resumed: the host FP control word (rounding, flush-to-zero) is global, but each guest context caches
+        // its own (fpscr.csr; recompiled code only rewrites the host's when its cache differs). Load ours, or
+        // denormal flushing would depend on which thread ran last (rollback: reverb tails differed on replay).
+        running->ctx->fpscr.setcsr(running->ctx->fpscr.csr);
     }
 
     void RunRetrace();
 }
 
 namespace audio { void RunFrame(); } // hle/audio.cpp
+namespace rollback { bool Active(); }
 namespace timebase { extern bool g_inInterrupt; } // timebase.cpp
 
 namespace sched
@@ -209,6 +214,29 @@ namespace sched
         perfSlept = {};
     }
 
+    void RunInterrupt(const std::function<void()>& fn)
+    {
+        const uint32_t before = Read32(G_RESCHEDULE);
+        Write32(G_RESCHEDULE, before + 1);
+        timebase::g_inInterrupt = true;
+        fn();
+        timebase::g_inInterrupt = false;
+        Write32(G_RESCHEDULE, before);
+    }
+
+    bool RunDeferred()
+    {
+        if (deferred.empty())
+            return false;
+        while (!deferred.empty())
+        {
+            auto fn = std::move(deferred.front());
+            deferred.pop_front();
+            RunInterrupt(fn);
+        }
+        return true;
+    }
+
     void Pump(bool block)
     {
         for (;;)
@@ -241,8 +269,9 @@ namespace sched
                 if (nextAudio < now - std::chrono::milliseconds(50))
                     nextAudio = now + AUDIO_PERIOD; // fell far behind: resync instead of bursting
                 // PM_NO_AX=1 (rollback sync-test diagnosis): no AX frames at all, so no guest audio callbacks.
+                // While rollback runs, AX frames are frame-locked (net/rollback.cpp RunSoundFrame), not wall clock.
                 static const bool noAx = std::getenv("PM_NO_AX") != nullptr;
-                if (!noAx)
+                if (!noAx && !rollback::Active())
                     checked("audio", [] { audio::RunFrame(); });
             }
             if (decArmed && now >= decDeadline)

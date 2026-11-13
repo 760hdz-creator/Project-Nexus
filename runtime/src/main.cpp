@@ -155,6 +155,12 @@ static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
     for (const PPCRegister* r : { &g_mainCtx.r24, &g_mainCtx.r25, &g_mainCtx.r26, &g_mainCtx.r27, &g_mainCtx.r28, &g_mainCtx.r29, &g_mainCtx.r30, &g_mainCtx.r31 })
         std::fprintf(stderr, " %08X", r->u32);
     std::fprintf(stderr, "\n");
+    if (g_currentCtx && g_currentCtx != &g_mainCtx)
+    {
+        const PPCContext& t = *g_currentCtx;
+        std::fprintf(stderr, "    running thread %08X: lr=%08llX r1=%08X r3=%08X r4=%08X r5=%08X r28-r31: %08X %08X %08X %08X\n",
+            mem::Read32(0x800000E4u), (unsigned long long)t.lr, t.r1.u32, t.r3.u32, t.r4.u32, t.r5.u32, t.r28.u32, t.r29.u32, t.r30.u32, t.r31.u32);
+    }
     // host call chain = recompiled guest call chain
     CONTEXT c = *ep->ContextRecord;
     STACKFRAME64 f{};

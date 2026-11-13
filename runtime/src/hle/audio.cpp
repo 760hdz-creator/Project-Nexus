@@ -20,6 +20,7 @@ namespace audio
     uint32_t listToRun = 0;
     bool deviceOpen = false;
     uint64_t frames = 0;
+    extern bool mute;
 
     void RunFrame()
     {
@@ -38,8 +39,18 @@ namespace audio
             axdsp::RunCommandList(listToRun, out);
             GuestCall(HLE_ADDR(__AXDSPResumeCallback), { 0 }); // DSP finished: next frame may start
         }
-        audio_out::Submit(out, axdsp::FRAME_SAMPLES);
+        if (!mute)
+            audio_out::Submit(out, axdsp::FRAME_SAMPLES);
         frames++;
+    }
+
+    // Rollback frame-locked mode (net/rollback.cpp RunSoundFrame): AX frames per game frame f, a pure function of
+    // f (one AX frame = 96 samples at 32 kHz = 182250 ticks, one game frame = 1013514 ticks), so every peer and
+    // every re-simulation runs the same AX frames at the same point. mute: re-simulated frames make no sound.
+    bool mute = false;
+    uint32_t TicksForFrame(uint32_t f)
+    {
+        return uint32_t((uint64_t(f) + 1) * 1013514u / 182250u - uint64_t(f) * 1013514u / 182250u);
     }
 }
 

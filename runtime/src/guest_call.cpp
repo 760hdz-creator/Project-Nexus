@@ -16,7 +16,10 @@ uint32_t GuestCall(uint32_t addr, std::initializer_list<uint32_t> args)
     for (uint32_t a : args)
         regs[i++]->u64 = a;
     depth++;
+    const uint32_t hostCsr = c.fpscr.getcsr();
+    c.fpscr.setcsr(c.fpscr.csr); // host FP mode = the copied context's cached one (see scheduler SwitchTo)
     (PPC_LOOKUP_FUNC(mem::base, addr))(c, mem::base);
+    c.fpscr.setcsr(hostCsr);
     depth--;
     return c.r3.u32;
 }

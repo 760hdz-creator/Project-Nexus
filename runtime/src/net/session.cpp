@@ -286,6 +286,7 @@ bool Begin(PPCContext& ctx)
         const uint64_t tb = Get<uint64_t>(p);
         const uint32_t retrace = Get<uint32_t>(p);
         std::memcpy(&ctx, p, sizeof(PPCContext));
+        ctx.fpscr.setcsr(ctx.fpscr.csr); // host FP mode follows the received context
         p += sizeof(PPCContext);
         const uint32_t n = Get<uint32_t>(p);
         gxbridge::Submit(); // pending GX commands reference display lists the host's pages replace
@@ -295,7 +296,7 @@ bool Begin(PPCContext& ctx)
             rollback::ApplyPage(g, p);
             p += 4096;
         }
-        if (g_mode == 3 && size_t(p - m.data.data()) + mem::LOCKED_CACHE_SIZE <= m.data.size())
+        if (size_t(p - m.data.data()) + mem::LOCKED_CACHE_SIZE <= m.data.size())
             std::memcpy(mem::Host(mem::LOCKED_CACHE), p, mem::LOCKED_CACHE_SIZE);
         timebase::SetBase(tb, 0);
         timebase::SetGuestRetraceCount(retrace);
@@ -327,6 +328,7 @@ bool Begin(PPCContext& ctx)
             const uint8_t* d = rollback::PageData(g);
             b.insert(b.end(), d, d + 4096);
         }
+        b.insert(b.end(), mem::Host(mem::LOCKED_CACHE), mem::Host(mem::LOCKED_CACHE) + mem::LOCKED_CACHE_SIZE);
         net::Send(MSG_STATE, b.data(), b.size());
         timebase::SetBase(tb, 0);
         std::printf("[net] state to the joiner: %zu of %zu pages differ\n", send.size(), mine.size());

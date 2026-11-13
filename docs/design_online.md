@@ -303,3 +303,37 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   CSS; any pick works, MatchSetup takes the host's head), a spectator arriving after the host's session
   ended gets nothing, no catch-up (a late spectator stays behind by its join time).
 
+
+## Sound step: frame-locked AX + sound state in the set (2026-11-13)
+- While rollback runs (sessions, sync tests) the scheduler's wall-clock AX frames are off. At the start of
+  frame f+1, before its record is collected, `RunSoundFrame` (net/rollback.cpp) runs:
+  1. Deferred replies (sched::RunDeferred), each followed by an OSYieldThread so woken higher-priority threads run.
+     A live frame got them in its VI wait; a re-simulated frame has no VI wait, so they must run here, before the AX
+     frames, or the stream data arrives at a different tick.
+  2. `audio::TicksForFrame(f)` AX frames (floor((f+1)*1013514/182250) - floor(f*1013514/182250), 5 or 6), each
+     followed by a yield, so the nw4r sound thread (prio 4) runs its frame and blocks again.
+  3. The deferred drain again (the TaskThread's stream reads issued during the ticks).
+  Afterwards every sound-side thread rests at its loop top, so thread stacks hold no state at the snapshot.
+  Re-simulated frames are muted (audio::mute skips the SDL submit).
+- Set additions (all builds; vanilla DOL addresses, also P+/REX): the Sound heap; AX state 80497F00+0x5D00 (voice
+  PBs), 8049ED60, nw4r object 804C2340+0x16970 (holds the task/sound thread stacks, excluded below), sound thread
+  queue + stream DVD staging buffer 804D8FD8+0x40A8 (reads land at 804D9060), task thread queues 804DD080, AX voice
+  priority stacks 804E4840+0x120, AX aux/output buffers 804E4960-804E8940 (aux A at 804E4960 is read but never
+  written in a match: a stale buffer that differed between peers), AX .sbss 805A0A20+0x120, 804C1C80, 8059E960.
+  Every non-main guest thread's OSThread (0x318) and stack (+0x304/+0x308) is excluded by walking the OS active
+  thread list in BuildSet. "Sound" left kNotSynced (start sync sends it). The sound handle-id exclusions
+  (kSoundIdWords, 805A01C0/805A01D8 words) are gone; PM_RB_SOUND_EXCL=1 brings the ids back (diagnostic).
+- Wall-clock writers kept out: 805A08C0-805A08D8 (rewritten in every VI wait), OS words, __DVDThreadQueue. The nw4r
+  RemoteSpeakerManager alarm (fn_801C2D8C, 6.7 ms) is off while rollback runs: it advanced AX .sbss 805A0A9C.
+- Host FP mode: each PPCContext caches its MXCSR (fpscr.csr) and recompiled code only rewrites the host's when the
+  cache differs, so flush-to-zero depended on which thread ran last. Now: SwitchTo loads the resumed context's csr,
+  GuestCall loads the copied context's (and restores after), every rewind / start sync sets it from the restored
+  context. The joiner also gets the host's locked cache in the start state (only spectators did).
+- Results: single-instance PM_RB_SYNCTEST=8 PM_RB_ALT=1 PM_RB_IGNORE_IO=1 153/153 clean (vanilla match); n=1
+  126/128 (Tmp scratch byte, not hashed in sessions). Loopback lag 100 delay 0, no exclusions: vanilla 37/37 x2,
+  38/38 with AUDIO=1, spectators 36/36 x2; P+ players in sync 5/5 runs, spectator DESYNC in 1 of 5 runs (OPEN, not
+  reproduced since); REX late-match DESYNC (input recorder ring fn_8004B8BC at 805BC020 shifted by one entry on one
+  peer) also happens on the commit before this step (1 of 3 baseline runs): OPEN, not sound.
+- Tools: PM_RB_SOUNDPAGES=1 (pages/granules a sound frame writes outside the set), PM_RB_VIWRITES=1 (set pages
+  written during VI waits), PM_RB_THREADS=1 (excluded thread stacks), PM_RB_SNDLOG=1|2 (per-frame/per-tick sound
+  hashes over set bytes, original vs replay or peer vs peer), PM_AX_AUXLOG=1 (aux/PB/output buffer addresses).

@@ -14,4 +14,6 @@ namespace sched
     void SetDecrementer(uint32_t ticks);       // PPCMtdec: fire the decrementer exception after `ticks` timebase ticks
     uint32_t RetraceQueue();                   // guest OSThreadQueue woken on every VI retrace
     void DumpThreads();                        // watchdog diagnostics
+    bool RunDeferred();                        // run queued deferred replies now (as interrupts); false if none
+    void RunInterrupt(const std::function<void()>& fn); // interrupt work from a running thread: scheduler locked, no switch inside
 }

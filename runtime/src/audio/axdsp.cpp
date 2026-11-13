@@ -324,6 +324,9 @@ namespace axdsp
                 for (uint32_t pb = r32(); pb && voices < 128; voices++)
                 {
                     uint32_t g = Guest(pb);
+                    static int pbLog = std::getenv("PM_AX_AUXLOG") ? 400 : 0;
+                    if (pbLog > 0 && pbLog--)
+                        std::printf("[ax] pb %08X\n", g);
                     if (!Readable(g, PB_SIZE))
                         break;
                     ProcessVoice(g);
@@ -337,6 +340,9 @@ namespace axdsp
                 int b = BUS_A + (cmd - CMD_MIX_AUXA);
                 int32_t vol = r16();
                 uint32_t in = r32(), outAddr = r32();
+                static int auxLog = std::getenv("PM_AX_AUXLOG") ? 64 : 0;
+                if (auxLog > 0 && auxLog--)
+                    std::printf("[ax] aux %c in %08X out %08X vol %d\n", 'A' + (cmd - CMD_MIX_AUXA), in, outAddr, vol);
                 WriteBus(in, bus[b]);              // sends -> guest effect callback input
                 ReadBus(outAddr, bus[BUS_MAIN], vol); // last frame's effect output -> main
                 break;
@@ -357,6 +363,9 @@ namespace axdsp
             {
                 int32_t vol = r16();
                 uint32_t surround = Guest(r32()), lr = Guest(r32());
+                static int outLog = std::getenv("PM_AX_AUXLOG") ? 16 : 0;
+                if (outLog > 0 && outLog--)
+                    std::printf("[ax] output surround %08X lr %08X\n", surround, lr);
                 if (Readable(surround, N * 4))
                     for (int i = 0; i < N; i++)
                         Write32(surround + i * 4, uint32_t(bus[BUS_MAIN][2][i]));

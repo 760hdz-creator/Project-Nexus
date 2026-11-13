@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <string>
@@ -32,6 +33,8 @@
 extern "C" uint8_t g_ppcDirtyPages[0x40000] = {};
 
 namespace gxbridge { void Submit(); }
+namespace audio { void RunFrame(); uint32_t TicksForFrame(uint32_t f); extern bool mute; }
+namespace timebase { extern bool g_inInterrupt; }
 namespace session { bool Enabled(); bool TryBegin(PPCContext& ctx); int64_t BeforeFrame(uint32_t frame); void AtFrameStart(uint32_t frame); }
 namespace timebase { void EndFrameMode(); uint64_t ThreadReads(uint32_t thread); void SetFrame(uint32_t frame); uint32_t GuestRetraceCount(); void SetGuestRetraceCount(uint32_t value); }
 
@@ -91,7 +94,15 @@ const char* const kHeaps[] = { "System", "Effect", "Fighter1Instance", "Fighter2
     "Fighter4Resoruce2", "StageResoruce", "IteamResource", "PokemonResource", "AssistFigureResource",
     "ItemExtraResource", "WiiPad", "Replay", "Tmp", "MenuInstance", "OverlayFighter1", "OverlayFighter2",
     "OverlayFighter3", "OverlayFighter4", "FighterKirbyResource1", "FighterKirbyResource2", "FighterKirbyResource3",
-    "CommonResource", "System FW" }; // System FW (whole): gfPadSystem queue + bookkeeping, file IO, tasks, camera
+    "CommonResource", "System FW", "Sound" }; // System FW (whole): gfPadSystem queue + bookkeeping, file IO, tasks, camera
+// Sound (2026-11-12, frame-locked AX in RunSoundFrame): the Sound heap minus every guest thread's OSThread and stack
+// (BuildSet walks the thread list: the nw4r sound and task threads live there), plus the DOL objects a sound frame
+// changes (PM_RB_SOUNDPAGES granule log, vanilla match): AX state 80497F00, 8049ED60, nw4r sound object 804C2340,
+// sound thread message queue 804D8FD8 (after its OSThread 804D8CC0) + stream DVD staging buffer 804D9060 (0x4020),
+// task thread queues 804DD080, DSP/AX buffers
+// 804E4960-804E8940 (aux A buffers 804E4960 are read but never written in a match: found by peer diff), AX .sbss 805A0A20-805A0B40, AX voice priority stacks 804E4840-804E4960 (__AXRemoveFromStack),
+// 804C1C80, 8059E960 (all written every sound frame). Left out: OS words, 805A08C0-805A08D8 (also rewritten in every
+// VI wait: wall clock), __DVDThreadQueue.
 
 struct Range { uint32_t addr, size; };
 std::vector<uint32_t> g_alarms;   // every OSAlarm seen (OSCreateAlarm / OSSetAlarm hooks)
@@ -113,6 +124,9 @@ const Range kAdd[] = {
     { 0x80494E00, 0x3C0 }, { 0x805B7480, 0x1E0 }, { 0x8049EDD8, 0x5068 }, { 0x804A3E70, 0x20 }, // render, ef
     { 0x800030C8, 0x8 }, { 0x805BC0C0, 0x3C8 },                                             // modules
     { 0x805A01C0, 0x20 },                                                                   // sound handle id counter 805A01D4 (granule)
+    { 0x80497F00, 0x5D00 }, { 0x8049ED60, 0x20 }, { 0x804C2340, 0x16970 }, { 0x804D8FD8, 0x40A8 }, // sound (above kHeaps)
+    { 0x804DD080, 0xA0 }, { 0x804E4960, 0x3200 }, { 0x804E7AE0, 0xE60 }, { 0x805A0A20, 0x120 }, // + AX .sbss
+    { 0x804C1C80, 0x80 }, { 0x804E4840, 0x120 }, { 0x8059E960, 0x20 },  // AX voice stacks etc.
 #ifdef PM_PPLUS
     { 0x807824D4, 0x4 }, { 0x935F0000, 0x2000 }, { 0x805A7400, 0x2000 }, { 0x80584080, 0x20 }, { 0x80588000, 0x4C0 },
 #endif
@@ -129,7 +143,7 @@ const Range kAdd[] = {
 // Sound handle ids: playSE (sndSystem::playSE 800742B0) returns lbl_805A01D4 (+0x100 per start, masked
 // 0x7FFFFF00) + the voice slot. 805A01D4 is in the set (granule 805A01C0); the granule's other sound words keep
 // their live value. PM_RB_SOUND_EXCL=0 drops the handle-id exclusions below (to test the counter fix).
-const Range kExcludeWords[] = { { 0x805B5014, 0x4 }, { 0x805B5070, 0x38 }, { 0x805A01C0, 0x14 }, { 0x805A01D8, 0x8 } };
+const Range kExcludeWords[] = { { 0x805B5014, 0x4 }, { 0x805B5070, 0x38 } };
 const Range kSoundIdWords[] = { { 0x80623148, 0x10 },
 #ifdef PM_PPLUS
     { 0x935F0938, 0x4 },
@@ -137,8 +151,9 @@ const Range kSoundIdWords[] = { { 0x80623148, 0x10 },
 };
 const std::vector<Range> g_excludeWords = [] {
     std::vector<Range> v(std::begin(kExcludeWords), std::end(kExcludeWords));
+    // Sound state is in the set since the frame-locked sound step; PM_RB_SOUND_EXCL=1 brings these back (diagnostic).
     const char* e = std::getenv("PM_RB_SOUND_EXCL");
-    if (!e || std::atoi(e) != 0)
+    if (e && std::atoi(e) != 0)
         v.insert(v.end(), std::begin(kSoundIdWords), std::end(kSoundIdWords));
     return v;
 }();
@@ -147,7 +162,7 @@ const Range kExclude[] = { { 0x804A3E90, 0x578 }, { 0x80611F40, 0x20 }, { 0x805B
 
 // Session start sync only: every other named heap too (resource heaps hold data that set objects point into,
 // e.g. InfoResource), except heaps owned by the OS, sound, GX and the network library.
-const char* const kNotSynced[] = { "Sound", "Thread", "RenderFifo", "Network", "CopyFB" };
+const char* const kNotSynced[] = { "Thread", "RenderFifo", "Network", "CopyFB" };
 
 void BuildSet(bool startSync = false)
 {
@@ -172,6 +187,19 @@ void BuildSet(bool startSync = false)
         Mark(0x804A3E90, 0x578, 1); // nw4r::ef draw strategies: emitter lists into the synced Effect heap
     for (uint32_t a : g_alarms)
         Mark(a, 0x30, 0); // OSAlarm: handler, tag, fire, prev, next, period, start
+    // Every other guest thread's OSThread and stack (OS active queue 800000DC, nextActive +0x2FC; stackBase +0x304,
+    // stackEnd +0x308): thread state is never rewound. The main thread's frame lives in kAdd (805B4EF0).
+    for (uint32_t t = mem::Read32(0x800000DCu), n = 0; t && n < 64; t = mem::Read32(t + 0x2FC), ++n)
+        if (t != 0x804DD558u) // DefaultThread (main)
+        {
+            Mark(t, 0x318, 0);
+            const uint32_t hi = mem::Read32(t + 0x304), lo = mem::Read32(t + 0x308);
+            if (lo < hi && hi - lo <= 0x100000)
+                Mark(lo, hi - lo, 0);
+            static const bool logThreads = std::getenv("PM_RB_THREADS") != nullptr;
+            if (logThreads)
+                std::printf("[rb] thread %08X out of the set, stack %08X-%08X\n", t, lo, hi);
+        }
     std::fill(g_pageInSet.begin(), g_pageInSet.end(), 0);
     size_t granules = 0;
     for (uint32_t i = 0; i < 0x40000u; ++i)
@@ -457,6 +485,106 @@ void HashDump(const PPCContext& ctx)
 }
 } // namespace
 
+// Frame-locked sound (while rollback runs; the scheduler's wall-clock AX frames are off): at the start of
+// frame f+1 the AX frames of frame f run (audio::TicksForFrame), each followed by a yield so the woken nw4r sound
+// thread (prio 4, above the main thread's 16) runs until it blocks again. Live and re-simulated frames do the
+// same at the same point, so sound state is a function of the frame; re-simulated frames are muted.
+void RunSoundFrame(PPCContext& ctx, uint32_t frame, bool resim)
+{
+    static const bool noAx = std::getenv("PM_NO_AX") != nullptr;
+    if (noAx)
+        return;
+    // PM_RB_SOUNDPAGES=1: learning the set. Counts the pages outside the set the sound frame dirties, and the
+    // 32-byte granules outside the set it changes in DOL data/bss 80490000-805D0000 (sound and OS objects share pages).
+    static const bool learn = std::getenv("PM_RB_SOUNDPAGES") != nullptr;
+    static std::map<uint32_t, uint32_t> seen, granules;
+    constexpr uint32_t kLo = 0x80490000u, kHi = 0x805D0000u;
+    std::vector<uint8_t> saved, before;
+    if (learn)
+    {
+        saved.assign(std::begin(g_ppcDirtyPages), std::end(g_ppcDirtyPages));
+        std::memset(g_ppcDirtyPages, 0, sizeof(g_ppcDirtyPages));
+        before.assign(Host(kLo), Host(kLo) + (kHi - kLo));
+    }
+    audio::mute = resim;
+    // PM_RB_SNDLOG=1: per sound frame, hashes of the sound state before/after (original vs replay comparison).
+    static const int sndLog = std::getenv("PM_RB_SNDLOG") ? std::atoi(std::getenv("PM_RB_SNDLOG")) : 0; // 1 = hashes, 2 = counts only
+    auto hashRange = [](uint32_t a, uint32_t n) {
+        uint64_t h = 1469598103934665603ull;
+        for (uint32_t i = 0; i < n; ++i)
+            if (uint32_t o; ShadowOfs(a + i, o) && g_set[o >> kGranuleShift]) // set bytes only (comparable across peers)
+                h = (h ^ Host(a)[i]) * 1099511628211ull;
+        return h;
+    };
+    int pre = 0;
+    const int ioAtStart = int(sched::IoPending());
+    uint64_t hPre = 0;
+    auto sndHash = [&] { return hashRange(0x90199800u, 0x90DE5000u - 0x90199800u) ^ (hashRange(0x90DE9000u, 0x90E61400u - 0x90DE9000u) * 3) ^ (hashRange(0x804E4840u, 0x4100u) * 5) ^ (hashRange(0x80497F00u, 0x5D00u) * 7) ^ (hashRange(0x804CA340u, 0x804DD120u - 0x804CA340u) * 11) ^ (hashRange(0x805A0A20u, 0x120u) * 13); };
+    const uint64_t h0 = sndLog == 1 ? sndHash() : 0;
+    int post = 0;
+    // Replies to reads the frame's own code issued (e.g. a stream start): a live frame got them in its VI wait,
+    // before these AX frames; a re-simulated frame has no VI wait, so they run here, in the same order.
+    for (int k = 0; k < 64 && sched::RunDeferred(); ++k, ++pre)
+    {
+        PPCContext c = ctx;
+        HLE_SUB_OSYieldThread(c, mem::base);
+    }
+    hPre = sndLog == 1 ? sndHash() : 0;
+    std::vector<uint64_t> tickHashes;
+    struct OnExit { std::function<void()> f; ~OnExit() { f(); } } logAtEnd{ [&] {
+        if (sndLog)
+        {
+            std::printf("[snd] frame %u %s pre %d io %d in %016llX afterpre %016llX out %016llX ticks", frame, resim ? "replay" : "orig", pre,
+                ioAtStart, (unsigned long long)h0, (unsigned long long)hPre, (unsigned long long)(sndLog == 1 ? sndHash() : uint64_t(post)));
+            for (uint64_t t : tickHashes)
+                std::printf(" %08X", uint32_t(t));
+            std::printf("\n");
+        }
+    } };
+    for (uint32_t n = audio::TicksForFrame(frame); n; --n)
+    {
+        sched::RunInterrupt([] { audio::RunFrame(); });
+        if (sndLog == 1)
+            tickHashes.push_back(sndHash());
+        PPCContext c = ctx;
+        HLE_SUB_OSYieldThread(c, mem::base);
+        if (sndLog == 1)
+            tickHashes.push_back(sndHash());
+    }
+    // Replies to reads the sound frame issued (nw4r TaskThread stream loads; DVD data is copied at issue): run
+    // them here so every sound-side thread is back at rest before the frame's snapshot. Live frames already
+    // drained them in the VI wait; re-simulated frames have no VI wait.
+    for (int k = 0; k < 64 && sched::RunDeferred(); ++k, ++post)
+    {
+        PPCContext c = ctx;
+        HLE_SUB_OSYieldThread(c, mem::base);
+    }
+    audio::mute = false;
+    if (learn)
+    {
+        for (uint32_t a = 0; a < kHi - kLo; a += 32)
+            if (std::memcmp(before.data() + a, Host(kLo + a), 32) && [&] { uint32_t o; return ShadowOfs(kLo + a, o) && !g_set[o >> kGranuleShift]; }())
+                ++granules[kLo + a];
+        for (uint32_t i = 0; i < 0x40000u; ++i)
+        {
+            if (g_ppcDirtyPages[i] && !g_pageInSet[i])
+                ++seen[0x80000000u + (i << kPageShift)];
+            g_ppcDirtyPages[i] |= saved[i];
+        }
+        if (frame % 600 == 599)
+        {
+            std::printf("[rb] sound frame pages outside the set (frame %u):", frame);
+            for (auto& [g, n] : seen)
+                std::printf(" %08X:%u", g, n);
+            std::printf("\n[rb] sound frame granules (frame %u):", frame);
+            for (auto& [g, n] : granules)
+                std::printf(" %08X:%u", g, n);
+            std::printf("\n");
+            std::fflush(stdout);
+        }
+    }
+}
+
 // Main loop frame start (gfPadSystem::updateSystem from the loop).
 void FrameStart(PPCContext& ctx)
 {
@@ -486,6 +614,7 @@ void FrameStart(PPCContext& ctx)
     // inputs, so the old undo data is stale) and keeps the record's pads.
     if (!beginning)
     {
+        RunSoundFrame(ctx, g_frame - 1, g_replaying);
         Frame f = Collect(g_frame - 1);
         // PM_RB_VERIFY=<k>: every k frames, set pages whose live content differs from the shadow right after
         // Collect = writes that never marked the dirty map (a later rewind would restore stale bytes).
@@ -542,6 +671,7 @@ void FrameStart(PPCContext& ctx)
         {
             timebase::SetGuestRetraceCount(f->retrace);
             ctx = f->regs;
+            ctx.fpscr.setcsr(ctx.fpscr.csr); // host FP mode follows the restored context
             if (f->lc.size() == mem::LOCKED_CACHE_SIZE)
                 std::memcpy(Host(mem::LOCKED_CACHE), f->lc.data(), f->lc.size());
         }
@@ -574,6 +704,7 @@ void FrameStart(PPCContext& ctx)
         {
             timebase::SetGuestRetraceCount(f->retrace);
             ctx = f->regs;
+            ctx.fpscr.setcsr(ctx.fpscr.csr); // host FP mode follows the restored context
             if (f->lc.size() == mem::LOCKED_CACHE_SIZE)
                 std::memcpy(Host(mem::LOCKED_CACHE), f->lc.data(), f->lc.size());
         }
@@ -610,6 +741,7 @@ void FrameStart(PPCContext& ctx)
         {
             timebase::SetGuestRetraceCount(f->retrace);
             ctx = f->regs;
+            ctx.fpscr.setcsr(ctx.fpscr.csr); // host FP mode follows the restored context
             if (f->lc.size() == mem::LOCKED_CACHE_SIZE)
                 std::memcpy(Host(mem::LOCKED_CACHE), f->lc.data(), f->lc.size());
         }
@@ -650,6 +782,7 @@ void OnHeap(const std::string& name, uint32_t head, uint32_t end)
 uint32_t Read32Pub(uint32_t guest) { return Read32(guest); }
 
 bool Resimulating() { return g_replaying; }
+bool PageInSet(uint32_t index) { return g_pageInSet[index] != 0; }
 uint32_t LiveFrame() { return g_frame - 1; }
 
 void SessionStart()
@@ -861,7 +994,33 @@ HLE(fn_80023AE4)
     if (rollback::Resimulating())
         return;
     timebase::g_frozenThread = mem::Read32(0x800000E4u);
+    // PM_RB_VIWRITES=1: set pages dirtied during the display copy + VI wait (interrupt work, other threads).
+    static const bool viWrites = std::getenv("PM_RB_VIWRITES") != nullptr;
+    std::vector<uint8_t> saved;
+    if (viWrites && rollback::Active())
+    {
+        saved.assign(std::begin(g_ppcDirtyPages), std::end(g_ppcDirtyPages));
+        std::memset(g_ppcDirtyPages, 0, sizeof(g_ppcDirtyPages));
+    }
     HLE_ORIG(fn_80023AE4)(ctx, base);
+    if (!saved.empty())
+    {
+        static std::map<uint32_t, uint32_t> seen;
+        static uint32_t calls = 0;
+        for (uint32_t i = 0; i < 0x40000u; ++i)
+        {
+            if (g_ppcDirtyPages[i] && rollback::PageInSet(i))
+                ++seen[0x80000000u + (i << 12)];
+            g_ppcDirtyPages[i] |= saved[i];
+        }
+        if (++calls % 300 == 0)
+        {
+            std::printf("[rb] set pages written in VI waits (%u):", calls);
+            for (auto& [g, n] : seen)
+                std::printf(" %08X:%u", g, n);
+            std::printf("\n");
+        }
+    }
     timebase::g_frozenThread = 0;
 }
 
@@ -894,4 +1053,14 @@ HLE(OSSetPeriodicAlarm)
 {
     rollback::OnAlarm(ctx.r3.u32);
     HLE_ORIG(OSSetPeriodicAlarm)(ctx, base);
+}
+
+// nw4r RemoteSpeakerManager's periodic alarm (6.7 ms, wall clock): it advances the AX remote speaker state
+// (AX .sbss 805A0A9C, in the set). Off while rollback runs, like the pad alarm (Wii Remote speakers are silent).
+HLE_DECLARE_ORIG(fn_801C2D8C);
+HLE(fn_801C2D8C)
+{
+    if (rollback::Active())
+        return;
+    HLE_ORIG(fn_801C2D8C)(ctx, base);
 }
