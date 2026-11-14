@@ -38,6 +38,14 @@ struct LobbyClient
     int watchers = 0; // hosting: members watching
     struct Lobby { std::string id, name; int players; bool started; };
     std::vector<Lobby> lobbies;
+    // Room (docs/design_online.md "Rooms"): pm_net sends the whole member list on every change.
+    struct Member { std::string id, name; int slot; }; // slot 1 host, 2 P2, 0 watching
+    std::vector<Member> members, roomNext;
+    bool roomPrivate = false;
+    std::string roomCode;                               // private rooms: 6 characters, shown as ABC-DEF
+    struct Friend { std::string id, name; bool inApp; };
+    std::vector<Friend> friends, friendsNext;
+    bool friendsLoading = false;
     std::string goRole; // "host"/"join"/"spectate" once the match should start; the caller takes it
     std::string tag;    // "<game id>:<exe hash>": only identical builds list each other
 
@@ -134,6 +142,10 @@ struct LobbyClient
         lobbies.clear();
         peerName.clear();
         message.clear();
+        members.clear();
+        friends.clear();
+        roomCode.clear();
+        roomPrivate = false;
         watching = false;
         watchers = 0;
     }
@@ -146,12 +158,24 @@ struct LobbyClient
         send(ctl, s.data(), int(s.size()), 0);
     }
 
-    void Host() { Send("HOST " + tag); }
+    void Host(bool priv = false) { Send("HOST " + tag + (priv ? " priv" : " pub")); }
     void Refresh() { lobbies.clear(); listing = true; Send("LIST " + tag); }
     void Join(const std::string& id) { watching = false; Send("JOIN " + id); }
+    void JoinCode(const std::string& code) { watching = false; message = "Looking for room " + code + "..."; messageError = false; Send("CODE " + tag + " " + code); }
     void Watch(const std::string& id) { watching = true; Send("WATCH " + id); }
     void StartMatch() { Send("START"); }
-    void Leave() { Send("LEAVE"); state = Ready; peerName.clear(); message.clear(); watching = false; watchers = 0; Refresh(); }
+    void Kick(const std::string& id) { Send("KICK " + id); }
+    void LoadFriends() { friendsNext.clear(); friendsLoading = true; Send("FRIENDS"); }
+    void InviteTo(const std::string& id, const std::string& name) { Send("INVITE_TO " + id); message = "Invite sent to " + name + "."; messageError = false; }
+    void Leave()
+    {
+        Send("LEAVE");
+        state = Ready, peerName.clear(), message.clear(), watching = false, watchers = 0;
+        members.clear(), roomCode.clear(), roomPrivate = false;
+        Refresh();
+    }
+    // "K7QF2M" -> "K7Q-F2M"
+    static std::string ShowCode(const std::string& c) { return c.size() == 6 ? c.substr(0, 3) + "-" + c.substr(3) : c; }
 
     void Line(const std::string& l)
     {
@@ -167,16 +191,42 @@ struct LobbyClient
         auto word = [&](size_t n) { return n < w.size() ? w[n] : std::string(); };
         auto rest = [&](size_t n) { size_t p = 0; for (size_t i = 0; i < n && p != std::string::npos; ++i) { p = arg.find(' ', p); if (p != std::string::npos) ++p; } return p == std::string::npos ? std::string() : arg.substr(p); };
         if (cmd == "ME")
-            state = Ready, me = rest(1), message.clear(), Refresh();
+            state = Ready, me = rest(1), message.clear(), Send("TAG " + tag), Refresh();
         else if (cmd == "HOSTED")
-            state = Hosting, message = "Lobby open. Waiting for a player to join...", messageError = false;
+            state = Hosting, roomCode = word(1), roomPrivate = !roomCode.empty(), messageError = false,
+            message = roomPrivate ? "Private room open. Give your friends the code or invite them." : "Room open. Waiting for a player to join...";
+        else if (cmd == "ROOM")
+            roomPrivate = word(0) == "priv", roomCode = word(1) == "-" ? std::string() : word(1), roomNext.clear();
+        else if (cmd == "MEMBER")
+            roomNext.push_back({ word(0), rest(2), std::atoi(word(1).c_str()) });
+        else if (cmd == "ROOM_END")
+        {
+            members = roomNext;
+            peerName.clear();
+            for (const Member& m : members)
+                if (m.slot == 2)
+                    peerName = m.name;
+        }
+        else if (cmd == "FRIEND")
+            friendsNext.push_back({ word(0), rest(2), word(1) == "1" });
+        else if (cmd == "FRIENDS_END")
+        {
+            friends = friendsNext, friendsLoading = false;
+            std::stable_sort(friends.begin(), friends.end(), [](const Friend& a, const Friend& b) { return a.inApp > b.inApp; });
+        }
+        else if (cmd == "CODE_NOT_FOUND")
+            message = "No room with that code. Check the code, and that you both have the same game and Project Nexus version.",
+            messageError = true;
+        else if (cmd == "KICKED")
+            state = Ready, members.clear(), peerName.clear(), roomCode.clear(), message = "The host removed you from the room.",
+            messageError = true, Refresh();
         else if (cmd == "LOBBY")
             lobbies.push_back({ word(0), rest(3), std::atoi(word(1).c_str()), word(2) == "1" });
         else if (cmd == "LIST_END")
             listing = false;
         else if (cmd == "JOINED")
             state = Joined, messageError = false,
-            message = watching ? "Watching. The match shows here once the host starts it." : "Joined. Waiting for the host to start the match...";
+            message = watching ? "Watching. The match shows here once the host starts it." : "In the room. Waiting for the host to start...";
         else if (cmd == "JOIN_FAILED")
             message = "Could not join that lobby (full or gone).", messageError = true;
         else if (cmd == "PEER")

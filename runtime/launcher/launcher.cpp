@@ -11,6 +11,7 @@
 #include "icon_rgba.h"
 #ifdef _WIN32
 #include "../src/net/lobby_client.h"
+#include "../src/net/room_ui.h"
 #include "../src/gpu/gfx_settings.h"
 #include "updater.h"
 #endif
@@ -789,7 +790,7 @@ namespace
     {
         if (!open)
             return;
-        ImGui::SetNextWindowSize(ImVec2(560 * scale, 420 * scale), ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(ImVec2(600 * scale, 600 * scale), ImGuiCond_Appearing);
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (!ImGui::Begin("Online (Steam)", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings))
             return ImGui::End();
@@ -810,7 +811,7 @@ namespace
         ImGui::Separator();
         if (online.state == S::Off)
         {
-            ImGui::TextWrapped("1 vs 1 rollback netplay over Steam. The Steam client must be running.");
+            ImGui::TextWrapped("1 vs 1 rollback netplay over Steam rooms (public, or private with a code and invites). The Steam client must be running.");
             if (ImGui::Button("Connect to Steam"))
                 online.Start(root / "runtime" / "build" / "pm_net.exe", root / "logs" / "pm_net.log");
         }
@@ -837,47 +838,8 @@ namespace
                     ImGui::TextDisabled("When you host, these apply to both players. In a match: F2 shows ping and sync.");
                     ImGui::Separator();
                 }
-                if (ImGui::Button("Host a lobby"))
-                    online.Host();
-                ImGui::SameLine();
-                ImGui::BeginDisabled(online.listing);
-                if (ImGui::Button(online.listing ? "Searching..." : "Refresh"))
-                    online.Refresh();
-                ImGui::EndDisabled();
-                ImGui::BeginChild("##lobbies", ImVec2(0, 180 * scale), ImGuiChildFlags_Borders);
-                if (online.lobbies.empty() && !online.listing)
-                    ImGui::TextDisabled("No open lobbies for this game and version. Both players need the same Project Nexus version (Updates...).");
-                for (const S::Lobby& l : online.lobbies)
-                {
-                    ImGui::PushID(l.id.c_str());
-                    ImGui::BeginDisabled(l.players >= 2 || l.started);
-                    if (ImGui::Button("Join"))
-                        online.Join(l.id);
-                    ImGui::EndDisabled();
-                    ImGui::SameLine();
-                    if (ImGui::Button("Watch"))
-                        online.Watch(l.id);
-                    ImGui::SameLine();
-                    ImGui::Text("%s  (%d/2)%s", l.name.c_str(), l.players, l.started ? "  in match" : "");
-                    ImGui::PopID();
-                }
-                ImGui::EndChild();
             }
-            else
-            {
-                if (online.state == S::Hosting && online.watchers > 0)
-                    ImGui::Text("%d watching", online.watchers);
-                if (online.state == S::Hosting)
-                {
-                    ImGui::BeginDisabled(online.peerName.empty());
-                    if (ImGui::Button("Start match"))
-                        online.StartMatch();
-                    ImGui::EndDisabled();
-                    ImGui::SameLine();
-                }
-                if (ImGui::Button("Leave lobby"))
-                    online.Leave();
-            }
+            net::DrawRooms(online, scale);
         }
         if (!online.message.empty())
         {

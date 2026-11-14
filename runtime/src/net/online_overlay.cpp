@@ -5,6 +5,7 @@
 // scMelee takes the picks). Drawn with Aurora's Dear ImGui between begin/end frame (gx_bridge Present).
 // While it is open the guest's pads read neutral.
 #include "lobby_client.h"
+#include "room_ui.h"
 #include <imgui.h>
 #include <cstdio>
 #include <cstdlib>
@@ -198,7 +199,7 @@ void Draw()
 #ifdef _WIN32
         using S = net::LobbyClient;
         S& c = g_client;
-        ImGui::TextWrapped("1 vs 1 rollback netplay over Steam. Both players need the same build. B or Esc closes.");
+        ImGui::TextWrapped("1 vs 1 rollback netplay over Steam rooms (public, or private with a code). Both players need the same build. B or Esc closes.");
         ImGui::Separator();
         if (c.state == S::Off)
         {
@@ -210,49 +211,7 @@ void Draw()
         else
         {
             ImGui::Text("Signed in as %s", c.me.c_str());
-            if (c.state == S::Ready)
-            {
-                if (ImGui::Button("Host a lobby"))
-                    c.Host();
-                ImGui::SameLine();
-                ImGui::BeginDisabled(c.listing);
-                if (ImGui::Button(c.listing ? "Searching..." : "Refresh"))
-                    c.Refresh();
-                ImGui::EndDisabled();
-                ImGui::BeginChild("##lobbies", ImVec2(0, 200 * s), ImGuiChildFlags_Borders);
-                if (c.lobbies.empty() && !c.listing)
-                    ImGui::TextDisabled("No open lobbies for this game and version. Both players need the same Project Nexus version (Updates...).");
-                for (const S::Lobby& l : c.lobbies)
-                {
-                    ImGui::PushID(l.id.c_str());
-                    ImGui::BeginDisabled(l.players >= 2 || l.started);
-                    if (ImGui::Button("Join"))
-                        c.Join(l.id);
-                    ImGui::EndDisabled();
-                    ImGui::SameLine();
-                    if (ImGui::Button("Watch"))
-                        c.Watch(l.id);
-                    ImGui::SameLine();
-                    ImGui::Text("%s  (%d/2)%s", l.name.c_str(), l.players, l.started ? "  in match" : "");
-                    ImGui::PopID();
-                }
-                ImGui::EndChild();
-            }
-            else
-            {
-                if (c.state == S::Hosting && c.watchers > 0)
-                    ImGui::Text("%d watching", c.watchers);
-                if (c.state == S::Hosting)
-                {
-                    ImGui::BeginDisabled(c.peerName.empty());
-                    if (ImGui::Button("Start match"))
-                        c.StartMatch();
-                    ImGui::EndDisabled();
-                    ImGui::SameLine();
-                }
-                if (ImGui::Button("Leave lobby"))
-                    c.Leave();
-            }
+            net::DrawRooms(c, s);
         }
         if (!c.message.empty())
         {

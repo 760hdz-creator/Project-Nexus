@@ -367,3 +367,22 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
 - Test: `BUILD=build_rex sh tools/net_test.sh 170 PM_NET_LAG=60` (CSS=1 is the REX default; scripts
   tools/regress/net_rex_{host,join}_css.script; net_test uses a fresh NAND per instance and autopress only for
   vanilla). First run: both CSS + stage select in lockstep, identical records, match 49/49 checkpoints in sync.
+
+## Rooms (2026-11-14, step 1 of Dolphin-style netplay)
+- User plan: public or private rooms, room codes, Steam invites, room screen; then everyone boots together synced
+  from frame 0 (step 2); then up to 4 players (step 3).
+- pm_net (netrelay/relay.cpp, protocol in its comment block): every lobby is k_ELobbyTypePublic because Steam never
+  lists private lobbies (a code could not find one). Lobby data `vis` = pub|priv; the room list filters `vis=pub`;
+  private rooms get `code` (6 chars, no 0/O/1/I/L) and are found by `CODE <tag> <code>` (filters pm + code).
+- Slots are host-owned: lobby data `p2` = first member with role play; more "play" members watch until P2 frees up.
+  START sends GO to p2 only (others spectate, as before). P3/P4 show as "coming later".
+- Kick: lobby data `kick` = member id, that member leaves itself (Steam has no kick); the host re-kicks it if it
+  comes back. Joins check lobby data `pm` against our tag (invites skip the list filter): mismatch -> leave + ERROR.
+- Invites: our own online-friends list (FRIENDS / INVITE_TO -> InviteUserToLobby); pm_net has no window, so the
+  Steam overlay invite dialog cannot show. Under app 480 a friend only receives the invite while their Project Nexus
+  Online panel is connected (GameLobbyJoinRequested_t reaches pm_net). Clicking Join from Steam with Project Nexus
+  closed would start app 480 (Spacewar), not us: a real fix needs our own Steam App ID.
+- UI: net/room_ui.h DrawRooms, shared by the launcher Online panel and the in-game overlay; state in LobbyClient
+  (ROOM/MEMBER/ROOM_END, FRIEND/FRIENDS_END, CODE_NOT_FOUND, KICKED).
+- Tested: client protocol harness (scratch room_test.cpp), net_test + RELAY=1 in sync. NOT tested: anything on
+  real Steam (Steam client not running on the dev PC; join/invite/kick need a 2nd account or PC).

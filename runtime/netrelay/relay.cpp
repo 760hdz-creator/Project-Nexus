@@ -23,16 +23,19 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -426,11 +429,20 @@ bool SteamSendTo(uint64_t, int, const uint8_t*, size_t) { return false; }
 // --control <port>: lobbies for the launcher (its Online tab), one text line per command/event on a TCP
 // socket to 127.0.0.1:<port> (not stdout: Steam's libraries print there). Lobby data "pm" = the launcher's
 // tag (game id + build hash), so only matching builds see each other.
-//   launcher -> pm_net: HOST <tag> | LIST <tag> | JOIN <lobby> | WATCH <lobby> | START | LEAVE
-//   pm_net -> launcher: ME <steamid> <name> | HOSTED <lobby> | LOBBY <lobby> <players> <started 0|1> <owner name> |
-//                       LIST_END | JOINED <lobby> <owner> | JOIN_FAILED | PEER <steamid> <name> | PEER_LEFT <steamid> |
-//                       WATCHER <steamid> <name> | WATCHER_LEFT <steamid> | INVITE <lobby> (a friend's Join Game) |
-//                       GO host|join|spectate <peer> (start the game now) | ERROR <text>
+//   launcher -> pm_net: TAG <tag> | HOST <tag> [pub|priv] | LIST <tag> | CODE <tag> <code> | JOIN <lobby> | WATCH <lobby> |
+//                       START | LEAVE | KICK <steamid> | FRIENDS | INVITE_TO <steamid>
+//   pm_net -> launcher: ME <steamid> <name> | HOSTED <lobby> [code] | LOBBY <lobby> <players> <started 0|1> <owner name> |
+//                       LIST_END | JOINED <lobby> <owner> | JOIN_FAILED | CODE_NOT_FOUND | KICKED |
+//                       PEER <steamid> <name> | PEER_LEFT <steamid> | WATCHER <steamid> <name> | WATCHER_LEFT <steamid> |
+//                       ROOM <pub|priv> <code|-> then MEMBER <steamid> <slot 1|2|0=watch> <name> lines and ROOM_END |
+//                       FRIEND <steamid> <in Project Nexus 0|1> <name> lines and FRIENDS_END |
+//                       INVITE <lobby> (a friend's Join Game) | GO host|join|spectate <peer> (start the game now) | ERROR <text>
+// Rooms (docs/design_online.md "Rooms"): every lobby is k_ELobbyTypePublic (Steam never lists private lobbies, so a
+// code could not find one); lobby data "vis" = pub (in the browser, LIST filters on it) or priv (only found by its
+// "code"). The host owns the slots: lobby data "p2" = the member playing as P2 (first "play" member; later "play"
+// members watch until P2 frees up). Kick: lobby data "kick" = member id; that member leaves on its own (Steam has
+// no kick) and the host refuses it when it comes back. Joining checks lobby data "pm" against our tag (invites skip
+// the list filter).
 // After GO the relay runs here (host: --game-connect 28100 + spectators to 28110, join: --game-listen 28100,
 // spectate: --game-listen 28110 on channel 1) until the game closes.
 // Lobby: up to 10 members. Each member sets member data "role" = play|watch after entering; the host reports
@@ -442,6 +454,66 @@ std::mutex g_ctlLock;
 bool g_hosting = false, g_watching = false;
 std::map<uint64_t, std::string> g_roles; // host: member -> role it reported
 std::string g_tag;
+std::vector<uint64_t> g_kicked;          // host: members kicked from this room
+void Emit(const std::string& line);
+
+uint64_t LobbyU64(const char* key)
+{
+    const char* v = SteamMatchmaking()->GetLobbyData(g_lobby, key);
+    return v && *v ? std::strtoull(v, nullptr, 10) : 0;
+}
+
+// Room state to the launcher: visibility, code, every member with its slot (1 host, 2 P2, 0 watching).
+void EmitRoom()
+{
+    if (!g_lobby.IsValid())
+        return;
+    const std::string vis = SteamMatchmaking()->GetLobbyData(g_lobby, "vis");
+    const std::string code = SteamMatchmaking()->GetLobbyData(g_lobby, "code");
+    Emit("ROOM " + (vis.empty() ? std::string("pub") : vis) + " " + (code.empty() ? std::string("-") : code));
+    const CSteamID owner = SteamMatchmaking()->GetLobbyOwner(g_lobby);
+    const uint64_t p2 = LobbyU64("p2");
+    for (int i = 0; i < SteamMatchmaking()->GetNumLobbyMembers(g_lobby); ++i)
+    {
+        const CSteamID m = SteamMatchmaking()->GetLobbyMemberByIndex(g_lobby, i);
+        const int slot = m == owner ? 1 : m.ConvertToUint64() == p2 ? 2 : 0;
+        Emit("MEMBER " + std::to_string(m.ConvertToUint64()) + " " + std::to_string(slot) + " " + SteamFriends()->GetFriendPersonaName(m));
+    }
+    Emit("ROOM_END");
+}
+
+// Host: P2 = the first member that reported role play (kept while it stays).
+void AssignSlots()
+{
+    uint64_t p2 = LobbyU64("p2");
+    if (p2 && g_roles.count(p2) && g_roles[p2] == "play")
+        return;
+    p2 = 0;
+    for (int i = 0; i < SteamMatchmaking()->GetNumLobbyMembers(g_lobby) && !p2; ++i)
+        if (const CSteamID m = SteamMatchmaking()->GetLobbyMemberByIndex(g_lobby, i);
+            m != SteamUser()->GetSteamID() && g_roles[m.ConvertToUint64()] == "play")
+            p2 = m.ConvertToUint64();
+    SteamMatchmaking()->SetLobbyData(g_lobby, "p2", p2 ? std::to_string(p2).c_str() : "");
+}
+
+std::string NewCode() // 6 characters, no 0/O/1/I/L
+{
+    static const char kAlpha[] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    std::random_device rd;
+    std::string c;
+    for (int i = 0; i < 6; ++i)
+        c += kAlpha[rd() % (sizeof(kAlpha) - 1)];
+    return c;
+}
+
+std::string NormCode(const std::string& in) // what the player typed: uppercase, no dashes/spaces
+{
+    std::string c;
+    for (char ch : in)
+        if (std::isalnum((unsigned char)ch))
+            c += char(std::toupper((unsigned char)ch));
+    return c;
+}
 
 void Emit(const std::string& line)
 {
@@ -466,17 +538,15 @@ void Go(bool host, CSteamID peer)
 // Host: lobby data "players" = host + members that reported role play.
 void CountPlayers()
 {
-    int players = 1;
-    for (auto& [id, role] : g_roles)
-        if (role == "play")
-            ++players;
-    SteamMatchmaking()->SetLobbyData(g_lobby, "players", std::to_string(players).c_str());
+    AssignSlots();
+    SteamMatchmaking()->SetLobbyData(g_lobby, "players", LobbyU64("p2") ? "2" : "1");
 }
 
 struct Lobbies
 {
     CCallResult<Lobbies, LobbyCreated_t> created;
-    CCallResult<Lobbies, LobbyMatchList_t> listed;
+    CCallResult<Lobbies, LobbyMatchList_t> listed, coded;
+    std::string vis = "pub";
     STEAM_CALLBACK(Lobbies, OnEnter, LobbyEnter_t);
     STEAM_CALLBACK(Lobbies, OnChat, LobbyChatUpdate_t);
     STEAM_CALLBACK(Lobbies, OnData, LobbyDataUpdate_t);
@@ -491,7 +561,20 @@ struct Lobbies
         SteamMatchmaking()->SetLobbyData(g_lobby, "players", "1");
         SteamMatchmaking()->SetLobbyData(g_lobby, "pm", g_tag.c_str());
         SteamMatchmaking()->SetLobbyData(g_lobby, "name", SteamFriends()->GetPersonaName());
-        Emit("HOSTED " + std::to_string(g_lobby.ConvertToUint64()));
+        g_kicked.clear();
+        const std::string code = vis == "priv" ? NewCode() : std::string();
+        SteamMatchmaking()->SetLobbyData(g_lobby, "vis", vis.c_str());
+        if (!code.empty())
+            SteamMatchmaking()->SetLobbyData(g_lobby, "code", code.c_str());
+        Emit("HOSTED " + std::to_string(g_lobby.ConvertToUint64()) + (code.empty() ? "" : " " + code));
+        EmitRoom();
+    }
+    void OnCoded(LobbyMatchList_t* r, bool ioFail)
+    {
+        if (ioFail || !r->m_nLobbiesMatching)
+            return Emit("CODE_NOT_FOUND");
+        g_watching = false;
+        SteamMatchmaking()->JoinLobby(SteamMatchmaking()->GetLobbyByIndex(0));
     }
     void OnListed(LobbyMatchList_t* r, bool ioFail)
     {
@@ -515,6 +598,13 @@ void Lobbies::OnEnter(LobbyEnter_t* e)
     if (e->m_EChatRoomEnterResponse != k_EChatRoomEnterResponseSuccess)
         return Emit("JOIN_FAILED");
     g_lobby = CSteamID(e->m_ulSteamIDLobby);
+    // Invites skip the list's tag filter: a room for another game or version would desync.
+    if (const char* t = SteamMatchmaking()->GetLobbyData(g_lobby, "pm"); !g_tag.empty() && (!t || g_tag != t))
+    {
+        SteamMatchmaking()->LeaveLobby(g_lobby);
+        g_lobby = CSteamID();
+        return Emit("ERROR That room is for a different game or Project Nexus version.");
+    }
     // A started lobby takes no more players: watch.
     if (const char* s = SteamMatchmaking()->GetLobbyData(g_lobby, "start"); s && *s)
         g_watching = true;
@@ -522,6 +612,7 @@ void Lobbies::OnEnter(LobbyEnter_t* e)
     Emit("JOINED " + std::to_string(g_lobby.ConvertToUint64()) + " " +
          std::to_string(SteamMatchmaking()->GetLobbyOwner(g_lobby).ConvertToUint64()));
     // A watcher entering a lobby whose match already started: spectate now.
+    EmitRoom();
     if (const char* s = SteamMatchmaking()->GetLobbyData(g_lobby, "start"); g_watching && s && *s && !g_steamPeer.IsValid())
         Go(false, CSteamID(uint64(std::strtoull(s, nullptr, 10))));
 }
@@ -531,14 +622,16 @@ void Lobbies::OnChat(LobbyChatUpdate_t* c)
     if (CSteamID(c->m_ulSteamIDLobby) != g_lobby || CSteamID(c->m_ulSteamIDUserChanged) == SteamUser()->GetSteamID())
         return;
     const CSteamID who(c->m_ulSteamIDUserChanged);
+    EmitRoom();
     // Entered: reported once the member's role arrives (OnData). Left: by the role it had.
     if (!(c->m_rgfChatMemberStateChange & k_EChatMemberStateChangeEntered) && g_hosting)
     {
         const auto it = g_roles.find(who.ConvertToUint64());
-        const bool watcher = it != g_roles.end() && it->second == "watch";
+        const bool watcher = LobbyU64("p2") != who.ConvertToUint64(); // P2 left = PEER_LEFT, anyone else watched
         if (it != g_roles.end())
             g_roles.erase(it);
         CountPlayers();
+        EmitRoom();
         Emit(std::string(watcher ? "WATCHER_LEFT " : "PEER_LEFT ") + std::to_string(who.ConvertToUint64()));
     }
 }
@@ -554,11 +647,29 @@ void Lobbies::OnData(LobbyDataUpdate_t* d)
         const std::string role = SteamMatchmaking()->GetLobbyMemberData(g_lobby, who, "role");
         if (role.empty() || who == SteamUser()->GetSteamID() || g_roles[who.ConvertToUint64()] == role)
             return;
+        if (std::find(g_kicked.begin(), g_kicked.end(), who.ConvertToUint64()) != g_kicked.end())
+        {
+            SteamMatchmaking()->SetLobbyData(g_lobby, "kick", std::to_string(who.ConvertToUint64()).c_str());
+            return;
+        }
         g_roles[who.ConvertToUint64()] = role;
         CountPlayers();
-        Emit(std::string(role == "watch" ? "WATCHER " : "PEER ") + std::to_string(who.ConvertToUint64()) + " " + SteamFriends()->GetFriendPersonaName(who));
+        const bool p2 = LobbyU64("p2") == who.ConvertToUint64();
+        Emit(std::string(p2 ? "PEER " : "WATCHER ") + std::to_string(who.ConvertToUint64()) + " " + SteamFriends()->GetFriendPersonaName(who));
+        EmitRoom();
         return;
     }
+    if (g_hosting)
+        return EmitRoom();
+    // Kicked by the host: leave.
+    if (LobbyU64("kick") == SteamUser()->GetSteamID().ConvertToUint64() && !g_steamPeer.IsValid())
+    {
+        SteamMatchmaking()->LeaveLobby(g_lobby);
+        g_lobby = CSteamID();
+        g_watching = false;
+        return Emit("KICKED");
+    }
+    EmitRoom();
     // The joiner or a watcher: the host set "start" (its SteamID) -> start our game. Only the member named in
     // "player" plays; anyone else spectates.
     if (g_hosting || d->m_ulSteamIDMember != d->m_ulSteamIDLobby || g_steamPeer.IsValid())
@@ -580,16 +691,60 @@ void Command(const std::string& line)
     std::lock_guard l(g_steamLock);
     const size_t sp = line.find(' ');
     const std::string cmd = line.substr(0, sp), arg = sp == std::string::npos ? "" : line.substr(sp + 1);
-    if (cmd == "HOST")
-    {
+    if (cmd == "TAG")
         g_tag = arg;
+    else if (cmd == "HOST")
+    {
+        const size_t v = arg.find(' ');
+        g_tag = arg.substr(0, v);
+        g_lobbies->vis = v != std::string::npos && arg.substr(v + 1) == "priv" ? "priv" : "pub";
         g_lobbies->created.Set(SteamMatchmaking()->CreateLobby(k_ELobbyTypePublic, 10), g_lobbies, &Lobbies::OnCreated);
     }
     else if (cmd == "LIST")
     {
         SteamMatchmaking()->AddRequestLobbyListStringFilter("pm", arg.c_str(), k_ELobbyComparisonEqual);
+        SteamMatchmaking()->AddRequestLobbyListStringFilter("vis", "pub", k_ELobbyComparisonEqual);
         SteamMatchmaking()->AddRequestLobbyListDistanceFilter(k_ELobbyDistanceFilterWorldwide);
         g_lobbies->listed.Set(SteamMatchmaking()->RequestLobbyList(), g_lobbies, &Lobbies::OnListed);
+    }
+    else if (cmd == "CODE")
+    {
+        const size_t v = arg.find(' ');
+        g_tag = arg.substr(0, v);
+        const std::string code = NormCode(v == std::string::npos ? "" : arg.substr(v + 1));
+        SteamMatchmaking()->AddRequestLobbyListStringFilter("pm", g_tag.c_str(), k_ELobbyComparisonEqual);
+        SteamMatchmaking()->AddRequestLobbyListStringFilter("code", code.c_str(), k_ELobbyComparisonEqual);
+        SteamMatchmaking()->AddRequestLobbyListDistanceFilter(k_ELobbyDistanceFilterWorldwide);
+        SteamMatchmaking()->AddRequestLobbyListResultCountFilter(1);
+        g_lobbies->coded.Set(SteamMatchmaking()->RequestLobbyList(), g_lobbies, &Lobbies::OnCoded);
+    }
+    else if (cmd == "KICK" && g_hosting && g_lobby.IsValid())
+    {
+        const uint64_t who = std::strtoull(arg.c_str(), nullptr, 10);
+        g_kicked.push_back(who);
+        g_roles.erase(who);
+        SteamMatchmaking()->SetLobbyData(g_lobby, "kick", arg.c_str());
+        CountPlayers();
+        EmitRoom();
+    }
+    else if (cmd == "FRIENDS")
+    {
+        const int n = SteamFriends()->GetFriendCount(k_EFriendFlagImmediate);
+        for (int i = 0; i < n; ++i)
+        {
+            const CSteamID id = SteamFriends()->GetFriendByIndex(i, k_EFriendFlagImmediate);
+            if (SteamFriends()->GetFriendPersonaState(id) == k_EPersonaStateOffline)
+                continue;
+            FriendGameInfo_t game{};
+            const bool inApp = SteamFriends()->GetFriendGamePlayed(id, &game) && game.m_gameID.AppID() == SteamUtils()->GetAppID();
+            Emit("FRIEND " + std::to_string(id.ConvertToUint64()) + " " + (inApp ? "1 " : "0 ") + SteamFriends()->GetFriendPersonaName(id));
+        }
+        Emit("FRIENDS_END");
+    }
+    else if (cmd == "INVITE_TO" && g_lobby.IsValid())
+    {
+        if (!SteamMatchmaking()->InviteUserToLobby(g_lobby, CSteamID(uint64(std::strtoull(arg.c_str(), nullptr, 10)))))
+            Emit("ERROR Steam did not send the invite.");
     }
     else if (cmd == "JOIN" || cmd == "WATCH")
     {
@@ -598,16 +753,16 @@ void Command(const std::string& line)
     }
     else if (cmd == "START" && g_hosting)
     {
-        for (int i = 0; i < SteamMatchmaking()->GetNumLobbyMembers(g_lobby); ++i)
-            if (const CSteamID m = SteamMatchmaking()->GetLobbyMemberByIndex(g_lobby, i);
-                m != SteamUser()->GetSteamID() && g_roles[m.ConvertToUint64()] == "play")
-            {
-                // Stays joinable: watchers may still come (they spectate from the start state).
-                SteamMatchmaking()->SetLobbyData(g_lobby, "player", std::to_string(m.ConvertToUint64()).c_str());
-                SteamMatchmaking()->SetLobbyData(g_lobby, "start", std::to_string(SteamUser()->GetSteamID().ConvertToUint64()).c_str());
-                Go(true, m);
-                return;
-            }
+        AssignSlots();
+        if (const uint64_t p2 = LobbyU64("p2"))
+        {
+            const CSteamID m{ uint64(p2) };
+            // Stays joinable: watchers may still come (they spectate from the start state).
+            SteamMatchmaking()->SetLobbyData(g_lobby, "player", std::to_string(p2).c_str());
+            SteamMatchmaking()->SetLobbyData(g_lobby, "start", std::to_string(SteamUser()->GetSteamID().ConvertToUint64()).c_str());
+            Go(true, m);
+            return;
+        }
         Emit("ERROR nobody joined yet");
     }
     else if (cmd == "LEAVE" && g_lobby.IsValid())
@@ -616,6 +771,7 @@ void Command(const std::string& line)
         g_lobby = CSteamID();
         g_hosting = g_watching = false;
         g_roles.clear();
+        g_kicked.clear();
     }
 }
 
