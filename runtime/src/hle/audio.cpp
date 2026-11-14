@@ -148,3 +148,20 @@ HLE(PrepareStrmImpl__Q34nw4r3snd18SoundArchivePlayerFPQ44nw4r3snd6detail9StrmSou
     audio::archivePlayer = ctx.r3.u32;
     HLE_ORIG(PrepareStrmImpl__Q34nw4r3snd18SoundArchivePlayerFPQ44nw4r3snd6detail9StrmSoundPCQ44nw4r3snd12SoundArchive9SoundInfoPCQ44nw4r3snd12SoundArchive13StrmSoundInfoQ54nw4r3snd14SoundStartable9StartInfo15StartOffsetTypeii)(ctx, base);
 }
+
+// In-game Settings menu (settings_overlay.cpp): live volume, 0..100 like settings.ini.
+namespace audio
+{
+    void GetMixer(int& master, int& music, int& sfx)
+    {
+        master = (masterGain * 100 + 0x4000) / 0x8000;
+        music = (axdsp::musicGain * 100 + 0x4000) / 0x8000;
+        sfx = (axdsp::sfxGain * 100 + 0x4000) / 0x8000;
+    }
+    void SetMixer(int master, int music, int sfx)
+    {
+        masterGain = Q15(master);
+        axdsp::musicGain = Q15(music);
+        axdsp::sfxGain = Q15(sfx);
+    }
+}

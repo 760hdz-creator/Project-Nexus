@@ -222,4 +222,20 @@ PPC_FUNC(sub_80761600)
     __imp__sub_80761600(ctx, base);
 }
 #endif
+// ResFile dictionary entry count (fn_8018F394: data = *this, dictionary at data+0x28) on a ResFile whose
+// data is null: 0 entries instead of a null read. REX Wario's Wario-Man instance (sora_melee 807132F8, lr
+// 80713470) crashed a friend's match at gameframe 92 on Wily Castle (0.1.5 log, 2026-11-13).
+HLE_DECLARE_ORIG(fn_8018F394);
+HLE(fn_8018F394)
+{
+    if (ctx.r3.u32 == 0 || PPC_LOAD_U32(ctx.r3.u32) == 0)
+    {
+        if (CompatLog())
+            std::printf("[anmchr] ResFile count on null data -> 0 (lr %08X)\n", uint32_t(ctx.lr));
+        ctx.r3.u64 = 0;
+        return;
+    }
+    HLE_ORIG(fn_8018F394)(ctx, base);
+}
+
 #endif

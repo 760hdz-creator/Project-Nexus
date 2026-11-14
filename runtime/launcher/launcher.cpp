@@ -11,6 +11,7 @@
 #include "icon_rgba.h"
 #ifdef _WIN32
 #include "../src/net/lobby_client.h"
+#include "../src/gpu/gfx_settings.h"
 #include "updater.h"
 #endif
 
@@ -124,8 +125,32 @@ namespace
         fs::remove(out, ec);
         wchar_t tmp[MAX_PATH];
         GetTempPathW(MAX_PATH, tmp);
-        std::wstring cmd = L"\"" + sz.wstring() + L"\" a -tzip -bso0 -bsp0 \"" + out.wstring() + L"\" \"" + (root / "logs").wstring() +
-                           L"\" \"" + (root / "VERSION").wstring() + L"\" \"" + (fs::path(tmp) / "ProjectNexus_toolchain.log").wstring() + L"\"";
+        // Staged copy: build logs reach hundreds of MB (a 900 MB set outlasted the 30 s wait and the zip came out
+        // truncated, game log missing). Files over 2 MB keep only their last 2 MB (where errors are).
+        const fs::path stage = fs::path(tmp) / "ProjectNexus-logs";
+        fs::remove_all(stage, ec);
+        constexpr uintmax_t kKeep = 2u << 20;
+        auto stageFile = [&](const fs::path& from, const fs::path& to) {
+            std::error_code e;
+            const uintmax_t size = fs::file_size(from, e);
+            if (e)
+                return;
+            fs::create_directories(to.parent_path(), e);
+            std::ifstream in(from, std::ios::binary);
+            std::ofstream o(to, std::ios::binary);
+            if (size > kKeep)
+            {
+                in.seekg(std::streamoff(size - kKeep));
+                o << "[... first " << (size - kKeep) << " bytes cut by Collect logs ...]\n";
+            }
+            o << in.rdbuf();
+        };
+        for (auto it = fs::recursive_directory_iterator(root / "logs", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+            if (it->is_regular_file(ec))
+                stageFile(it->path(), stage / "logs" / fs::relative(it->path(), root / "logs", ec));
+        stageFile(root / "VERSION", stage / "VERSION");
+        stageFile(fs::path(tmp) / "ProjectNexus_toolchain.log", stage / "ProjectNexus_toolchain.log");
+        std::wstring cmd = L"\"" + sz.wstring() + L"\" a -tzip -bso0 -bsp0 \"" + out.wstring() + L"\" \"" + (stage / "*").wstring() + L"\"";
         STARTUPINFOW si{ sizeof(si) };
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, root.c_str(), &si, &pi))
@@ -149,9 +174,12 @@ namespace
     int netMode = 2;   // 0 lockstep (Dolphin-style), 1 rollback, 2 smooth (default)
     int netDelay = -1; // -1 auto from the ping, else 1-8 frames
     const char* const kNetModes[3] = { "lockstep", "rollback", "smooth" };
+    GfxSettings gfx; // graphics keys of settings.ini (also changed by the game's F10 menu)
 
     void LoadMixer()
     {
+        gfx = GfxSettings{};
+        gfx.Load(root / "settings.ini");
         std::ifstream f(root / "settings.ini");
         std::string line;
         while (std::getline(f, line))
@@ -176,6 +204,8 @@ namespace
         std::ofstream f(root / "settings.ini");
         f << "master=" << mixer.master << "\nmusic=" << mixer.music << "\nsfx=" << mixer.sfx << "\n";
         f << "net_mode=" << kNetModes[netMode] << "\nnet_delay=" << (netDelay < 0 ? std::string("auto") : std::to_string(netDelay)) << "\n";
+        f << "gfx_backend=" << gfx.backend << "\ngfx_msaa=" << gfx.msaa << "\ngfx_aniso=" << gfx.aniso << "\ngfx_vsync=" << int(gfx.vsync)
+          << "\nwindow_size=" << gfx.width << "x" << gfx.height << "\n";
     }
 
     // Deletes one game's build output (and optionally its copied mod files); returns a status line.
@@ -231,6 +261,42 @@ namespace
             mixer = Mixer{}, SaveMixer();
         ImGui::Spacing();
         ImGui::TextDisabled("Applies the next time a game starts. Works in all three games and online\n(only your own speakers change).");
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Graphics");
+        ImGui::Separator();
+        {
+            // The game renders at the window's resolution (fullscreen: the display's). WebGPU on D3D12 / Vulkan /
+            // D3D11: the same options on AMD, NVIDIA and Intel.
+            static const char* const sizes[] = { "1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160" };
+            static const int msaa[] = { 1, 2, 4, 8 }, aniso[] = { 1, 2, 4, 8, 16 };
+            static const char* const msaaN[] = { "Off", "2x", "4x", "8x" };
+            static const char* const anisoN[] = { "Off", "2x", "4x", "8x", "16x" };
+            static const char* const apis[] = { "auto", "d3d12", "vulkan", "d3d11" };
+            static const char* const apiN[] = { "Automatic", "Direct3D 12", "Vulkan", "Direct3D 11" };
+            bool g = false;
+            char cur[24];
+            std::snprintf(cur, sizeof(cur), "%dx%d", gfx.width, gfx.height);
+            ImGui::PushItemWidth(220 * scale);
+            if (ImGui::BeginCombo("Window resolution", cur))
+            {
+                for (const char* sz : sizes)
+                    if (ImGui::Selectable(sz, std::string(sz) == cur))
+                        std::sscanf(sz, "%dx%d", &gfx.width, &gfx.height), g = true;
+                ImGui::EndCombo();
+            }
+            int m = 0, a = 0, b = 0;
+            for (int i = 0; i < 4; i++) m = msaa[i] == gfx.msaa ? i : m;
+            for (int i = 0; i < 5; i++) a = aniso[i] == gfx.aniso ? i : a;
+            for (int i = 0; i < 4; i++) b = gfx.backend == apis[i] ? i : b;
+            if (ImGui::Combo("Anti-aliasing (MSAA)", &m, msaaN, 4)) gfx.msaa = msaa[m], g = true;
+            if (ImGui::Combo("Anisotropic filtering", &a, anisoN, 5)) gfx.aniso = aniso[a], g = true;
+            if (ImGui::Combo("Graphics API", &b, apiN, 4)) gfx.backend = apis[b], g = true;
+            g |= ImGui::Checkbox("VSync", &gfx.vsync);
+            ImGui::PopItemWidth();
+            if (g)
+                SaveMixer();
+            ImGui::TextDisabled("In a game: F10 or L3+R3 opens the same settings.");
+        }
         ImGui::Spacing();
         ImGui::TextUnformatted("Controls");
         ImGui::Separator();
@@ -1224,7 +1290,7 @@ int main(int argc, char** argv)
 #ifdef _WIN32
         ImGui::SameLine(0, 16 * scale);
         if (ImGui::Button("Settings..."))
-            settingsOpen = true;
+            settingsOpen = true, LoadMixer(); // the game's F10 menu may have changed settings.ini
         ImGui::SameLine(0, 16 * scale);
         if (ImGui::Button("Collect logs"))
         {

@@ -96,11 +96,12 @@ uint32_t g_matchNo = 0;                  // matches played in this session (0 = 
 uint32_t g_preMelee = 0, g_preSel = 0;   // MatchSetup: where this side's own records were
 bool g_restorePending = false;
 std::vector<uint8_t> g_preRecords;       // ...and what they held before the online setup
+std::vector<uint8_t> g_preSelRecords;    // gmSelCharData +0xB8 as this side's CSS left it
 
 void RestoreLocalSetup()
 {
     constexpr uint32_t kRecords = 0x98, kRecord = 0x5C;
-    if (g_preRecords.size() != 4 * kRecord)
+    if (g_preRecords.size() != 4 * kRecord || std::getenv("PM_NET_NO_RESTORE"))
         return;
     // Fresh pointers: the game reallocates these between scenes (writing through the match's old gmSelCharData
     // address corrupted the next match's heap: crashes loading match 2).
@@ -111,10 +112,13 @@ void RestoreLocalSetup()
         return;
     std::memcpy(mem::Host(g_preMelee + kRecords), g_preRecords.data(), g_preRecords.size());
     mem::MarkDirty(g_preMelee + kRecords, uint32_t(g_preRecords.size()));
-    if (g_preSel)
+    // gmSelCharData gets its own bytes back, not the match records: it holds the CSS's picks as made (e.g. Random,
+    // resolved to a fighter only in the match records). Match records there left CSS #2 inconsistent and match 2
+    // crashed loading (null in fn_800B7184 / ResFile::Init from the HUD setup).
+    if (g_preSel && g_preSelRecords.size() == g_preRecords.size())
     {
-        std::memcpy(mem::Host(g_preSel + 0xB8), g_preRecords.data(), g_preRecords.size());
-        mem::MarkDirty(g_preSel + 0xB8, uint32_t(g_preRecords.size()));
+        std::memcpy(mem::Host(g_preSel + 0xB8), g_preSelRecords.data(), g_preSelRecords.size());
+        mem::MarkDirty(g_preSel + 0xB8, uint32_t(g_preSelRecords.size()));
     }
 }
 
@@ -698,6 +702,20 @@ bool WaitPresenting(net::Message& m, int timeoutMs)
 // their pad on port 1. The joiner sends its port-1 pick (gmGlobalModeMelee player record +0x98, 0x5C bytes:
 // slot id, state, costume); the host makes it port 2's human and sends its whole gmGlobalModeMelee head
 // (rules, stage +0x1A, 4 player records), which the joiner takes over. Both then load the same match.
+// Scene change report (hle/pad.cpp PmPadScene), before the new scene initializes. This side's own setup goes back
+// as the next character select starts: restored from its first read instead, the CSS had already built its
+// player areas (and preloaded fighters) from the online records, and match 2 crashed loading (ResFile::Init).
+void OnScene(const std::string& scene)
+{
+    // Tried 2026-11-13: making port 2 a CPU here (gmSelCharData state byte 1) shows "CPU" on the card but the CSS
+    // creates no fighter token, so START still needs the player to add the CPU by hand.
+    if (scene != "scSelctCharacter" || !g_restorePending)
+        return;
+    g_restorePending = false;
+    RestoreLocalSetup();
+    std::printf("[net] character select: this side's own setup restored for match %u\n", g_matchNo + 1);
+}
+
 void MatchSetup()
 {
     Config();
@@ -720,6 +738,10 @@ void MatchSetup()
     // records (P2 = human on controller 2, the other side's picks) must not reach the next character select.
     g_preMelee = melee, g_preSel = sel;
     g_preRecords.assign(mem::Host(melee + kRecords), mem::Host(melee + kRecords) + 4 * kRecord);
+    if (sel)
+        g_preSelRecords.assign(mem::Host(sel + 0xB8), mem::Host(sel + 0xB8) + 4 * kRecord);
+    else
+        g_preSelRecords.clear();
     net::Message m;
     if (g_mode == 3)
     {
@@ -804,12 +826,6 @@ void MatchSetup()
         g_start.ready = false;
         PumpSpectators(); // spectators that connected earlier get the rules now
     }
-    if (sel)
-    {
-        for (uint32_t i = 0; i < 4; ++i)
-            std::memcpy(mem::Host(sel + 0xB8 + i * kRecord), mem::Host(melee + kRecords + i * kRecord), kRecord);
-        mem::MarkDirty(sel + 0xB8, 4 * kRecord);
-    }
     g_meleeVisit = PmSceneVisit();
     for (uint32_t i = 0; i < 2; ++i) // full records in the log (bug reports: who controls which port)
     {
@@ -827,12 +843,6 @@ void MatchSetup()
 bool TryBegin(PPCContext& ctx)
 {
     PumpSpectators();
-    if (g_restorePending && PmReadsInScene("scSelctCharacter", 0) >= 0)
-    {
-        g_restorePending = false;
-        RestoreLocalSetup();
-        std::printf("[net] character select: this side's own setup restored for match %u\n", g_matchNo + 1);
-    }
     if (g_running || g_ended || !g_meleeVisit || PmReadsInScene("scMelee", g_meleeVisit) < g_startReads)
         return false;
     g_running = Begin(ctx);

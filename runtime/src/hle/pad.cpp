@@ -235,12 +235,13 @@ int64_t PmReadsInScene(const char* scene, uint32_t visit)
     return int64_t(readCount) - int64_t(sceneStart);
 }
 
-namespace session { void MatchSetup(); }
+namespace session { void MatchSetup(); void OnScene(const std::string& scene); }
 void PmPadScene(const std::string& scene)
 {
     curScene = scene;
     sceneStart = readCount;
     sceneVisit = ++visits[scene];
+    session::OnScene(scene);
     if (!script.empty())
         std::printf("[pad] scene %s #%u at read %u\n", scene.c_str(), sceneVisit, readCount);
     // Debug: on entering stage select, log the CSS picks (gmGlobalModeMelee player init data:
@@ -435,6 +436,7 @@ static void OnlineAutoNav(uint32_t s, bool busy)
 }
 
 namespace controls { bool Open(); }
+namespace settings_menu { bool Open(); }
 
 static void OnlineMenuPads(uint32_t s)
 {
@@ -458,7 +460,7 @@ static void OnlineMenuPads(uint32_t s)
     bool any = false;
     for (int port = 0; port < 4; port++)
         any |= (mem::Read16(s + port * 12) & 0x1F7F) != 0; // buttons (not the 0x80 origin bit)
-    hold = online::Open() || controls::Open() || (hold && any);
+    hold = online::Open() || controls::Open() || settings_menu::Open() || (hold && any);
     if (hold)
         for (int port = 0; port < 4; port++)
             std::memset(mem::Host(s + port * 12), 0, 10); // buttons, sticks, triggers (err byte kept)

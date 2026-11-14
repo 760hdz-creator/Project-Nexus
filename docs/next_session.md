@@ -19,7 +19,28 @@ Never run tests while the user's game/launcher is open (GC adapter + port 28100 
 - runtime/launcher/steam_shortcut.h: Add to Steam (shortcuts.vdf binary append + grid art, Steam -shutdown/restart).
   NOT wired into the launcher UI yet (button in Settings; art: installer/art/background.jpg as _hero, logo).
 
-## Open bug: online match 2 crashes while loading (both sides, same place)
+## 2026-11-13 late session
+- FIXED match-2 load crash: RestoreLocalSetup wrote the match records (Random already resolved) into gmSelCharData
+  from CSS #2's first read. Now: MatchSetup snapshots gmSelCharData +0xB8 and no longer copies online records into
+  it; restore runs on the scene report `-> scSelctCharacter` (session::OnScene from hle/pad.cpp PmPadScene), melee
+  records <- pre-match copy, gmSelCharData <- its own snapshot. Two-root repro: match 2 loads and plays.
+- NEW OPEN: match 2 DESYNCs from frame 0 (match 1 in sync; host "state to the joiner: 244 pages"). Next: repro with
+  PM_NET_DUMP (NET_DUMP) on match 2, tools/net_rawdiff.py; suspect stale per-match state (rollback set/heaps,
+  g_start, excluded ranges) or something the restore/OnScene now leaves different. Repro script:
+  scratchpad multi.sh = host runtime/build_pplus/projectm.exe (dev root) + joiner copy in C:\Games root
+  (projectm_nettest.exe), scripts tools/regress/net_pplus_{host,join}_multi.script, PM_NET_LAG=20, ~8 min.
+- Auto-CPU tried and dropped: gmSelCharData P2 state 1 shows "CPU" on the card but the CSS makes no fighter token.
+  Real fix = Dolphin-style netplay from the CSS (shared CSS, all players' inputs on ports 1-4), user asked for it
+  with Steam 4-player + private/invite lobbies.
+- Added: window starts centered (cfg windowPos was 0,0 = title bar off-screen); [pad] controller device list in
+  logs; in-game Settings menu F10 / L3+R3 (settings_overlay.cpp: live volume, fullscreen, window resolution, VSync,
+  MSAA, anisotropic, graphics API, Controls, Quit; pad-navigable) + same Graphics section in launcher Settings
+  (gpu/gfx_settings.h keys in settings.ini; launcher SaveMixer keeps them); REX guard fn_8018F394 null ResFile
+  (friend crash, Wario-Man on Wily Castle); Collect logs stages files and keeps only the last 2 MB of big logs
+  (900 MB build logs made 7-Zip time out at 30 s -> truncated zips, game log missing).
+- NOT YET: regress 12/12 on these builds; vanilla/REX builds of session.cpp changes untested online.
+
+## (old) Open bug: online match 2 crashes while loading (both sides, same place)
 - Multi-match: session resets at match end (g_ended=false, per-match maps cleared, g_matchNo), WaitType skips stale
   INPUT/CHECK and answers PING, RestoreLocalSetup at the next scSelctCharacter (fresh gg+8 / gg+0x10 pointers).
 - Repro (two roots, ~6 min): host `runtime/build_pplus/projectm.exe`, joiner copy at

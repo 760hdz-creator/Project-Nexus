@@ -18,8 +18,14 @@
 #include <aurora/aurora.h>
 #include <aurora/event.h>
 #include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_video.h>
+#include <SDL3/SDL_joystick.h>
+#include <SDL3/SDL_gamepad.h>
 #include "../memory.h"
 #include "icon_rgba.h"
+#include "gfx_settings.h"
+
+extern std::filesystem::path g_root;
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -37,6 +43,7 @@ extern "C" uint8_t AuroraReadbackCaptureColor(uint64_t stream, uint64_t key, uin
 extern "C" uint8_t AuroraReadbackGet(uint64_t stream, AuroraReadbackDest* dests, uint32_t count);
 
 namespace controls { void Draw(); bool Open(); }
+namespace settings_menu { void Draw(); }
 namespace gxfifo { extern std::vector<uint8_t> gpu; extern bool linked; extern uint32_t cpuBase, gpObj; }
 namespace vi { extern uint32_t renderMode; }
 
@@ -76,6 +83,28 @@ namespace
     bool shotWanted = false;
     uint32_t traceDraws = 0; // PM_SHOT_AFTER_DRAW=<n>: in the PM_GX_TRACE frame, capture after draw n
     const uint32_t traceShotDraw = std::getenv("PM_SHOT_AFTER_DRAW") ? uint32_t(std::atoi(std::getenv("PM_SHOT_AFTER_DRAW"))) : 0;
+    // Every SDL joystick (name, VID:PID, gamepad or not) when the set changes, for Collect logs. A device that is
+    // not a gamepad gets no input (Aurora opens gamepads only): e.g. a third-party adapter without an SDL mapping.
+    void LogJoysticks()
+    {
+        static int last = -1;
+        int n = 0;
+        SDL_JoystickID* ids = SDL_GetJoysticks(&n);
+        if (n != last)
+        {
+            last = n;
+            std::printf("[pad] %d controller device(s)\n", n);
+            for (int i = 0; i < n; ++i)
+            {
+                const char* name = SDL_GetJoystickNameForID(ids[i]);
+                std::printf("[pad]   '%s' %04X:%04X %s\n", name ? name : "?", SDL_GetJoystickVendorForID(ids[i]),
+                            SDL_GetJoystickProductForID(ids[i]), SDL_IsGamepad(ids[i]) ? "gamepad" : "NOT a gamepad (no mapping, ignored)");
+            }
+            std::fflush(stdout);
+        }
+        SDL_free(ids);
+    }
+
     void RequestCapture();
     void PollCapture();
 
@@ -538,7 +567,12 @@ namespace
         initialized = true;
         AuroraConfig cfg{};
         cfg.appName = "Project Nexus";
-        cfg.desiredBackend = BACKEND_AUTO;
+        GfxSettings gfx;
+        gfx.Load(g_root / "settings.ini");
+        cfg.desiredBackend = gfx.backend == "d3d12" ? BACKEND_D3D12 : gfx.backend == "vulkan" ? BACKEND_VULKAN
+                           : gfx.backend == "d3d11" ? BACKEND_D3D11 : BACKEND_AUTO;
+        cfg.msaa = uint32_t(gfx.msaa);
+        cfg.maxTextureAnisotropy = uint16_t(gfx.aniso);
         // PM_GFX_BACKEND=d3d12|d3d11|vulkan|null (default auto). Two-instance tests put one side on Vulkan:
         // two D3D12 instances on one PC hang in Dawn now and then (docs/design_online.md).
         if (const char* b = std::getenv("PM_GFX_BACKEND"))
@@ -547,14 +581,17 @@ namespace
             cfg.desiredBackend = s == "d3d12" ? BACKEND_D3D12 : s == "d3d11" ? BACKEND_D3D11 : s == "vulkan" ? BACKEND_VULKAN
                                : s == "null" ? BACKEND_NULL : BACKEND_AUTO;
         }
-        cfg.vsync = false;
+        cfg.vsync = gfx.vsync;
         cfg.emulateXfb = true;
         cfg.gxProcessingMode = std::getenv("PM_GX_MODE") ? AuroraGxProcessingMode(std::atoi(std::getenv("PM_GX_MODE"))) : GX_PROCESSING_INLINE; // guest memory is read in place: consume before the game moves on
         cfg.iconRGBA8 = const_cast<uint8_t*>(kIconRGBA);
         cfg.iconWidth = kIconWidth;
         cfg.iconHeight = kIconHeight;
-        cfg.windowWidth = 1280;
-        cfg.windowHeight = 720;
+        cfg.windowWidth = uint32_t(gfx.width);
+        cfg.windowHeight = uint32_t(gfx.height);
+        // Zero (cfg{}) put the client area at screen 0,0: title bar off-screen, window could not be dragged.
+        cfg.windowPosX = -1;
+        cfg.windowPosY = -1;
         cfg.startFullscreen = std::getenv("PM_FULLSCREEN") != nullptr; // set by the launcher
         cfg.mem1Size = 0;
         cfg.mem2Size = 0;
@@ -574,6 +611,16 @@ namespace
         char arg0[] = "projectm";
         char* argv[] = { arg0, nullptr };
         aurora_initialize(1, argv, &cfg);
+        std::printf("[gfx] backend %s, msaa %d, aniso %d, vsync %d, window %dx%d\n", gfx.backend.c_str(), gfx.msaa, gfx.aniso,
+                    int(gfx.vsync), gfx.width, gfx.height);
+        // Windowed start: centered on the primary display.
+        int windows = 0;
+        if (SDL_Window** list = SDL_GetWindows(&windows))
+        {
+            if (windows > 0 && !cfg.startFullscreen)
+                SDL_SetWindowPosition(list[0], SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+            SDL_free(list);
+        }
 #ifdef _WIN32
         // Crisp title-bar/taskbar icons: let Windows pick the matching size from the exe's .ico
         // (SDL only has the single 128 px RGBA image and scales it down).
@@ -738,6 +785,7 @@ namespace gxbridge
         Submit();
         online::Draw(); // in-game Online menu overlay (ImGui frame is open here)
         controls::Draw(); // F1: in-game Controls window (controls_overlay.cpp)
+        settings_menu::Draw(); // F10 / L3+R3: in-game Settings (settings_overlay.cpp)
         aurora_end_frame();
         frameCount++;
         traceGx = frameCount == traceFrame;
@@ -755,6 +803,8 @@ namespace gxbridge
             if (shotEvery > 0 && (frameCount + 1) % shotEvery == 0 && !shotKey)
                 shotWanted = true; // capture the next frame's EFB before its display copy
         }
+        if (frameCount % 120 == 0)
+            LogJoysticks();
         for (const AuroraEvent* e = aurora_update(); e && e->type != AURORA_NONE; ++e)
             if (e->type == AURORA_EXIT)
             {
@@ -777,6 +827,7 @@ namespace gxbridge
             return;
         online::Draw();
         controls::Draw(); // F1: in-game Controls window (controls_overlay.cpp)
+        settings_menu::Draw(); // F10 / L3+R3: in-game Settings (settings_overlay.cpp)
         aurora_end_frame();
         for (const AuroraEvent* e = aurora_update(); e && e->type != AURORA_NONE; ++e)
             if (e->type == AURORA_EXIT)

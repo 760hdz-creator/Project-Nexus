@@ -87,6 +87,7 @@ namespace
 }
 
 bool Open() { return g_open; }
+void Show() { g_open = true; } // from the Settings menu (settings_overlay.cpp)
 
 void Draw()
 {
