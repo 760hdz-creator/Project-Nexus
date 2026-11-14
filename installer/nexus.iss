@@ -30,6 +30,7 @@ WizardImageFile=art\side_100.png,art\side_125.png,art\side_150.png,art\side_200.
 WizardSmallImageFile=art\small_100.png,art\small_125.png,art\small_150.png,art\small_200.png
 WizardImageBackColor=#0e0f16
 DisableWelcomePage=no
+DisableDirPage=auto
 WizardBackColor=#0e0f16
 WizardSizePercent=110
 ; Each built game needs several GB (generated C++ + objects); see the Ready page text.
@@ -82,3 +83,63 @@ Type: filesandordirs; Name: "{app}\recomp"
 Type: filesandordirs; Name: "{app}\logs"
 Type: filesandordirs; Name: "{app}\Project+.v3.2.1.Wii"
 Type: filesandordirs; Name: "{app}\REX Release 0* Hotfix 1 - Wii"
+
+[Code]
+// Update mode: when Project Nexus is already installed (this AppId's uninstall entry), say so on the
+// welcome page, keep the folder (DisableDirPage=auto), untick the build tools if they are installed,
+// and ask before installing an older version over a newer one.
+const
+  UninstKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6C1E8B0A-3F4D-4E59-9B7A-8E5C2D1F0A11}_is1';
+
+function InstalledVersion: String;
+begin
+  Result := '';
+  if not RegQueryStringValue(HKCU, UninstKey, 'DisplayVersion', Result) then
+    RegQueryStringValue(HKLM, UninstKey, 'DisplayVersion', Result);
+end;
+
+function ToolsInstalled: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{commonpf32}\Microsoft Visual Studio\Installer\vswhere.exe')) and
+            FileExists(ExpandConstant('{commonpf64}\LLVM\bin\clang-cl.exe'));
+end;
+
+function InitializeSetup: Boolean;
+var
+  Old: String;
+  OldV, NewV: Int64;
+begin
+  Result := True;
+  Old := InstalledVersion;
+  if (Old <> '') and StrToVersion(Old, OldV) and StrToVersion('{#AppVer}', NewV) and (ComparePackedVersion(OldV, NewV) > 0) then
+    Result := SuppressibleMsgBox('Project Nexus ' + Old + ' is installed, which is newer than this installer ({#AppVer}).' + #13#10#13#10 +
+      'Install the older version anyway?', mbConfirmation, MB_YESNO, IDNO) = IDYES;
+end;
+
+procedure InitializeWizard;
+var
+  Old: String;
+begin
+  Old := InstalledVersion;
+  if Old = '' then
+    Exit;
+  WizardForm.WelcomeLabel1.Caption := 'Update Project Nexus';
+  if Old = '{#AppVer}' then
+    WizardForm.WelcomeLabel2.Caption := 'Project Nexus {#AppVer} is already installed. Setup will repair it (same version).' + #13#10#13#10 +
+      'Your built games, saves, settings and game files stay.'
+  else
+    WizardForm.WelcomeLabel2.Caption := 'Installed: ' + Old + #13#10 + 'New: {#AppVer}' + #13#10#13#10 +
+      'Setup updates Project Nexus in its current folder. Your built games, saves, settings and game files stay.' + #13#10#13#10 +
+      'After the update, open Project Nexus and press UPDATE GAME once per game (it only rebuilds what changed, usually a few minutes).';
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  I: Integer;
+begin
+  // Build tools already on this PC: untick that task (it would only ask for admin rights to skip everything).
+  if (CurPageID = wpSelectTasks) and ToolsInstalled then
+    for I := 0 to WizardForm.TasksList.Items.Count - 1 do
+      if Pos('build tools', WizardForm.TasksList.ItemCaption[I]) > 0 then
+        WizardForm.TasksList.Checked[I] := False;
+end;

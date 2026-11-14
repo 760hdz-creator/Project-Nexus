@@ -627,10 +627,13 @@ void MatchSetup()
             g_ended = true;
             return;
         }
-        // The pick only (byte 0 slot id, 5/6 costume): the record's own player index (bytes 2 and 8) stays 1.
+        // The pick only (byte 0 slot id, 5/6 colour file/colour): player id (2) and start point (8) stay
+        // port 2's. The record was the host's CPU, so make it human (1) and give it controller 2 (7,
+        // m_controllerNo, 1-based; a CPU has 0 = none, which left the joiner's fighter standing still).
         uint8_t* r = mem::Host(melee + kRecords + kRecord);
         r[0] = m.data[0], r[5] = m.data[5], r[6] = m.data[6];
         r[1] = 0; // human
+        r[7] = 2; // controller 2
         mem::MarkDirty(melee, kHead);
         net::Send(MSG_MELEE, mem::Host(melee), kHead);
         g_head.assign(mem::Host(melee), mem::Host(melee) + kHead);
@@ -644,6 +647,13 @@ void MatchSetup()
         mem::MarkDirty(sel + 0xB8, 4 * kRecord);
     }
     g_meleeVisit = PmSceneVisit();
+    for (uint32_t i = 0; i < 2; ++i) // full records in the log (bug reports: who controls which port)
+    {
+        std::printf("[net] record %u:", i + 1);
+        for (uint32_t k = 0; k < kRecord; ++k)
+            std::printf("%s%02X", k % 4 ? "" : " ", mem::Host(melee + kRecords + i * kRecord)[k]);
+        std::printf("\n");
+    }
     std::printf("[net] match setup: stage %u, port 1 slot %u, port 2 slot %u (record 2: slot %02X state %02X index %02X/%02X)\n", mem::Read16(melee + 0x1A),
         mem::Host(melee + kRecords)[0], mem::Host(melee + kRecords + kRecord)[0], mem::Host(melee + kRecords + kRecord)[0], mem::Host(melee + kRecords + kRecord)[1], mem::Host(melee + kRecords + kRecord)[2], mem::Host(melee + kRecords + kRecord)[8]);
     std::fflush(stdout);

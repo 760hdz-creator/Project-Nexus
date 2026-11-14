@@ -165,6 +165,16 @@ namespace
 
         Voice v{ pb };
         int16_t samples[N];
+        // Mixer gain for this voice's main sends: music if it reads from the stream buffer pool.
+        bool music = false;
+        if (axdsp::strmHi > axdsp::strmLo)
+        {
+            uint32_t cur = pb.U32(PB_ADDR + 0xC), fmt = v.format();
+            uint32_t g = Guest(fmt == 0 ? cur >> 1 : fmt == 0xA ? cur * 2 : cur);
+            music = g >= axdsp::strmLo && g < axdsp::strmHi;
+        }
+        const int32_t gain = music ? axdsp::musicGain : axdsp::sfxGain;
+        (music ? axdsp::musicVoices : axdsp::otherVoices)++;
 
         // Sample rate conversion: 16.16 ratio, 4-sample history (oldest first).
         uint32_t ratio = pb.U32(PB_SRC + 0x0);
@@ -245,9 +255,10 @@ namespace
             int32_t vol = pb[PB_MIX + s.mixOff];
             int32_t delta = (ctrl & s.rampBit) ? int16_t(pb[PB_MIX + s.mixOff + 2]) : 0;
             int32_t* dst = bus[s.bus][s.chan];
+            const int32_t g = s.bus == BUS_MAIN ? gain : 0x8000;
             for (int i = 0; i < N; i++)
             {
-                dst[i] += (samples[i] * vol) >> 15;
+                dst[i] += (((samples[i] * vol) >> 15) * g) >> 15;
                 vol = std::clamp(vol + delta, 0, 0xFFFF);
             }
             pb[PB_MIX + s.mixOff] = uint16_t(vol);
@@ -279,6 +290,13 @@ namespace
     }
 
     bool logCl = std::getenv("PM_AX_LOG") != nullptr;
+}
+
+namespace axdsp
+{
+    int32_t musicGain = 0x8000, sfxGain = 0x8000;
+    uint32_t strmLo = 0, strmHi = 0;
+    uint32_t musicVoices = 0, otherVoices = 0;
 }
 
 namespace axdsp

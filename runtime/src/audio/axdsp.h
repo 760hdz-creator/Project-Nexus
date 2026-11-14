@@ -12,4 +12,11 @@ namespace axdsp
     // Execute one command list. Writes 96 stereo frames (interleaved L,R) to `out`
     // when the list contains an OUTPUT command; returns false if it did not.
     bool RunCommandList(uint32_t listAddr, int16_t* out);
+
+    // Volume mixer (launcher Settings): Q15 gains for music (voices reading nw4r's stream buffer pool,
+    // [strmLo, strmHi) in guest addresses; 0 = unknown) and all other voices. Applied to the main mix
+    // only: aux sends feed guest reverb state, which must stay identical between online players.
+    extern int32_t musicGain, sfxGain;
+    extern uint32_t strmLo, strmHi;
+    extern uint32_t musicVoices, otherVoices; // debug counters (PM_MIX_LOG)
 }

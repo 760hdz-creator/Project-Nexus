@@ -36,6 +36,7 @@ extern "C" uint64_t AuroraReadbackCreateStream();
 extern "C" uint8_t AuroraReadbackCaptureColor(uint64_t stream, uint64_t key, uint32_t* width, uint32_t* height);
 extern "C" uint8_t AuroraReadbackGet(uint64_t stream, AuroraReadbackDest* dests, uint32_t count);
 
+namespace controls { void Draw(); bool Open(); }
 namespace gxfifo { extern std::vector<uint8_t> gpu; extern bool linked; extern uint32_t cpuBase, gpObj; }
 namespace vi { extern uint32_t renderMode; }
 
@@ -736,6 +737,7 @@ namespace gxbridge
             return;
         Submit();
         online::Draw(); // in-game Online menu overlay (ImGui frame is open here)
+        controls::Draw(); // F1: in-game Controls window (controls_overlay.cpp)
         aurora_end_frame();
         frameCount++;
         traceGx = frameCount == traceFrame;
@@ -758,7 +760,11 @@ namespace gxbridge
             {
                 std::printf("[gx] window closed\n");
                 std::fflush(stdout);
-                std::exit(0);
+                // aurora_shutdown stops its pipeline cache writer thread (and saves the cache); without it the
+                // thread is still joinable when static destructors run -> std::terminate -> abort, exit code 5.
+                aurora_shutdown();
+                std::fflush(stdout);
+                std::_Exit(0);
             }
         aurora_begin_frame();
     }
@@ -770,6 +776,7 @@ namespace gxbridge
         if (!enabled || failed || !initialized)
             return;
         online::Draw();
+        controls::Draw(); // F1: in-game Controls window (controls_overlay.cpp)
         aurora_end_frame();
         for (const AuroraEvent* e = aurora_update(); e && e->type != AURORA_NONE; ++e)
             if (e->type == AURORA_EXIT)

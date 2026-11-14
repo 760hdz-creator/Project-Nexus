@@ -40,3 +40,4 @@ runtime/res/local/
 Gemini_Generated_Image_*.jpeg
 generated_rex/
 dist/
+settings.ini

@@ -432,6 +432,8 @@ static void OnlineAutoNav(uint32_t s, bool busy)
     mem::Host(s)[10] = uint8_t(PAD_ERR_NONE);
 }
 
+namespace controls { bool Open(); }
+
 static void OnlineMenuPads(uint32_t s)
 {
     static bool prevA = false;
@@ -454,7 +456,7 @@ static void OnlineMenuPads(uint32_t s)
     bool any = false;
     for (int port = 0; port < 4; port++)
         any |= (mem::Read16(s + port * 12) & 0x1F7F) != 0; // buttons (not the 0x80 origin bit)
-    hold = online::Open() || (hold && any);
+    hold = online::Open() || controls::Open() || (hold && any);
     if (hold)
         for (int port = 0; port < 4; port++)
             std::memset(mem::Host(s + port * 12), 0, 10); // buttons, sticks, triggers (err byte kept)

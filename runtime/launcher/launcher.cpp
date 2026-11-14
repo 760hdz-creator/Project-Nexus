@@ -142,6 +142,77 @@ namespace
 #endif
 
     // Updates panel: current / latest version, release notes, download progress.
+    // Settings panel: volume mixer, saved to <root>/settings.ini (the game reads it when sound starts:
+    // runtime hle/audio.cpp LoadMixer). Music = streamed tracks, effects = everything else.
+    struct Mixer { int master = 100, music = 100, sfx = 100; } mixer;
+
+    void LoadMixer()
+    {
+        std::ifstream f(root / "settings.ini");
+        std::string line;
+        while (std::getline(f, line))
+        {
+            size_t eq = line.find('=');
+            if (eq == std::string::npos)
+                continue;
+            std::string k = line.substr(0, eq);
+            int v = std::clamp(std::atoi(line.c_str() + eq + 1), 0, 100);
+            if (k == "master") mixer.master = v;
+            else if (k == "music") mixer.music = v;
+            else if (k == "sfx") mixer.sfx = v;
+        }
+    }
+
+    void SaveMixer()
+    {
+        std::ofstream f(root / "settings.ini");
+        f << "master=" << mixer.master << "\nmusic=" << mixer.music << "\nsfx=" << mixer.sfx << "\n";
+    }
+
+    void DrawSettings(bool& open, float scale, bool canPlay, bool& openControls)
+    {
+        if (!open)
+            return;
+        ImGui::SetNextWindowSize(ImVec2(520 * scale, 0), ImGuiCond_Appearing);
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22 * scale, 18 * scale));
+        const bool visible = ImGui::Begin("Settings", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                                                                ImGuiWindowFlags_AlwaysAutoResize);
+        ImGui::PopStyleVar();
+        if (!visible)
+            return ImGui::End();
+        ImGui::TextUnformatted("Volume");
+        ImGui::Separator();
+        bool changed = false;
+        ImGui::PushItemWidth(-1);
+        ImGui::TextUnformatted("Master");
+        changed |= ImGui::SliderInt("##master", &mixer.master, 0, 100, "%d%%");
+        ImGui::TextUnformatted("Music");
+        changed |= ImGui::SliderInt("##music", &mixer.music, 0, 100, "%d%%");
+        ImGui::TextUnformatted("Sound effects and voices");
+        changed |= ImGui::SliderInt("##sfx", &mixer.sfx, 0, 100, "%d%%");
+        ImGui::PopItemWidth();
+        if (changed)
+            SaveMixer();
+        ImGui::Spacing();
+        if (ImGui::Button("Reset to 100%"))
+            mixer = Mixer{}, SaveMixer();
+        ImGui::Spacing();
+        ImGui::TextDisabled("Applies the next time a game starts. Works in all three games and online\n(only your own speakers change).");
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Controls");
+        ImGui::Separator();
+        ImGui::TextWrapped("Rebind buttons, sticks and triggers for players 1-4 (keyboard or any controller). "
+                           "In a game, press F1 at any time. Saved for all three games.");
+        ImGui::BeginDisabled(!canPlay);
+        if (ImGui::Button("Open controls (starts the selected game)"))
+            openControls = true, open = false;
+        ImGui::EndDisabled();
+        if (!canPlay)
+            ImGui::TextDisabled("Set up the selected game first.");
+        ImGui::End();
+    }
+
     void DrawUpdates(bool& open, float scale, bool busy, bool& quitForUpdate, std::string& status, bool& statusError)
     {
         if (!open)
@@ -814,7 +885,8 @@ int main(int argc, char** argv)
     ImVec4 accent = kAccent[settings.selected];
     bool running = true;
     bool onlineOpen = false;
-    bool updatesOpen = false, quitForUpdate = false;
+    bool updatesOpen = false, quitForUpdate = false, settingsOpen = false;
+    LoadMixer();
     while (running)
     {
         if (gameProcess)
@@ -943,6 +1015,13 @@ int main(int argc, char** argv)
         online.Poll();
         DrawOnline(onlineOpen, scale);
         DrawUpdates(updatesOpen, scale, gameProcess != nullptr || setup.step == 3, quitForUpdate, status, statusError);
+        bool openControls = false;
+        DrawSettings(settingsOpen, scale, Missing(kVersions[settings.selected]).empty() && !gameProcess, openControls);
+        if (openControls)
+        {
+            SetEnv("PM_OPEN_CONTROLS", "1"); // the game opens its Controls window (controls_overlay.cpp)
+            launchNow = true;
+        }
         if (quitForUpdate)
             running = false;
         // pm_net says GO: start that version as host or joiner (pm_net relays port 28100 over Steam).
@@ -1058,6 +1137,9 @@ int main(int argc, char** argv)
         }
 #ifdef _WIN32
         ImGui::SameLine(0, 16 * scale);
+        if (ImGui::Button("Settings..."))
+            settingsOpen = true;
+        ImGui::SameLine(0, 16 * scale);
         if (ImGui::Button("Collect logs"))
         {
             std::string err;
@@ -1148,6 +1230,7 @@ int main(int argc, char** argv)
             std::string err;
             const bool ok = Launch(settings.selected, err);
             SetEnv("PM_NET", nullptr); // only an online launch plays online
+            SetEnv("PM_OPEN_CONTROLS", nullptr);
             if (ok)
             {
                 status.clear();

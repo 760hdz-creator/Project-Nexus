@@ -2,13 +2,20 @@
 // (audio/axdsp.cpp). The scheduler calls audio::RunFrame every 3 ms (one AX frame): that is the
 // AI DMA interrupt, whose callback (__AXOutAiCallback) builds the next frame and mails the
 // command list; we run the list immediately and then signal the DSP "resume" interrupt.
+#include <algorithm>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <cstdlib>
 #include "ppc_recomp_shared.h"
 #include "brawl_symbols.h"
 #include "../guest_call.h"
 #include "../audio/axdsp.h"
 #include "../audio/audio_out.h"
+#include "../memory.h"
+
+extern std::filesystem::path g_root;
 
 namespace audio
 {
@@ -22,6 +29,31 @@ namespace audio
     uint64_t frames = 0;
     extern bool mute;
 
+    // Volume mixer from the launcher's Settings (<root>/settings.ini: master/music/sfx = 0..100).
+    uint32_t archivePlayer = 0; // nw4r::snd::SoundArchivePlayer (sndSystem), seen in GetSoundPlayer
+    int32_t masterGain = 0x8000;
+
+    int32_t Q15(int percent) { return std::clamp(percent, 0, 100) * 0x8000 / 100; }
+
+    void LoadMixer()
+    {
+        std::ifstream f(g_root / "settings.ini");
+        std::string line;
+        while (std::getline(f, line))
+        {
+            size_t eq = line.find('=');
+            if (eq == std::string::npos)
+                continue;
+            std::string k = line.substr(0, eq);
+            int v = std::atoi(line.c_str() + eq + 1);
+            if (k == "master") masterGain = Q15(v);
+            else if (k == "music") axdsp::musicGain = Q15(v);
+            else if (k == "sfx") axdsp::sfxGain = Q15(v);
+        }
+        std::printf("[audio] mixer master %d%% music %d%% sfx %d%%\n", masterGain * 100 / 0x8000,
+                    axdsp::musicGain * 100 / 0x8000, axdsp::sfxGain * 100 / 0x8000);
+    }
+
     void RunFrame()
     {
         if (!dmaRunning || !aiDmaCallback)
@@ -29,8 +61,19 @@ namespace audio
         if (!deviceOpen)
         {
             audio_out::Init();
+            LoadMixer();
             deviceOpen = true;
         }
+        if (archivePlayer) // StrmBufferPool at +0xBC: { void* mBuffer; u32 mBufferSize; ... }
+        {
+            uint32_t buf = mem::Read32(archivePlayer + 0xBC), size = mem::Read32(archivePlayer + 0xC0);
+            axdsp::strmLo = buf ? ((buf & 0x1FFFFFFF) | 0x80000000) : 0;
+            axdsp::strmHi = buf ? axdsp::strmLo + size : 0;
+        }
+        static const bool mixLog = std::getenv("PM_MIX_LOG") != nullptr;
+        if (mixLog && frames % 1000 == 0)
+            std::printf("[audio] mix player %08X strm %08X-%08X voices music %u other %u\n", archivePlayer, axdsp::strmLo,
+                        axdsp::strmHi, axdsp::musicVoices, axdsp::otherVoices), axdsp::musicVoices = axdsp::otherVoices = 0;
         listToRun = 0;
         GuestCall(aiDmaCallback, {}); // __AXOutAiCallback -> __AXOutNewFrame -> mails the list
         int16_t out[axdsp::FRAME_SAMPLES * 2] = {};
@@ -39,6 +82,9 @@ namespace audio
             axdsp::RunCommandList(listToRun, out);
             GuestCall(HLE_ADDR(__AXDSPResumeCallback), { 0 }); // DSP finished: next frame may start
         }
+        if (masterGain != 0x8000)
+            for (int i = 0; i < axdsp::FRAME_SAMPLES * 2; i++)
+                out[i] = int16_t((out[i] * masterGain) >> 15);
         if (!mute)
             audio_out::Submit(out, axdsp::FRAME_SAMPLES);
         frames++;
@@ -87,3 +133,18 @@ HLE(DSPSendMailToDSP)
 HLE_RETURN(DSPAssertTask, 0)
 HLE(DSPAddTask) {} // returns the task pointer (r3) unchanged
 HLE_RETURN(__AXOutInitDSP, 0)
+
+// Finds the SoundArchivePlayer for the volume mixer (read only: nothing in guest memory changes).
+// SetupSoundPlayer runs once at sound init; PrepareStrmImpl on every stream start (backup).
+HLE_DECLARE_ORIG(SetupSoundPlayer__Q34nw4r3snd18SoundArchivePlayerFPCQ34nw4r3snd12SoundArchivePPvPv);
+HLE(SetupSoundPlayer__Q34nw4r3snd18SoundArchivePlayerFPCQ34nw4r3snd12SoundArchivePPvPv)
+{
+    audio::archivePlayer = ctx.r3.u32;
+    HLE_ORIG(SetupSoundPlayer__Q34nw4r3snd18SoundArchivePlayerFPCQ34nw4r3snd12SoundArchivePPvPv)(ctx, base);
+}
+HLE_DECLARE_ORIG(PrepareStrmImpl__Q34nw4r3snd18SoundArchivePlayerFPQ44nw4r3snd6detail9StrmSoundPCQ44nw4r3snd12SoundArchive9SoundInfoPCQ44nw4r3snd12SoundArchive13StrmSoundInfoQ54nw4r3snd14SoundStartable9StartInfo15StartOffsetTypeii);
+HLE(PrepareStrmImpl__Q34nw4r3snd18SoundArchivePlayerFPQ44nw4r3snd6detail9StrmSoundPCQ44nw4r3snd12SoundArchive9SoundInfoPCQ44nw4r3snd12SoundArchive13StrmSoundInfoQ54nw4r3snd14SoundStartable9StartInfo15StartOffsetTypeii)
+{
+    audio::archivePlayer = ctx.r3.u32;
+    HLE_ORIG(PrepareStrmImpl__Q34nw4r3snd18SoundArchivePlayerFPQ44nw4r3snd6detail9StrmSoundPCQ44nw4r3snd12SoundArchive9SoundInfoPCQ44nw4r3snd12SoundArchive13StrmSoundInfoQ54nw4r3snd14SoundStartable9StartInfo15StartOffsetTypeii)(ctx, base);
+}
