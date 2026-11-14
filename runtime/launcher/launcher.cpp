@@ -19,7 +19,10 @@
 #include <cfloat>
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
 #include <filesystem>
+#include <mutex>
+#include <thread>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -38,6 +41,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include "steam_shortcut.h"
 #undef small // rpcndr.h macro; clashes with fonts.small
 #endif
 
@@ -308,6 +312,37 @@ namespace
         ImGui::EndDisabled();
         if (!canPlay)
             ImGui::TextDisabled("Set up the selected game first.");
+#ifdef _WIN32
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Steam");
+        ImGui::Separator();
+        ImGui::TextWrapped("Adds Project Nexus to your Steam library (for Big Picture, Steam Deck-style controller setup, "
+                           "and launching from Steam). Steam closes and reopens if it is running.");
+        {
+            // steamsc::AddToSteam waits up to 30 s for Steam to close: run it off the UI thread.
+            static std::atomic<bool> adding{ false };
+            static std::mutex resultLock;
+            static std::string result;
+            ImGui::BeginDisabled(adding);
+            if (ImGui::Button(adding ? "Adding..." : "Add to Steam"))
+            {
+                adding = true;
+                std::thread([r = root] {
+                    std::string msg = steamsc::AddToSteam("Project Nexus", r / "runtime" / "build" / "launcher.exe",
+                        r / "runtime" / "res" / "icon.ico",
+                        { { r / "installer" / "art" / "background.jpg", "_hero" }, { r / "installer" / "art" / "logo.jpg", "_logo" },
+                          { r / "runtime" / "res" / "launcher_bg.jpg", "" } });
+                    std::lock_guard<std::mutex> g(resultLock);
+                    result = msg;
+                    adding = false;
+                }).detach();
+            }
+            ImGui::EndDisabled();
+            std::lock_guard<std::mutex> g(resultLock);
+            if (!result.empty())
+                ImGui::TextDisabled("%s", result.c_str());
+        }
+#endif
         ImGui::Spacing();
         ImGui::TextUnformatted("Remove a game");
         ImGui::Separator();

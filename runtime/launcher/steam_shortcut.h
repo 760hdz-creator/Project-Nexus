@@ -18,6 +18,12 @@ namespace steamsc
 {
 namespace fs = std::filesystem;
 
+inline std::string U8(const fs::path& p)
+{
+    const std::u8string s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
+
 inline fs::path SteamDir()
 {
     wchar_t buf[MAX_PATH];
@@ -64,7 +70,7 @@ inline void Int(std::string& b, const char* k, uint32_t v)
 // Adds (or keeps) the shortcut in one shortcuts.vdf. Returns false on a file error.
 inline bool AddTo(const fs::path& vdf, const std::string& name, const fs::path& exe, const fs::path& icon, uint32_t& id)
 {
-    const std::string exeQ = "\"" + exe.u8string() + "\"";
+    const std::string exeQ = "\"" + U8(exe) + "\"";
     id = ShortcutId(exeQ, name);
     std::string data;
     if (std::ifstream f(vdf, std::ios::binary); f)
@@ -89,8 +95,8 @@ inline bool AddTo(const fs::path& vdf, const std::string& name, const fs::path& 
     Int(e, "appid", id);
     Str(e, "AppName", name);
     Str(e, "Exe", exeQ);
-    Str(e, "StartDir", "\"" + exe.parent_path().u8string() + "\"");
-    Str(e, "icon", icon.u8string());
+    Str(e, "StartDir", "\"" + U8(exe.parent_path()) + "\"");
+    Str(e, "icon", U8(icon));
     Str(e, "ShortcutPath", "");
     Str(e, "LaunchOptions", "");
     Int(e, "IsHidden", 0);
@@ -147,7 +153,7 @@ inline std::string AddToSteam(const std::string& name, const fs::path& exe, cons
         fs::create_directories(grid, ec);
         for (const auto& [file, suffix] : art)
             if (fs::exists(file))
-                fs::copy_file(file, grid / (std::to_string(id) + suffix + file.extension().u8string()),
+                fs::copy_file(file, grid / (std::to_string(id) + suffix + U8(file.extension())),
                               fs::copy_options::overwrite_existing, ec);
         ++accounts;
     }
