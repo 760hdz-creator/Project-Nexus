@@ -599,13 +599,13 @@ def main():
             if line:
                 rel24_targets.add(int(line, 16))
 
-    # --- --extra modules (Syringe plugins): constant `lis rX,hi; ori|addi rX,rX,lo; mtctr rX;
-    # bctr(l)` into the middle of a game function = the hook jumping back: split there ---
-    if gecko and "--extra" in sys.argv:
+    # --- Modded images: constant `lis rX,hi; ori|addi rX,rX,lo; mtctr rX; bctr(l)` into the middle of a
+    # game function = a hook jumping back (Syringe plugins, and mod fighter RELs: REX ft_joker 82E9F938 ->
+    # 800E2090 in fn_800E1ED8 crashed a match). Every module is scanned: split there ---
+    if gecko:
         import bisect as _bisect
         fstarts = sorted(funcs)
-        extra = {p.stem for p in Path(sys.argv[sys.argv.index("--extra") + 1]).glob("*.rel")}
-        for name in extra & set(modules):
+        for name in sorted(modules):
             for x in modules[name]["sections"]:
                 if not (x["size"] and x["exec"] and not x["bss"]):
                     continue
@@ -623,7 +623,7 @@ def main():
                     i = _bisect.bisect_right(fstarts, t) - 1
                     if i >= 0 and fstarts[i] < t < fstarts[i] + funcs[fstarts[i]]:
                         rel24_targets.add(t)
-                        print(f"syringe: {name} bctr into {t:08X} (mid-function): split")
+                        print(f"const bctr: {name} into {t:08X} (mid-function): split")
 
     import bisect
     # --- MWCC register save/restore entry points (_savegpr_N etc. are labels inside one function) ---
