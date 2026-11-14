@@ -39,7 +39,10 @@ namespace
         std::string rel = nand;
         while (!rel.empty() && rel[0] == '/')
             rel.erase(0, 1);
-        return g_root / "nand" / rel;
+        // PM_NAND_DIR: another NAND folder (tools/regress.sh: a fresh one per case, so a save made by playing
+        // in the dev root, e.g. a name tag on the CSS, cannot change what the scripts see).
+        static const char* dir = std::getenv("PM_NAND_DIR");
+        return (dir && *dir ? fs::path(dir) : g_root / "nand") / rel;
     }
 
     std::string GuestStr(uint32_t a) { return a ? std::string((const char*)mem::Host(a)) : std::string(); }
