@@ -1,4 +1,13 @@
-# Resume here (2026-11-14 night)
+# Resume here (2026-11-14 day)
+
+## 0.1.6 built + installed (local only, not pushed)
+- dist/ProjectNexus-Setup-0.1.6.exe installed to C:\Games\Project Nexus (silent update), 3 games rebuilt there
+  (stamp 0.1.6), boot smoke ok. Not on forge/GitLab: user says "push" to publish.
+- NEXT (user approved plan): Dolphin-style rooms. 1) room type public (listed, no code) / private (hidden, room code,
+  Steam invites), room screen P1-P4 + spectators, host Start. 2) sync from boot (all games launch on Start).
+  3) up to 4 players. Real test needs 2 PCs with Steam.
+
+# Earlier (2026-11-14 night)
 
 ## Now: shared character select (REX online, user picked it 2026-11-14)
 - DONE (docs/design_online.md "Shared character select"): menu lockstep on CSS + stage select (host P1, joiner P2,
