@@ -764,8 +764,13 @@ namespace
             onlineFor = settings.selected;
             online.tag = S::MakeTag(kVersions[onlineFor].id, ExePath(kVersions[onlineFor]));
         }
-        ImGui::TextWrapped("Game: %s. Both players need the same build. Also in the game: main menu > Nintendo Wi-Fi Connection.",
-                           kVersions[onlineFor].name);
+        // Where the in-game entry is, and how picks work (REX: shared character select, host P1 + joiner P2).
+        static const char* kOnlineHow[] = {
+            "Also in the game: main menu > Nintendo Wi-Fi Connection.",
+            "Also in the game: main menu > Play Online.",
+            "Both players pick together on one character select (host is P1, joiner is P2) after GO.",
+        };
+        ImGui::TextWrapped("Game: %s. Both players need the same build. %s", kVersions[onlineFor].name, kOnlineHow[onlineFor]);
         ImGui::Separator();
         if (online.state == S::Off)
         {
@@ -1037,9 +1042,20 @@ int main(int argc, char** argv)
     bool running = true;
     bool onlineOpen = false;
     bool updatesOpen = false, quitForUpdate = false, settingsOpen = false;
+    // Controller: the main screen reads pad buttons itself (up/down game, A play, X settings, Y online, Back updates,
+    // B closes a panel); inside panels ImGui's gamepad navigation runs (on only while one is open, so it does not
+    // also move focus over the main screen's widgets).
+    std::vector<int> padButtons;
+    int stickY = 0;
+    bool padConnected = false;
     LoadMixer();
     while (running)
     {
+        const bool panelOpen = settingsOpen || onlineOpen || updatesOpen || setup.step == 4;
+        if (panelOpen)
+            io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+        else
+            io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
         if (gameProcess)
         {
             int code = 0;
@@ -1107,6 +1123,17 @@ int main(int argc, char** argv)
         while (SDL_PollEvent(&e))
         {
             ImGui_ImplSDL3_ProcessEvent(&e);
+            if (e.type == SDL_EVENT_GAMEPAD_ADDED)
+                SDL_OpenGamepad(e.gdevice.which), padConnected = true;
+            else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
+                padButtons.push_back(e.gbutton.button);
+            else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)
+            {
+                const int v = e.gaxis.value, dir = v < -16000 ? -1 : v > 16000 ? 1 : std::abs(v) < 8000 ? 0 : stickY;
+                if (dir != stickY && dir != 0)
+                    padButtons.push_back(dir < 0 ? SDL_GAMEPAD_BUTTON_DPAD_UP : SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+                stickY = dir;
+            }
             if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window)))
                 running = false;
         }
@@ -1343,12 +1370,35 @@ int main(int argc, char** argv)
 
         // Footer hint, with the installed version (VERSION) first.
         const std::string footer = (appVersion == "dev" ? std::string("dev build") : "v" + appVersion) +
-            "  \xC2\xB7  Double-click or Enter to play  \xC2\xB7  game output: logs/";
+            (padConnected ? "  \xC2\xB7  Controller: A play, X settings, Y online, B back"
+                          : "  \xC2\xB7  Double-click or Enter to play  \xC2\xB7  game output: logs/");
         dl->AddText(fonts.small, fonts.small->FontSize, ImVec2(px0, H - 24 * scale), IM_COL32(120, 126, 142, 255),
             footer.c_str());
 
         if (active && ImGui::IsKeyPressed(ImGuiKey_Enter, false) && !ImGui::IsAnyItemActive())
             (ready ? launchNow : setUpNow) = true;
+        // Pad buttons (only while this window has focus and no game runs: the game owns the pad then).
+        if (!gameProcess && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS))
+            for (int btn : padButtons)
+            {
+                if (btn == SDL_GAMEPAD_BUTTON_EAST && setup.step != 4)
+                    settingsOpen = onlineOpen = updatesOpen = false;
+                if (panelOpen)
+                    continue;
+                if (btn == SDL_GAMEPAD_BUTTON_DPAD_UP || btn == SDL_GAMEPAD_BUTTON_DPAD_DOWN)
+                    settings.selected = (settings.selected + (btn == SDL_GAMEPAD_BUTTON_DPAD_UP ? kCount - 1 : 1)) % kCount;
+                else if ((btn == SDL_GAMEPAD_BUTTON_SOUTH || btn == SDL_GAMEPAD_BUTTON_START) && active)
+                    (ready ? launchNow : setUpNow) = true;
+                else if (btn == SDL_GAMEPAD_BUTTON_WEST)
+                    settingsOpen = true, LoadMixer();
+#ifdef _WIN32
+                else if (btn == SDL_GAMEPAD_BUTTON_NORTH)
+                    onlineOpen = true;
+#endif
+                else if (btn == SDL_GAMEPAD_BUTTON_BACK)
+                    updatesOpen = true;
+            }
+        padButtons.clear();
         ImGui::End();
         ImGui::PopStyleVar();
         DrawModChoice(window, scale, fonts.bold); // on top of the launcher window
