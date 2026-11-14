@@ -1119,7 +1119,7 @@ bool Running() { return g_running; }
 // the joiner as each scene starts. scMelee then runs the usual barrier + start sync (MatchSetup checks the records).
 namespace
 {
-int g_shared = -1;           // PM_NET_CSS=0|1; default on for REX
+int g_shared = -1;           // PM_NET_CSS=0|1; default on
 bool g_menuOn = false;
 uint32_t g_menuTag = 0;      // lockstep scenes entered since the link
 uint32_t g_menuFrame = 0;    // frames run in the current one
@@ -1182,11 +1182,7 @@ bool SharedCss()
     Config();
     if (g_shared < 0)
     {
-#ifdef PM_REX
-        g_shared = 1;
-#else
-        g_shared = 0;
-#endif
+        g_shared = 1; // all builds since 2026-11-14 (vanilla/P+/REX net_test incl. 2 matches in sync)
         if (const char* e = std::getenv("PM_NET_CSS"))
             g_shared = std::atoi(e) != 0;
     }

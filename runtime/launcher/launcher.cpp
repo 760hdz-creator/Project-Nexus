@@ -764,13 +764,14 @@ namespace
             onlineFor = settings.selected;
             online.tag = S::MakeTag(kVersions[onlineFor].id, ExePath(kVersions[onlineFor]));
         }
-        // Where the in-game entry is, and how picks work (REX: shared character select, host P1 + joiner P2).
+        // Where the in-game entry is; picks run on one shared character select in every game (host P1, joiner P2).
         static const char* kOnlineHow[] = {
             "Also in the game: main menu > Nintendo Wi-Fi Connection.",
             "Also in the game: main menu > Play Online.",
-            "Both players pick together on one character select (host is P1, joiner is P2) after GO.",
+            "",
         };
-        ImGui::TextWrapped("Game: %s. Both players need the same build. %s", kVersions[onlineFor].name, kOnlineHow[onlineFor]);
+        ImGui::TextWrapped("Game: %s. Both players need the same build. %s After GO, both of you pick on one character "
+                           "select (host is P1, joiner is P2).", kVersions[onlineFor].name, kOnlineHow[onlineFor]);
         ImGui::Separator();
         if (online.state == S::Off)
         {

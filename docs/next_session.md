@@ -4,10 +4,9 @@
 - DONE (docs/design_online.md "Shared character select"): menu lockstep on CSS + stage select (host P1, joiner P2,
   frame-locked pads), g_mtRand sync, MSG_MENU_*; REX default on (PM_NET_CSS=0|1). net_test REX (CSS=1 default):
   2/2 runs match 49/49 + 46/46 in sync, 0 DIVERGED. Old REX blocker solved: pad alarm sampling made scripts flaky.
-- NOT YET: vanilla + P+ net_test on the rebuilt exes (WaitType skips menu msgs; batch killed at pause), regress
-  12/12, CSS #2 after a match (multi-match script), launcher text for shared mode, real pad test, turn shared CSS on
-  for vanilla/P+, then REX DESYNC repro (NET_DUMP=1) now that both instances reach the match.
-- Launcher controller support (launcher.cpp, uncommitted, untested with a pad).
+- DONE 2026-11-14 day: shared CSS default in all builds; vanilla/P+/REX net_test in sync, MULTI=1 2-match P+/REX in sync
+  (CSS #2 re-links), regress 12/12. Left: real pad test, REX DESYNC repro only if it shows again.
+- Launcher controller support committed (701b851), untested with a pad.
 
 # Older (paused 2026-11-13 evening)
 

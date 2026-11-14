@@ -28,9 +28,11 @@ for r in host join spec; do n="regress_out/nand_net_$r"; rm -rf "$n" && mkdir -p
 jcommon=$common; [ -n "$NOFORCE" ] && jcommon=$base
 # CSS=1: shared character select (PM_NET_CSS=1): both sides pick on one CSS (host P1, joiner P2), scripts
 # net_<tag>host_css / join_css, no forced picks (they would hide a broken shared CSS).
-[ "$BUILD" = build_rex ] && [ -z "$CSS" ] && CSS=1 # REX online always uses the shared CSS (CSS=0: old path, broken there)
+[ -z "$CSS" ] && CSS=1 # online uses the shared CSS in all builds (CSS=0: old per-side pick path, broken on REX)
 [ "$CSS" = 0 ] && CSS=
 sfx=; [ -n "$CSS" ] && { common="PM_NET_CSS=1 PM_FORCE_STAGE=2 $base"; jcommon=$common; sfx=_css; }
+# MULTI=1: two matches (host quits match 1 from pause, results, CSS #2 keeps picks): scripts *_multi; pass ~500 s.
+[ -n "$MULTI" ] && sfx=${sfx}_multi
 joinport=28100
 build=${BUILD:-build}
 tag=${build#build}; tag=${tag#_}; tag=${tag:+${tag}_}

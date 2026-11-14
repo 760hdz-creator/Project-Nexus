@@ -81,13 +81,13 @@ void OpenMenu()
 }
 
 // Each presented frame, between aurora_begin_frame and aurora_end_frame.
-// How-to line for an armed player. Shared CSS (session::SharedCss, REX): both pick on one character select.
+// How-to line for an armed player. Shared CSS (session::SharedCss, default on): both pick on one character select.
 std::string PickText(bool host)
 {
     if (session::SharedCss())
         return std::string(PM_VS_PATH ": one character select for both of you. ") +
                (host ? "You are P1, the other player is P2. Press START when both picked, then pick the stage."
-                     : "You are P2: press A to wake your hand, then pick.");
+                     : "You are P2 (press A if your hand does not move), then pick.");
     return std::string(PM_VS_PATH ", pick your fighter as P1 and add a CPU as P2 (it becomes your opponent)") + (host ? ", then pick the stage." : ".");
 }
 

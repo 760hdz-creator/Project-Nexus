@@ -338,7 +338,7 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   written during VI waits), PM_RB_THREADS=1 (excluded thread stacks), PM_RB_SNDLOG=1|2 (per-frame/per-tick sound
   hashes over set bytes, original vs replay or peer vs peer), PM_AX_AUXLOG=1 (aux/PB/output buffer addresses).
 
-## Shared character select (2026-11-14, REX default; PM_NET_CSS=0|1 elsewhere)
+## Shared character select (2026-11-14, default in all builds; PM_NET_CSS=0 = old per-side picks)
 - Why: the old flow (each side picks alone as P1, adds a CPU as P2, MatchSetup swaps the pick in) failed for REX
   tests: its CSS script missed about half the time per instance, so two instances rarely both reached scMelee.
   The cause was pad sampling: gfPadSystem's alarm samples 0..n times per frame on the wall clock, so a scripted
@@ -360,6 +360,10 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   joiner's port 2 record differs") and sends its head as before; scMelee keeps the barrier + start state sync.
 - REX quirk: the P2 hand ignores the stick until P2 presses a button (A wakes it; P1 starts awake). Two hands in
   the same corner also broke P1's scripted pick, so the joiner script goes to the top-right corner.
+- 2026-11-14 day: default on for vanilla + P+ too. net_test (CSS=1 now the default, scripts net_[pplus_]{host,join}_css)
+  at PM_NET_LAG=60: vanilla 45/45, P+ 56/56, REX 49/49 in sync, 0 DIVERGED. Two matches (MULTI=1, scripts *_css_multi:
+  host quits match 1 from pause, results, CSS #2 re-links with tags 3/4, START only): P+ 217/217, REX 233/233; the old
+  REX late-match DESYNC did not show up (match 2 ran ~26k frames).
 - Test: `BUILD=build_rex sh tools/net_test.sh 170 PM_NET_LAG=60` (CSS=1 is the REX default; scripts
   tools/regress/net_rex_{host,join}_css.script; net_test uses a fresh NAND per instance and autopress only for
   vanilla). First run: both CSS + stage select in lockstep, identical records, match 49/49 checkpoints in sync.
