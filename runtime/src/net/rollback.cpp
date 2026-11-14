@@ -955,6 +955,15 @@ void RecordPads(const uint8_t* base, uint32_t status)
 }
 } // namespace rollback
 
+// Menu frame lock (PM_MENU_LOCK=1, later the shared-CSS lockstep): one pad sample per main-loop frame and one update
+// pass per frame, like a running rollback session, but sound stays on the wall clock (no rollback here).
+namespace menulock
+{
+bool g_on = std::getenv("PM_MENU_LOCK") && std::atoi(std::getenv("PM_MENU_LOCK")) != 0;
+bool On() { return g_on && !rollback::Active(); }
+void Set(bool on) { g_on = on; }
+}
+
 HLE_DECLARE_ORIG(updateSystem__11gfPadSystemFv);
 HLE(updateSystem__11gfPadSystemFv)
 {
@@ -967,7 +976,7 @@ HLE(updateSystem__11gfPadSystemFv)
         if (rollback::Active())
             mem::Write32(pads + 48, 1);
         rollback::FrameStart(ctx);
-        if (rollback::Active())
+        if (rollback::Active() || menulock::On())
         {
             // Pads are sampled by gfPadSystem's periodic alarm (wall clock, 0..n samples per frame); while
             // rollback runs the alarm does nothing and each frame takes exactly one sample here.
@@ -981,7 +990,7 @@ HLE(updateSystem__11gfPadSystemFv)
     HLE_ORIG(updateSystem__11gfPadSystemFv)(ctx, base);
     // The loop runs clamp(gfPadSystem +48, 1, 3) update passes: retraces counted since the last frame (VI
     // side, wall clock). While rollback runs every frame is exactly one pass, on every peer and on replay.
-    if (loop && rollback::Active())
+    if (loop && (rollback::Active() || menulock::On()))
         mem::Write32(pads + 48, 1);
 }
 
@@ -1071,7 +1080,7 @@ HLE(fn_80023AE4)
 HLE_DECLARE_ORIG(_alarmCallback__11gfPadSystemFP7OSAlarmP9OSContext);
 HLE(_alarmCallback__11gfPadSystemFP7OSAlarmP9OSContext)
 {
-    if (rollback::Active())
+    if (rollback::Active() || menulock::On())
         return;
     HLE_ORIG(_alarmCallback__11gfPadSystemFP7OSAlarmP9OSContext)(ctx, base);
 }

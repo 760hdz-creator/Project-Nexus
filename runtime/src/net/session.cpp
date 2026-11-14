@@ -57,6 +57,7 @@ uint64_t SetHash();
 }
 
 namespace sched { void DelayRetrace(int us); }
+namespace menulock { void Set(bool on); } // rollback.cpp: frame-locked pads outside a match
 extern std::filesystem::path g_root;
 
 namespace session
@@ -67,7 +68,8 @@ bool WaitPresenting(net::Message& m, int timeoutMs);
 bool WaitType(net::Message& m, uint8_t want, int timeoutMs, bool presenting);
 namespace
 {
-enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7, MSG_SPEC_END = 8, MSG_SPEC_HELLO = 9, MSG_PING = 10, MSG_PONG = 11 };
+enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7, MSG_SPEC_END = 8, MSG_SPEC_HELLO = 9, MSG_PING = 10, MSG_PONG = 11,
+                 MSG_MENU_START = 12, MSG_MENU_INPUT = 13, MSG_MENU_LEAVE = 14 }; // 12-14: shared character select
 // Net modes (settings.ini net_mode / PM_NET_MODE; the host's choice is used by both sides):
 //   0 lockstep: Dolphin-style, wait for every input (no rollback, can pause on a late packet)
 //   1 rollback: low delay, up to 8 predicted frames
@@ -685,7 +687,7 @@ bool WaitType(net::Message& m, uint8_t want, int timeoutMs, bool presenting)
             return true;
         if (m.type == MSG_PING)
             net::Send(MSG_PONG, m.data.data(), m.data.size());
-        else if (m.type != MSG_INPUT && m.type != MSG_CHECK && m.type != MSG_PONG)
+        else if (m.type != MSG_INPUT && m.type != MSG_CHECK && m.type != MSG_PONG && (m.type < MSG_MENU_START || m.type > MSG_MENU_LEAVE))
             return true; // something else: let the caller decide (it checks the type)
     }
 }
@@ -714,8 +716,16 @@ bool WaitPresenting(net::Message& m, int timeoutMs)
 // Scene change report (hle/pad.cpp PmPadScene), before the new scene initializes. This side's own setup goes back
 // as the next character select starts: restored from its first read instead, the CSS had already built its
 // player areas (and preloaded fighters) from the online records, and match 2 crashed loading (ResFile::Init).
+bool SharedCss();
+void MenuScene(const std::string& scene);
 void OnScene(const std::string& scene)
 {
+    MenuScene(scene);
+    if (SharedCss())
+    {
+        g_restorePending = false; // shared CSS: both sides already hold the same setup
+        return;
+    }
     // Tried 2026-11-13: making port 2 a CPU here (gmSelCharData state byte 1) shows "CPU" on the card but the CSS
     // creates no fighter token, so START still needs the player to add the CPU by hand.
     if (scene != "scSelctCharacter" || !g_restorePending)
@@ -768,7 +778,7 @@ void MatchSetup()
     }
     else if (g_mode == 2)
     {
-        net::Send(MSG_PICK, mem::Host(melee + kRecords), kRecord);
+        net::Send(MSG_PICK, mem::Host(melee + kRecords + (SharedCss() ? kRecord : 0)), kRecord);
         const bool got = WaitType(m, MSG_MELEE, 300000, true); // answers the host's pings meanwhile
         if (!got || m.type != MSG_MELEE || m.data.size() < kHead || m.data.size() > kHead + 2)
         {
@@ -796,9 +806,18 @@ void MatchSetup()
         // port 2's. The record was the host's CPU, so make it human (1) and give it controller 2 (7,
         // m_controllerNo, 1-based; a CPU has 0 = none, which left the joiner's fighter standing still).
         uint8_t* r = mem::Host(melee + kRecords + kRecord);
-        r[0] = m.data[0], r[5] = m.data[5], r[6] = m.data[6];
-        r[1] = 0; // human
-        r[7] = 2; // controller 2
+        if (SharedCss())
+        {
+            // Shared CSS: both sides picked on one character select, so the joiner's port-2 record must equal ours.
+            if (std::memcmp(r, m.data.data(), kRecord))
+                std::printf("[net] CSS DIVERGED: the joiner's port 2 record differs (slot %02X vs ours %02X); the host's wins\n", m.data[0], r[0]);
+        }
+        else
+        {
+            r[0] = m.data[0], r[5] = m.data[5], r[6] = m.data[6];
+            r[1] = 0; // human
+            r[7] = 2; // controller 2
+        }
         mem::MarkDirty(melee, kHead);
         // Input delay: measured now (5 pings to the joiner) unless fixed in Settings / PM_NET_DELAY. About half
         // the round trip in frames, plus one; rollback covers the rest. The joiner takes it from the rules.
@@ -1090,4 +1109,199 @@ void AtFrameStart(uint32_t frame)
 }
 
 bool Running() { return g_running; }
+
+// ---- Shared character select (menu lockstep, docs/design_online.md "Shared character select") ----
+// Players: once the session is armed, both games link as the character select starts. Character select and stage
+// select then run frame-locked (one pad sample per frame, rollback.cpp menulock) on the same inputs: the host's pad
+// is port 1, the joiner's port 2, ports 3-4 unplugged. No rollback: each frame waits for the other side's input
+// (sent g_menuDelay frames ahead). Frames count from each scene's start; scenes are tagged by how many lockstep
+// scenes this link has run, so loads between scenes may take different times. The host's g_mtRand state goes to
+// the joiner as each scene starts. scMelee then runs the usual barrier + start sync (MatchSetup checks the records).
+namespace
+{
+int g_shared = -1;           // PM_NET_CSS=0|1; default on for REX
+bool g_menuOn = false;
+uint32_t g_menuTag = 0;      // lockstep scenes entered since the link
+uint32_t g_menuFrame = 0;    // frames run in the current one
+int g_menuDelay = 4;
+std::map<uint64_t, Pad> g_menuLocal, g_menuRemote;
+std::map<uint32_t, uint32_t> g_menuLeft; // tag -> frames the peer ran in it before leaving
+std::map<uint32_t, uint32_t> g_menuSeed; // tag -> host's RNG state (joiner)
+uint64_t MenuKey(uint32_t tag, uint32_t f) { return (uint64_t(tag) << 32) | f; }
+
+void MenuHandle(const net::Message& m)
+{
+    const uint8_t* p = m.data.data();
+    if (m.type == MSG_MENU_INPUT && m.data.size() >= 8 + 12)
+    {
+        const uint32_t tag = Get<uint32_t>(p), f = Get<uint32_t>(p);
+        Pad pad;
+        std::memcpy(pad.data(), p, 12);
+        g_menuRemote[MenuKey(tag, f)] = pad;
+    }
+    else if (m.type == MSG_MENU_LEAVE && m.data.size() >= 8)
+    {
+        const uint32_t tag = Get<uint32_t>(p);
+        g_menuLeft[tag] = Get<uint32_t>(p);
+    }
+    else if (m.type == MSG_MENU_START && m.data.size() >= 8)
+    {
+        const uint32_t tag = Get<uint32_t>(p);
+        g_menuSeed[tag] = Get<uint32_t>(p);
+    }
+    else if (m.type == MSG_PING)
+        net::Send(MSG_PONG, m.data.data(), m.data.size());
+}
+
+// Next message within `ms` (menu traffic handled); false on timeout or a lost link.
+bool MenuPump(int ms)
+{
+    net::Message m;
+    if (!net::Wait(m, ms))
+        return false;
+    MenuHandle(m);
+    return true;
+}
+
+void MenuStop(const char* why)
+{
+    if (!g_menuOn)
+        return;
+    g_menuOn = false;
+    menulock::Set(false);
+    if (why)
+    {
+        std::printf("[net] shared CSS stopped: %s (tag %u frame %u)\n", why, g_menuTag, g_menuFrame);
+        std::fflush(stdout);
+    }
+}
+} // namespace
+
+bool SharedCss()
+{
+    Config();
+    if (g_shared < 0)
+    {
+#ifdef PM_REX
+        g_shared = 1;
+#else
+        g_shared = 0;
+#endif
+        if (const char* e = std::getenv("PM_NET_CSS"))
+            g_shared = std::atoi(e) != 0;
+    }
+    return g_shared && g_mode != 0 && g_mode != 3;
+}
+
+void MenuScene(const std::string& scene)
+{
+    if (g_menuOn)
+    {
+        const uint32_t d[2] = { g_menuTag, g_menuFrame };
+        net::Send(MSG_MENU_LEAVE, d, sizeof d);
+        MenuStop(nullptr);
+    }
+    if (!SharedCss() || g_ended || g_running || (scene != "scSelctCharacter" && scene != "scSelStage"))
+        return;
+    if (!Link())
+    {
+        std::printf("[net] shared CSS: no peer\n");
+        return;
+    }
+    ++g_menuTag;
+    g_menuFrame = 0;
+    g_menuLocal.erase(g_menuLocal.begin(), g_menuLocal.lower_bound(MenuKey(g_menuTag, 0)));
+    g_menuRemote.erase(g_menuRemote.begin(), g_menuRemote.lower_bound(MenuKey(g_menuTag, 0)));
+    if (g_delayWanted >= 0)
+        g_menuDelay = std::max(1, g_delayWanted);
+    if (g_mode == 1)
+    {
+        const uint32_t d[2] = { g_menuTag, mem::Read32(0x805A00BCu) }; // g_mtRand state
+        net::Send(MSG_MENU_START, d, sizeof d);
+    }
+    else
+    {
+        online::SetWaiting("Waiting for the other player...");
+        for (int waited = 0; !g_menuSeed.count(g_menuTag) && net::Connected() && waited < 120000; waited += 16)
+            if (!MenuPump(16))
+                gxbridge::PresentIdle();
+        online::SetWaiting(nullptr);
+        if (!g_menuSeed.count(g_menuTag))
+        {
+            std::printf("[net] shared CSS: the host never started %s\n", scene.c_str());
+            return;
+        }
+        mem::Write32(0x805A00BCu, g_menuSeed[g_menuTag]);
+    }
+    g_menuOn = true;
+    menulock::Set(true);
+    std::printf("[net] shared CSS: %s lockstep (tag %u, delay %d, you are P%d)\n", scene.c_str(), g_menuTag, g_menuDelay, MyPort() + 1);
+    std::fflush(stdout);
+}
+
+// PADRead in a lockstep scene (hle/pad.cpp): this frame's pads become (host, joiner, none, none).
+void MenuPads(uint8_t* base, uint32_t status)
+{
+    if (!g_menuOn)
+        return;
+    while (MenuPump(0))
+        ;
+    const uint32_t f = g_menuFrame++;
+    Pad local;
+    std::memcpy(local.data(), base + status, 12);
+    local[10] = 0;
+    {
+        const uint32_t at = f + uint32_t(g_menuDelay);
+        g_menuLocal[MenuKey(g_menuTag, at)] = local;
+        std::vector<uint8_t> b;
+        Put(b, g_menuTag), Put(b, at);
+        b.insert(b.end(), local.begin(), local.end());
+        net::Send(MSG_MENU_INPUT, b.data(), b.size());
+    }
+    Pad mine = Neutral(), other = Neutral();
+    if (f >= uint32_t(g_menuDelay))
+    {
+        const auto key = MenuKey(g_menuTag, f);
+        mine = g_menuLocal[key];
+        const auto t0 = Clock::now();
+        bool waiting = false;
+        while (!g_menuRemote.count(key))
+        {
+            // The other side left this scene after `left` frames. Same inputs leave at the same frame, so running
+            // past that means the two character selects went apart.
+            if (auto l = g_menuLeft.find(g_menuTag); l != g_menuLeft.end() && f >= l->second)
+            {
+                std::printf("[net] CSS DIVERGED: the other side left this scene after %u frames, we are at %u\n", l->second, f);
+                MenuStop("diverged");
+                break;
+            }
+            if (!net::Connected() || Clock::now() - t0 > std::chrono::seconds(60))
+            {
+                MenuStop("no input from the other side");
+                break;
+            }
+            if (MenuPump(waiting ? 16 : 50))
+                continue;
+            if (!waiting)
+                online::SetWaiting("Waiting for the other player...");
+            waiting = true;
+            gxbridge::PresentIdle();
+        }
+        if (waiting)
+            online::SetWaiting(nullptr);
+        if (auto it = g_menuRemote.find(key); it != g_menuRemote.end())
+            other = it->second;
+    }
+    WritePads(base, status, MyPort() == 0 ? mine : other, MyPort() == 0 ? other : mine);
+    static const bool padLog = std::getenv("PM_NET_PADLOG") != nullptr;
+    if (padLog && f % 20 == 0)
+    {
+        std::printf("[menupad] tag %u frame %u", g_menuTag, f);
+        for (int k = 0; k < 24; ++k)
+            std::printf("%s%02X", k % 12 ? "" : " ", base[status + k]);
+        std::printf("\n");
+    }
+    g_menuLocal.erase(g_menuLocal.begin(), g_menuLocal.lower_bound(MenuKey(g_menuTag, f)));
+    g_menuRemote.erase(g_menuRemote.begin(), g_menuRemote.lower_bound(MenuKey(g_menuTag, f)));
+}
 } // namespace session

@@ -14,11 +14,23 @@
 cd "$(dirname "$0")/.." || exit 1
 secs=${1:-110}; [ $# -gt 0 ] && shift
 mkdir -p regress_out
-base="PM_WATCHDOG=$secs PM_AUTOPRESS=1"
+base="PM_WATCHDOG=$secs"
+# Autopress (A every second until the first script entry) only for vanilla, like regress.sh: on a fresh REX NAND
+# its early taps change the boot path and the host never leaves the CSS.
+[ -z "$BUILD" ] || [ "$BUILD" = build ] && base="$base PM_AUTOPRESS=1"
 [ -z "$AUDIO" ] && base="$base PM_NO_AUDIO=1" # AUDIO=1: sound on (as players have it)
 common="PM_FORCE_HUMAN=1 PM_FORCE_STAGE=2 PM_FORCE_SLOT=1=0 $base"
+# Fresh NAND per instance, like regress.sh (first boot, no save; nand/tmp file cache copied for load timing): the
+# dev save drifts (a REX run saved Rules there and the CSS script then opened Rules), and two instances must not
+# write one save file at once.
+for r in host join spec; do n="regress_out/nand_net_$r"; rm -rf "$n" && mkdir -p "$n" && { [ -d nand/tmp ] && cp -r nand/tmp "$n/"; }; done
 # NOFORCE=1: the joiner gets no PM_FORCE_*: its match comes only from the host (session MatchSetup).
 jcommon=$common; [ -n "$NOFORCE" ] && jcommon=$base
+# CSS=1: shared character select (PM_NET_CSS=1): both sides pick on one CSS (host P1, joiner P2), scripts
+# net_<tag>host_css / join_css, no forced picks (they would hide a broken shared CSS).
+[ "$BUILD" = build_rex ] && [ -z "$CSS" ] && CSS=1 # REX online always uses the shared CSS (CSS=0: old path, broken there)
+[ "$CSS" = 0 ] && CSS=
+sfx=; [ -n "$CSS" ] && { common="PM_NET_CSS=1 PM_FORCE_STAGE=2 $base"; jcommon=$common; sfx=_css; }
 joinport=28100
 build=${BUILD:-build}
 tag=${build#build}; tag=${tag#_}; tag=${tag:+${tag}_}
@@ -30,17 +42,17 @@ if [ -n "$RELAY" ]; then
     # opens one connection per spectator to the host game's 28110).
     [ -n "$SPEC" ] && runtime/build/pm_net.exe --game-listen 28111 --peer-connect 28210 --spectate > regress_out/relay_spec.log 2>&1 &
 fi
-env $common "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_host} PM_NET=host PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}host.script)" runtime/$build/projectm.exe > regress_out/net_host.log 2>&1 &
+env $common "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_host} PM_NAND_DIR=regress_out/nand_net_host PM_NET=host PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}host${sfx}.script)" runtime/$build/projectm.exe > regress_out/net_host.log 2>&1 &
 hostpid=$!
 sleep ${JOIN_DELAY:-2} # JOIN_DELAY=<s>: the joiner arrives that much later (host waits at its scMelee)
 specpid=
 if [ -n "$SPEC" ]; then
     # SPEC_NAV=1: no script, no autopress, no forced picks: the spectator's own auto-nav (hle/pad.cpp) walks boot -> scMelee.
-    if [ -n "$SPEC_NAV" ]; then scommon="PM_NO_AUDIO=1"; sscript=; else scommon=$jcommon; sscript="$(cat tools/regress/net_${tag}join.script)"; fi
-    (sleep ${SPEC_DELAY:-0}; env $scommon PM_WATCHDOG=$((secs + ${SPEC_DELAY:-0})) "$@" PM_NET=spectate ${RELAY:+PM_NET_SPEC_PORT=28111} PM_GFX_BACKEND=${SPEC_BACKEND:-null} ${sscript:+PM_INPUT_SCRIPT="$sscript"} runtime/$build/projectm.exe > regress_out/net_spec.log 2>&1) &
+    if [ -n "$SPEC_NAV" ]; then scommon="PM_NO_AUDIO=1"; sscript=; else scommon=$jcommon; sscript="$(cat tools/regress/net_${tag}join${sfx}.script)"; fi
+    (sleep ${SPEC_DELAY:-0}; env $scommon PM_WATCHDOG=$((secs + ${SPEC_DELAY:-0})) "$@" PM_NAND_DIR=regress_out/nand_net_spec PM_NET=spectate ${RELAY:+PM_NET_SPEC_PORT=28111} PM_GFX_BACKEND=${SPEC_BACKEND:-null} ${sscript:+PM_INPUT_SCRIPT="$sscript"} runtime/$build/projectm.exe > regress_out/net_spec.log 2>&1) &
     specpid=$!
 fi
-env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_join} PM_NET=join PM_NET_PORT=$joinport PM_GFX_BACKEND=${JOIN_BACKEND:-vulkan} PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}join.script)" runtime/$build/projectm.exe > regress_out/net_join.log 2>&1
+env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_join} PM_NAND_DIR=regress_out/nand_net_join PM_NET=join PM_NET_PORT=$joinport PM_GFX_BACKEND=${JOIN_BACKEND:-vulkan} PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}join${sfx}.script)" runtime/$build/projectm.exe > regress_out/net_join.log 2>&1
 wait $hostpid
 [ -n "$specpid" ] && wait $specpid
 [ -n "$RELAY" ] && taskkill //F //IM pm_net.exe > /dev/null 2>&1

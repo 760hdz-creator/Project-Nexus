@@ -1,14 +1,13 @@
-# Resume here (2026-11-14)
+# Resume here (2026-11-14 night)
 
-## Now
-- REX DESYNC: drift between two instances (host 0 rollbacks), single-instance sync test clean 363/363. Need the
-  two-instance repro: `NET_DUMP=1 BUILD=build_rex sh tools/net_test.sh 150 PM_NET_LAG=60`, but with PM_NET set the
-  REX host never joins P1 on the CSS (shot: all cards NONE, scripted A at CSS read 800 opens Versus Rules ->
-  scMemoryChange #6 at read ~2745). Same script/env without PM_NET reaches the stage select. Pad reads per frame
-  equal in both. Not yet checked: what in net mode keeps P1's hand from appearing (online badge window? Fill()?).
-  Dev nand save is now 4-stock (a wandering run saved Rules); net_test copies dev nand per instance (uncommitted).
-- Launcher controller support (launcher.cpp, uncommitted): main screen up/down/A/Start/X/Y/Back/B, ImGui gamepad
-  nav only while a panel is open, ignored while a game runs / unfocused, footer hint. Needs a test with a pad.
+## Now: shared character select (REX online, user picked it 2026-11-14)
+- DONE (docs/design_online.md "Shared character select"): menu lockstep on CSS + stage select (host P1, joiner P2,
+  frame-locked pads), g_mtRand sync, MSG_MENU_*; REX default on (PM_NET_CSS=0|1). net_test REX (CSS=1 default):
+  2/2 runs match 49/49 + 46/46 in sync, 0 DIVERGED. Old REX blocker solved: pad alarm sampling made scripts flaky.
+- NOT YET: vanilla + P+ net_test on the rebuilt exes (WaitType skips menu msgs; batch killed at pause), regress
+  12/12, CSS #2 after a match (multi-match script), launcher text for shared mode, real pad test, turn shared CSS on
+  for vanilla/P+, then REX DESYNC repro (NET_DUMP=1) now that both instances reach the match.
+- Launcher controller support (launcher.cpp, uncommitted, untested with a pad).
 
 # Older (paused 2026-11-13 evening)
 

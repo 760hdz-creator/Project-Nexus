@@ -241,6 +241,11 @@ void PmPadScene(const std::string& scene)
     curScene = scene;
     sceneStart = readCount;
     sceneVisit = ++visits[scene];
+    // PM_RAND_SEED=<n> (tests): g_mtRand state (805A00B8 +4) set as each character select starts, so two runs
+    // with the same frame-locked inputs (PM_MENU_LOCK) see the same random CSS.
+    if (scene == "scSelctCharacter")
+        if (const char* r = std::getenv("PM_RAND_SEED"))
+            mem::Write32(0x805A00BCu, uint32_t(std::strtoul(r, nullptr, 0)));
     session::OnScene(scene);
     if (!script.empty())
         std::printf("[pad] scene %s #%u at read %u\n", scene.c_str(), sceneVisit, readCount);
@@ -304,7 +309,7 @@ void PmPadScene(const std::string& scene)
 }
 
 namespace rollback { bool ReplayPads(uint8_t* base, uint32_t status); void RecordPads(const uint8_t* base, uint32_t status); uint32_t LiveFrame(); }
-namespace session { void OnPads(uint8_t* base, uint32_t status, uint32_t frame); }
+namespace session { void OnPads(uint8_t* base, uint32_t status, uint32_t frame); void MenuPads(uint8_t* base, uint32_t status); }
 
 PPC_FUNC(sub_80215E68) { ctx.r3.u64 = 1; }   // PADInit
 PPC_FUNC(sub_80215C54) { ctx.r3.u64 = 1; }   // PADReset(mask)
@@ -493,6 +498,7 @@ PPC_FUNC(sub_80215FC4)
     for (int port = 0; port < 4; port++)
         Fill(s + port * 12, port);
     OnlineMenuPads(s);
+    session::MenuPads(base, s); // shared character select: lockstep pads (net/session.cpp)
     session::OnPads(base, s, rollback::LiveFrame());
     rollback::RecordPads(base, s);
 }

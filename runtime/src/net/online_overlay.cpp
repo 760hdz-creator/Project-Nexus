@@ -12,7 +12,7 @@
 #include <filesystem>
 #include <string>
 
-namespace session { void Arm(int mode); bool Running(); }
+namespace session { void Arm(int mode); bool Running(); bool SharedCss(); }
 #include "session_stats.h"
 
 namespace online
@@ -81,6 +81,16 @@ void OpenMenu()
 }
 
 // Each presented frame, between aurora_begin_frame and aurora_end_frame.
+// How-to line for an armed player. Shared CSS (session::SharedCss, REX): both pick on one character select.
+std::string PickText(bool host)
+{
+    if (session::SharedCss())
+        return std::string(PM_VS_PATH ": one character select for both of you. ") +
+               (host ? "You are P1, the other player is P2. Press START when both picked, then pick the stage."
+                     : "You are P2: press A to wake your hand, then pick.");
+    return std::string(PM_VS_PATH ", pick your fighter as P1 and add a CPU as P2 (it becomes your opponent)") + (host ? ", then pick the stage." : ".");
+}
+
 void Draw()
 {
     // Started from a launcher lobby (PM_NET=host|join): the session is armed already, no second lobby here.
@@ -91,7 +101,7 @@ void Draw()
         g_armed = true;
         g_armedText = !std::strcmp(m, "spectate")
             ? "Spectating (lobby from the launcher): the game goes to the match by itself (leave the pad alone); the match comes from the host."
-            : "Online match (lobby from the launcher): " PM_VS_PATH ", pick your fighter as P1 and add a CPU as P2 (it becomes your opponent).";
+            : std::string("Online match (lobby from the launcher): ") + PickText(!std::strcmp(m, "host"));
         return true;
     }();
     (void)fromEnv;
@@ -106,7 +116,7 @@ void Draw()
             g_armedText = "Spectating: the game goes to the match by itself (leave the pad alone); the match comes from the host.";
         else
             g_armedText = std::string("Online match with ") + (g_client.peerName.empty() ? "the host" : g_client.peerName) +
-                          ": " PM_VS_PATH ", pick your fighter as P1 and add a CPU as P2 (it becomes your opponent)" + (g_client.goRole == "host" ? ", then pick the stage." : ".");
+                          ": " + PickText(g_client.goRole == "host");
         std::printf("[online] session armed as %s\n", g_client.goRole.c_str());
         std::fflush(stdout);
         g_client.goRole.clear();

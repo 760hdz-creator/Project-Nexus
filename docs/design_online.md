@@ -337,3 +337,29 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
 - Tools: PM_RB_SOUNDPAGES=1 (pages/granules a sound frame writes outside the set), PM_RB_VIWRITES=1 (set pages
   written during VI waits), PM_RB_THREADS=1 (excluded thread stacks), PM_RB_SNDLOG=1|2 (per-frame/per-tick sound
   hashes over set bytes, original vs replay or peer vs peer), PM_AX_AUXLOG=1 (aux/PB/output buffer addresses).
+
+## Shared character select (2026-11-14, REX default; PM_NET_CSS=0|1 elsewhere)
+- Why: the old flow (each side picks alone as P1, adds a CPU as P2, MatchSetup swaps the pick in) failed for REX
+  tests: its CSS script missed about half the time per instance, so two instances rarely both reached scMelee.
+  The cause was pad sampling: gfPadSystem's alarm samples 0..n times per frame on the wall clock, so a scripted
+  10-read stick hold moved the hand a different distance each run (and once saved Rules into the dev NAND).
+- Frame lock (`menulock` in net/rollback.cpp, also PM_MENU_LOCK=1 offline): pad alarm off, one updateLow per
+  main-loop frame, one update pass per frame; AX stays on the wall clock (no rollback in menus). With it the
+  REX host script reached scMelee at the same read in 4/4 runs. CSS RAM in 4 runs: equal except g_mtRand
+  (805A00B8 +4) and 4 cosmetic word triplets per player area (81321650 + k*0x41840, written by the REX CSS module
+  sub_80693D18 at area init).
+- Lockstep (net/session.cpp MenuScene/MenuPads): when an armed player session reaches scSelctCharacter or
+  scSelStage, both sides link (the host waits on the CSS), the host sends {tag, g_mtRand state} (MSG_MENU_START),
+  the joiner writes it, then each PADRead sends the local port-1 pad for frame f+4 (MSG_MENU_INPUT {tag, frame,
+  pad}) and waits for the other side's frame f (no prediction, waits keep presenting). Pads = (host, joiner,
+  unplugged, unplugged). Frames count from each scene's start and scenes carry a tag (lockstep scenes since the
+  link), so loads between scenes may differ in length. A side leaving a scene sends MSG_MENU_LEAVE {tag, frames};
+  the other side running past that frame logs "CSS DIVERGED" and stops the lockstep (no silent neutral input).
+  WaitType skips menu messages; RestoreLocalSetup is off (both sides hold the same setup).
+- MatchSetup in shared mode: the joiner sends its port-2 record, the host only compares it ("CSS DIVERGED: the
+  joiner's port 2 record differs") and sends its head as before; scMelee keeps the barrier + start state sync.
+- REX quirk: the P2 hand ignores the stick until P2 presses a button (A wakes it; P1 starts awake). Two hands in
+  the same corner also broke P1's scripted pick, so the joiner script goes to the top-right corner.
+- Test: `BUILD=build_rex sh tools/net_test.sh 170 PM_NET_LAG=60` (CSS=1 is the REX default; scripts
+  tools/regress/net_rex_{host,join}_css.script; net_test uses a fresh NAND per instance and autopress only for
+  vanilla). First run: both CSS + stage select in lockstep, identical records, match 49/49 checkpoints in sync.
