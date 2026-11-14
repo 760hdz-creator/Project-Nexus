@@ -20,14 +20,18 @@
 // blocks on a spectator (net::Spec* queue sends on writer threads).
 #include "ppc_recomp_shared.h"
 #include "transport.h"
+#include "session_stats.h"
 #include "../memory.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <thread>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 #include <tuple>
@@ -52,13 +56,22 @@ bool PatchPad(uint32_t frame, int port, const uint8_t* pad);
 uint64_t SetHash();
 }
 
+namespace sched { void DelayRetrace(int us); }
+extern std::filesystem::path g_root;
+
 namespace session
 {
 bool WaitPresenting(net::Message& m, int timeoutMs);
 namespace
 {
-enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7, MSG_SPEC_END = 8, MSG_SPEC_HELLO = 9 };
-constexpr int kMaxAhead = 8;        // frames the local side may run past the last remote input
+enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7, MSG_SPEC_END = 8, MSG_SPEC_HELLO = 9, MSG_PING = 10, MSG_PONG = 11 };
+// Net modes (settings.ini net_mode / PM_NET_MODE; the host's choice is used by both sides):
+//   0 lockstep: Dolphin-style, wait for every input (no rollback, can pause on a late packet)
+//   1 rollback: low delay, up to 8 predicted frames
+//   2 smooth (default): delay covering the ping + up to 3 predicted frames for late packets (no pauses)
+const int kAheadByMode[3] = { 0, 8, 3 };
+const char* const kModeName[3] = { "lockstep", "rollback", "smooth" };
+int g_maxAhead = 0;                  // 0 = delay-based ("Dolphin-style": wait for every input, never predict)
 uint32_t g_checkEvery = 120;     // PM_NET_CHECK_EVERY
 using Pad = std::array<uint8_t, 12>;
 
@@ -75,6 +88,21 @@ std::map<uint32_t, std::vector<uint8_t>> g_snaps; // PM_NET_DUMP: raw set (guest
 uint32_t g_rollbacks = 0, g_rolledFrames = 0, g_stalls = 0;
 uint32_t g_meleeVisit = 0;          // the scMelee visit MatchSetup ran on: the session runs in that one
 bool g_lastDiffered = false;             // the previous checkpoint differed (CompareChecks)
+bool g_desync = false;                   // two differing checkpoints in a row, until one matches again
+
+// Telemetry + time sync. Inputs carry: the sender's frame advantage, its send time, the newest send time it
+// received from us and how long it held it (round trip = now - echo - held).
+using Clock = std::chrono::steady_clock;
+const Clock::time_point g_t0 = Clock::now();
+uint32_t NowMs() { return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - g_t0).count()); }
+double g_rttMs = -1;                     // smoothed round trip
+int g_localAdv = 0, g_remoteAdv = 0;     // frames each side runs ahead of the other's last input
+double g_skew = 0;                       // smoothed (local - remote) / 2: > 0 = we run ahead
+uint32_t g_peerSendMs = 0, g_peerRecvAt = 0;
+uint32_t g_maxRollback = 0, g_rbWindowStart = 0, g_rbWindowCount = 0;
+double g_rbPerSec = 0;
+int g_delayWanted = -1;                  // settings.ini net_delay / PM_NET_DELAY; -1 = auto from the ping
+int g_netMode = 2;
 
 // Host: what spectators get. The session start state (taken in Begin, before frame 0 runs), the match rules
 // (MatchSetup) and the confirmed input log (frame f = g_log[f]: port 1, port 2).
@@ -118,8 +146,22 @@ void Config()
     done = true;
     const char* m = std::getenv("PM_NET");
     g_mode = !m ? 0 : !std::strcmp(m, "host") ? 1 : !std::strcmp(m, "join") ? 2 : !std::strcmp(m, "spectate") ? 3 : 0;
+    {
+        std::ifstream f(g_root / "settings.ini"); // launcher Settings / Online panel
+        std::string line;
+        while (std::getline(f, line))
+            if (line.rfind("net_delay=", 0) == 0)
+                g_delayWanted = line.substr(10) == "auto" ? -1 : std::clamp(std::atoi(line.c_str() + 10), 0, 8);
+            else if (line.rfind("net_mode=", 0) == 0)
+                g_netMode = line.substr(9) == "rollback" ? 1 : line.substr(9) == "lockstep" ? 0 : 2;
+    }
     if (const char* e = std::getenv("PM_NET_DELAY"))
-        g_delay = std::clamp(std::atoi(e), 0, 6);
+        g_delayWanted = std::clamp(std::atoi(e), 0, 8);
+    if (const char* e = std::getenv("PM_NET_MODE"))
+        g_netMode = !std::strcmp(e, "rollback") ? 1 : !std::strcmp(e, "lockstep") ? 0 : 2;
+    g_maxAhead = kAheadByMode[g_netMode];
+    if (g_delayWanted >= 0)
+        g_delay = g_delayWanted;
     if (const char* e = std::getenv("PM_NET_CHECK_EVERY"))
         g_checkEvery = uint32_t(std::max(1, std::atoi(e)));
     if (const char* e = std::getenv("PM_NET_START"))
@@ -170,6 +212,11 @@ void SendInput(uint32_t frame, const Pad& pad)
     std::vector<uint8_t> b;
     Put(b, frame);
     b.insert(b.end(), pad.begin(), pad.end());
+    const uint32_t now = NowMs();
+    Put(b, int16_t(g_localAdv));
+    Put(b, now);
+    Put(b, g_peerSendMs);
+    Put(b, uint16_t(g_peerSendMs ? std::min<uint32_t>(now - g_peerRecvAt, 0xFFFF) : 0));
     net::Send(MSG_INPUT, b.data(), b.size());
 }
 
@@ -184,6 +231,21 @@ uint32_t Handle(const net::Message& m)
         std::memcpy(pad.data(), p, 12);
         g_remote[f] = pad;
         g_lastRemote = std::max<int64_t>(g_lastRemote, f);
+        if (m.data.size() >= 16 + 12)
+        {
+            p += 12;
+            g_remoteAdv = Get<int16_t>(p);
+            const uint32_t sent = Get<uint32_t>(p), echo = Get<uint32_t>(p);
+            const uint16_t held = Get<uint16_t>(p);
+            const uint32_t now = NowMs();
+            if (sent >= g_peerSendMs)
+                g_peerSendMs = sent, g_peerRecvAt = now;
+            if (echo && now >= echo + held)
+            {
+                const double rtt = double(now - echo - held);
+                g_rttMs = g_rttMs < 0 ? rtt : g_rttMs * 0.9 + rtt * 0.1;
+            }
+        }
         if (auto u = g_used.find(f); u != g_used.end() && u->second != pad)
             return f;
     }
@@ -227,10 +289,12 @@ void CompareChecks()
                             std::fclose(f);
                         }
             }
+            g_desync = differs && g_lastDiffered ? true : !differs ? false : g_desync;
             g_lastDiffered = differs;
             if (!differs)
-                std::printf("[net] frame %u in sync (rollbacks %u, re-simulated frames %u, stalls %u)\n", it->first,
-                    g_rollbacks, g_rolledFrames, g_stalls);
+                std::printf("[net] frame %u in sync (rollbacks %u, re-simulated frames %u, stalls %u, ping %.0f ms, "
+                            "skew %.2f, delay %d, max rollback %u)\n", it->first, g_rollbacks, g_rolledFrames, g_stalls,
+                            g_rttMs, g_skew, g_delay, g_maxRollback);
             std::fflush(stdout);
             g_snaps.erase(g_snaps.begin(), g_snaps.upper_bound(it->first));
             g_myChecks.erase(mine);
@@ -545,6 +609,21 @@ bool Enabled()
     return g_mode != 0 && !g_ended;
 }
 
+Stats GetStats()
+{
+    Stats st;
+    st.running = g_running;
+    st.spectating = g_mode == 3;
+    st.pingMs = g_rttMs;
+    st.delay = g_delay;
+    st.skew = g_skew;
+    st.rollbacks = g_rollbacks, st.rolledFrames = g_rolledFrames, st.maxRollback = g_maxRollback, st.stalls = g_stalls;
+    st.rollbacksPerSec = g_rbPerSec;
+    st.desync = g_desync;
+    st.frame = uint32_t(std::max<int64_t>(0, g_lastRemote));
+    return st;
+}
+
 bool Spectating()
 {
     Config();
@@ -610,12 +689,23 @@ void MatchSetup()
     else if (g_mode == 2)
     {
         net::Send(MSG_PICK, mem::Host(melee + kRecords), kRecord);
-        if (!WaitPresenting(m, 300000) || m.type != MSG_MELEE || m.data.size() != kHead)
+        bool got = WaitPresenting(m, 300000);
+        while (got && m.type == MSG_PING) // the host measures the ping before it sends the rules
+        {
+            net::Send(MSG_PONG, m.data.data(), m.data.size());
+            got = net::Wait(m, 10000);
+        }
+        if (!got || m.type != MSG_MELEE || m.data.size() < kHead || m.data.size() > kHead + 2)
         {
             std::printf("[net] match setup: no rules from the host (offline match)\n");
             g_ended = true;
             return;
         }
+        if (m.data.size() >= kHead + 1) // the host's choice wins: both sides must run the same scheme
+            g_delay = std::clamp(int(m.data[kHead]), 0, 8);
+        if (m.data.size() >= kHead + 2)
+            g_netMode = std::min<int>(m.data[kHead + 1], 2), g_maxAhead = kAheadByMode[g_netMode];
+        std::printf("[net] %s, input delay %d (from the host)\n", kModeName[g_netMode], g_delay);
         std::memcpy(mem::Host(melee), m.data.data(), kHead);
         mem::MarkDirty(melee, kHead);
     }
@@ -635,7 +725,37 @@ void MatchSetup()
         r[1] = 0; // human
         r[7] = 2; // controller 2
         mem::MarkDirty(melee, kHead);
-        net::Send(MSG_MELEE, mem::Host(melee), kHead);
+        // Input delay: measured now (5 pings to the joiner) unless fixed in Settings / PM_NET_DELAY. About half
+        // the round trip in frames, plus one; rollback covers the rest. The joiner takes it from the rules.
+        std::vector<double> rtts;
+        for (int i = 0; i < 5; ++i)
+        {
+            const uint32_t t = NowMs();
+            net::Send(MSG_PING, &t, 4);
+            net::Message pong;
+            if (net::Wait(pong, 2000) && pong.type == MSG_PONG && pong.data.size() >= 4)
+            {
+                uint32_t echo;
+                std::memcpy(&echo, pong.data.data(), 4);
+                rtts.push_back(double(NowMs() - echo));
+            }
+        }
+        if (!rtts.empty())
+        {
+            std::sort(rtts.begin(), rtts.end());
+            g_rttMs = rtts[rtts.size() / 2];
+        }
+        // Delay-based must cover the whole one-way trip (plus a frame for jitter); rollback hides the rest.
+        if (g_delayWanted < 0)
+            g_delay = g_rttMs < 0 ? 3
+                    : g_netMode == 1 ? std::clamp(int(std::lround(g_rttMs / 4.0 / 16.68)) + 1, 1, 4)
+                                     : std::clamp(int(std::ceil(g_rttMs / 2.0 / 16.68)) + 1, 1, 8);
+        std::printf("[net] ping %.0f ms (%zu samples): %s, input delay %d%s\n", g_rttMs, rtts.size(),
+                    kModeName[g_netMode], g_delay, g_delayWanted < 0 ? " (auto)" : " (fixed)");
+        std::vector<uint8_t> melee2(mem::Host(melee), mem::Host(melee) + kHead);
+        melee2.push_back(uint8_t(g_delay));
+        melee2.push_back(uint8_t(g_netMode));
+        net::Send(MSG_MELEE, melee2.data(), melee2.size());
         g_head.assign(mem::Host(melee), mem::Host(melee) + kHead);
         g_start.ready = false;
         PumpSpectators(); // spectators that connected earlier get the rules now
@@ -707,13 +827,28 @@ int64_t BeforeFrame(uint32_t frame)
     while (net::Poll(m))
         wrong = std::min(wrong, Handle(m));
     // Too far ahead of the peer: wait for its inputs (the rewind window is limited).
-    while (int64_t(frame) - g_lastRemote > kMaxAhead && net::Connected())
+    while (int64_t(frame) - g_lastRemote > g_maxAhead && net::Connected())
     {
         ++g_stalls;
         if (net::Wait(m, 5000))
             wrong = std::min(wrong, Handle(m));
     }
     CompareChecks();
+    // Time sync: how far each side runs past the other's newest input. Equal clocks give equal advantages;
+    // the side ahead (skew > 0) delays its next VI retrace a little (at most 3 ms a frame, ~18% slower for a
+    // moment) until both run the same frame at the same time.
+    if (g_lastRemote >= 0)
+    {
+        g_localAdv = int(int64_t(frame) - (g_lastRemote - g_delay));
+        g_skew = g_skew * 0.95 + 0.05 * (g_localAdv - g_remoteAdv) / 2.0;
+        if (g_skew > 0.75)
+            sched::DelayRetrace(int(std::min(3000.0, (g_skew - 0.5) * 2000.0)));
+    }
+    if (const uint32_t now = NowMs(); now - g_rbWindowStart >= 2000)
+    {
+        g_rbPerSec = g_rbWindowCount * 1000.0 / std::max<uint32_t>(1, now - g_rbWindowStart);
+        g_rbWindowStart = now, g_rbWindowCount = 0;
+    }
     int64_t target = -1;
     if (wrong < frame)
     {
@@ -726,6 +861,8 @@ int64_t BeforeFrame(uint32_t frame)
         }
         ++g_rollbacks;
         g_rolledFrames += frame - wrong;
+        g_maxRollback = std::max(g_maxRollback, frame - wrong);
+        ++g_rbWindowCount;
         if (g_rollbacks <= 10)
             std::printf("[net] rollback at frame %u to %u\n", frame, wrong);
         target = wrong;

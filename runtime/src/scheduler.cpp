@@ -414,3 +414,10 @@ HLE(OSSleepThread)
         running->sleepCaller = uint32_t(ctx.lr);
     HLE_ORIG(OSSleepThread)(ctx, base);
 }
+
+namespace sched
+{
+// Online time sync (net/session.cpp): the side that runs ahead of its peer pushes its next VI retrace back a
+// little, so both run the same frame at the same time (fewer rollbacks than racing ahead and rewinding).
+void DelayRetrace(int us) { nextRetrace += std::chrono::microseconds(us); }
+}

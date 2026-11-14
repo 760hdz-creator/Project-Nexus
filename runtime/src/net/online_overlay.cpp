@@ -13,6 +13,7 @@
 #include <string>
 
 namespace session { void Arm(int mode); bool Running(); }
+#include "session_stats.h"
 
 namespace online
 {
@@ -126,6 +127,44 @@ void Draw()
                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
         ImGui::SetWindowFontScale(1.4f * io.DisplaySize.y / 720.f);
         ImGui::TextUnformatted(g_waitText.empty() ? g_armedText.c_str() : g_waitText.c_str());
+        ImGui::End();
+    }
+    // Connection readout during an online match: one line in the corner, F2 for the details.
+    if (const session::Stats st = session::GetStats(); st.running)
+    {
+        static bool details = false;
+        if (ImGui::IsKeyPressed(ImGuiKey_F2, false))
+            details = !details;
+        const float sc = io.DisplaySize.y / 720.f;
+        const ImVec4 good(0.45f, 0.9f, 0.55f, 1), warn(1, 0.8f, 0.35f, 1), bad(1, 0.45f, 0.4f, 1);
+        const ImVec4 pingCol = st.pingMs < 0 ? warn : st.pingMs < 60 ? good : st.pingMs < 120 ? warn : bad;
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 10 * sc, 10 * sc), ImGuiCond_Always, ImVec2(1, 0));
+        ImGui::SetNextWindowBgAlpha(details ? 0.8f : 0.45f);
+        ImGui::Begin("##netstats", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::SetWindowFontScale(1.1f * sc);
+        if (st.spectating)
+            ImGui::TextUnformatted("Spectating");
+        else
+        {
+            if (st.pingMs < 0)
+                ImGui::TextColored(pingCol, "Ping --");
+            else
+                ImGui::TextColored(pingCol, "Ping %.0f ms", st.pingMs);
+            ImGui::SameLine();
+            ImGui::TextColored(st.desync ? bad : good, st.desync ? "  OUT OF SYNC" : "  in sync");
+            if (details)
+            {
+                ImGui::Text("Input delay   %d frames", st.delay);
+                ImGui::Text("Rollbacks     %.1f /s (total %u, %u frames)", st.rollbacksPerSec, st.rollbacks, st.rolledFrames);
+                ImGui::Text("Max rollback  %u frames", st.maxRollback);
+                ImGui::Text("Frame skew    %+.2f (time sync)", st.skew);
+                ImGui::Text("Waits         %u", st.stalls);
+                ImGui::TextDisabled("F2 to hide");
+            }
+            else
+                ImGui::TextDisabled("F2 details");
+        }
         ImGui::End();
     }
     if (!g_open)
