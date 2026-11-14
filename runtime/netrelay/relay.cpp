@@ -346,7 +346,12 @@ void SteamPump()
     Callbacks cb;
     while (!g_done)
     {
-        SteamAPI_RunCallbacks();
+        {
+            // Lobby callbacks make Steam calls; the control thread's commands (Command) must not run at the same
+            // time (two pm_net instances on one account crashed 0xC0000005 in the room test without this).
+            std::lock_guard l(g_steamLock);
+            SteamAPI_RunCallbacks();
+        }
         SteamNetworkingMessage_t* msgs[32];
         int n, ns = 0;
         {
@@ -457,6 +462,9 @@ std::string g_tag;
 std::vector<uint64_t> g_kicked;          // host: members kicked from this room
 void Emit(const std::string& line);
 
+// Steam getters can return null (member or lobby already gone): never build a std::string from that.
+inline std::string S(const char* p) { return p ? p : ""; }
+
 uint64_t LobbyU64(const char* key)
 {
     const char* v = SteamMatchmaking()->GetLobbyData(g_lobby, key);
@@ -468,16 +476,18 @@ void EmitRoom()
 {
     if (!g_lobby.IsValid())
         return;
-    const std::string vis = SteamMatchmaking()->GetLobbyData(g_lobby, "vis");
-    const std::string code = SteamMatchmaking()->GetLobbyData(g_lobby, "code");
+    const std::string vis = S(SteamMatchmaking()->GetLobbyData(g_lobby, "vis"));
+    const std::string code = S(SteamMatchmaking()->GetLobbyData(g_lobby, "code"));
     Emit("ROOM " + (vis.empty() ? std::string("pub") : vis) + " " + (code.empty() ? std::string("-") : code));
     const CSteamID owner = SteamMatchmaking()->GetLobbyOwner(g_lobby);
     const uint64_t p2 = LobbyU64("p2");
     for (int i = 0; i < SteamMatchmaking()->GetNumLobbyMembers(g_lobby); ++i)
     {
         const CSteamID m = SteamMatchmaking()->GetLobbyMemberByIndex(g_lobby, i);
+        if (!m.IsValid())
+            continue;
         const int slot = m == owner ? 1 : m.ConvertToUint64() == p2 ? 2 : 0;
-        Emit("MEMBER " + std::to_string(m.ConvertToUint64()) + " " + std::to_string(slot) + " " + SteamFriends()->GetFriendPersonaName(m));
+        Emit("MEMBER " + std::to_string(m.ConvertToUint64()) + " " + std::to_string(slot) + " " + S(SteamFriends()->GetFriendPersonaName(m)));
     }
     Emit("ROOM_END");
 }
@@ -584,7 +594,7 @@ struct Lobbies
             const char* players = SteamMatchmaking()->GetLobbyData(id, "players");
             const char* start = SteamMatchmaking()->GetLobbyData(id, "start");
             Emit("LOBBY " + std::to_string(id.ConvertToUint64()) + " " + std::to_string(players && *players ? std::atoi(players) : 1) +
-                 " " + (start && *start ? "1" : "0") + " " + SteamMatchmaking()->GetLobbyData(id, "name"));
+                 " " + (start && *start ? "1" : "0") + " " + S(SteamMatchmaking()->GetLobbyData(id, "name")));
         }
         Emit("LIST_END");
     }
@@ -644,7 +654,7 @@ void Lobbies::OnData(LobbyDataUpdate_t* d)
     if (g_hosting && d->m_ulSteamIDMember != d->m_ulSteamIDLobby)
     {
         const CSteamID who(d->m_ulSteamIDMember);
-        const std::string role = SteamMatchmaking()->GetLobbyMemberData(g_lobby, who, "role");
+        const std::string role = S(SteamMatchmaking()->GetLobbyMemberData(g_lobby, who, "role"));
         if (role.empty() || who == SteamUser()->GetSteamID() || g_roles[who.ConvertToUint64()] == role)
             return;
         if (std::find(g_kicked.begin(), g_kicked.end(), who.ConvertToUint64()) != g_kicked.end())
@@ -655,7 +665,7 @@ void Lobbies::OnData(LobbyDataUpdate_t* d)
         g_roles[who.ConvertToUint64()] = role;
         CountPlayers();
         const bool p2 = LobbyU64("p2") == who.ConvertToUint64();
-        Emit(std::string(p2 ? "PEER " : "WATCHER ") + std::to_string(who.ConvertToUint64()) + " " + SteamFriends()->GetFriendPersonaName(who));
+        Emit(std::string(p2 ? "PEER " : "WATCHER ") + std::to_string(who.ConvertToUint64()) + " " + S(SteamFriends()->GetFriendPersonaName(who)));
         EmitRoom();
         return;
     }
@@ -737,7 +747,7 @@ void Command(const std::string& line)
                 continue;
             FriendGameInfo_t game{};
             const bool inApp = SteamFriends()->GetFriendGamePlayed(id, &game) && game.m_gameID.AppID() == SteamUtils()->GetAppID();
-            Emit("FRIEND " + std::to_string(id.ConvertToUint64()) + " " + (inApp ? "1 " : "0 ") + SteamFriends()->GetFriendPersonaName(id));
+            Emit("FRIEND " + std::to_string(id.ConvertToUint64()) + " " + (inApp ? "1 " : "0 ") + S(SteamFriends()->GetFriendPersonaName(id)));
         }
         Emit("FRIENDS_END");
     }
@@ -815,8 +825,44 @@ int Control(uint16_t port)
 #endif
 } // namespace
 
+// Crash: log the faulting stack to stderr (logs/pm_net.log) with symbols from pm_net.pdb, then exit.
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
+LONG WINAPI CrashLog(EXCEPTION_POINTERS* e)
+{
+    std::fprintf(stderr, "[pm_net] CRASH %08lX at %p\n", e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress);
+    HANDLE proc = GetCurrentProcess(), thread = GetCurrentThread();
+    SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+    SymInitialize(proc, nullptr, TRUE);
+    CONTEXT c = *e->ContextRecord;
+    STACKFRAME64 f{};
+    f.AddrPC.Offset = c.Rip, f.AddrFrame.Offset = c.Rbp, f.AddrStack.Offset = c.Rsp;
+    f.AddrPC.Mode = f.AddrFrame.Mode = f.AddrStack.Mode = AddrModeFlat;
+    for (int i = 0; i < 24 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, thread, &f, &c, nullptr, SymFunctionTableAccess64,
+                                           SymGetModuleBase64, nullptr) && f.AddrPC.Offset; ++i)
+    {
+        alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256] = {};
+        auto* sym = reinterpret_cast<SYMBOL_INFO*>(buf);
+        sym->SizeOfStruct = sizeof(SYMBOL_INFO), sym->MaxNameLen = 255;
+        DWORD64 d = 0;
+        IMAGEHLP_LINE64 line{ sizeof(line) };
+        DWORD ld = 0;
+        char mod[MAX_PATH] = "?";
+        if (const DWORD64 base = SymGetModuleBase64(proc, f.AddrPC.Offset))
+            GetModuleFileNameA(HMODULE(base), mod, sizeof(mod));
+        const char* m = std::strrchr(mod, '\\');
+        std::fprintf(stderr, "    %s!%s", m ? m + 1 : mod, SymFromAddr(proc, f.AddrPC.Offset, &d, sym) ? sym->Name : "?");
+        if (SymGetLineFromAddr64(proc, f.AddrPC.Offset, &ld, &line))
+            std::fprintf(stderr, " (%s:%lu)", line.FileName, line.LineNumber);
+        std::fprintf(stderr, "\n");
+    }
+    std::fflush(stderr);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 int main(int argc, char** argv)
 {
+    SetUnhandledExceptionFilter(CrashLog);
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
     int gameListen = 0, gameConnect = 0, peerListen = 0, peerConnect = 0, control = 0;
