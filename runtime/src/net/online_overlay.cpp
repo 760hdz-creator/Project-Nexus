@@ -12,7 +12,7 @@
 #include <filesystem>
 #include <string>
 
-namespace session { void Arm(int mode); }
+namespace session { void Arm(int mode); bool Running(); }
 
 namespace online
 {
@@ -90,7 +90,7 @@ void Draw()
         g_armed = true;
         g_armedText = !std::strcmp(m, "spectate")
             ? "Spectating (lobby from the launcher): the game goes to the match by itself (leave the pad alone); the match comes from the host."
-            : "Online match (lobby from the launcher): " PM_VS_PATH ", pick your fighter as P1 and add a CPU.";
+            : "Online match (lobby from the launcher): " PM_VS_PATH ", pick your fighter as P1 and add a CPU as P2 (it becomes your opponent).";
         return true;
     }();
     (void)fromEnv;
@@ -105,7 +105,7 @@ void Draw()
             g_armedText = "Spectating: the game goes to the match by itself (leave the pad alone); the match comes from the host.";
         else
             g_armedText = std::string("Online match with ") + (g_client.peerName.empty() ? "the host" : g_client.peerName) +
-                          ": " PM_VS_PATH ", pick your fighter as P1 and add a CPU" + (g_client.goRole == "host" ? ", then pick the stage." : ".");
+                          ": " PM_VS_PATH ", pick your fighter as P1 and add a CPU as P2 (it becomes your opponent)" + (g_client.goRole == "host" ? ", then pick the stage." : ".");
         std::printf("[online] session armed as %s\n", g_client.goRole.c_str());
         std::fflush(stdout);
         g_client.goRole.clear();
@@ -117,7 +117,8 @@ void Draw()
     // the game's keyboard pad).
     constexpr ImGuiConfigFlags kNav = ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags = g_open ? io.ConfigFlags | kNav : io.ConfigFlags & ~kNav;
-    if ((g_armed || !g_waitText.empty()) && !g_open)
+    // The how-to badge stays until the match session runs (not over the match); wait messages always show.
+    if (((g_armed && !session::Running()) || !g_waitText.empty()) && !g_open)
     {
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y - 16), ImGuiCond_Always, ImVec2(0.5f, 1));
         ImGui::SetNextWindowBgAlpha(0.7f);

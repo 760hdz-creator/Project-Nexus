@@ -814,6 +814,12 @@ void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out, bool startSync)
     uint32_t tmpLo = 0, tmpSize = 0;
     if (auto t = g_heaps.find("Tmp"); !startSync && t != g_heaps.end())
         tmpLo = t->second.first, tmpSize = t->second.second - t->second.first;
+    // The Sound heap is rewound but not hashed either: it is not start-synced and holds per-PC sound settings
+    // from each player's save (two installs differed in one volume float, 90346C7C 0 vs 1.0, from the first
+    // checkpoint on, with gameplay identical). Gameplay never reads it back.
+    uint32_t sndLo = 0, sndSize = 0;
+    if (auto t = g_heaps.find("Sound"); !startSync && t != g_heaps.end())
+        sndLo = t->second.first, sndSize = t->second.second - t->second.first;
     std::vector<uint8_t> page(kPage);
     for (uint32_t i = 0; i < 0x40000u; ++i)
     {
@@ -823,7 +829,7 @@ void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out, bool startSync)
         std::memcpy(page.data(), Host(guest), kPage);
         for (uint32_t b = 0; b < kPage; ++b)
             if (!g_set[(ofs + b) >> kGranuleShift] || ExcludedWord(guest + b) || guest + b - tmpLo < tmpSize ||
-                guest + b - soundLo < soundSize)
+                guest + b - soundLo < soundSize || guest + b - sndLo < sndSize)
                 page[b] = 0;
         out.push_back({ guest, Fnv(page.data(), kPage) });
     }

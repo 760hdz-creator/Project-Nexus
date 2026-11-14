@@ -378,7 +378,7 @@ static void OnlineAutoNav(uint32_t s, bool busy)
     static bool wasArmed = false, active = false;
     static uint32_t idle = 0, tick = 0, lastCursor = ~0u, tries = 0;
     const bool armed = session::Enabled();
-    if (armed && !wasArmed && mode)
+    if (armed && !wasArmed && mode && session::Spectating())
     {
         active = true;
         idle = tick = tries = 0;
@@ -389,7 +389,9 @@ static void OnlineAutoNav(uint32_t s, bool busy)
     if (!active)
         return;
     const bool spectator = session::Spectating();
-    if (!armed || (curScene == "scSelctCharacter" && !spectator) || curScene == "scMelee")
+    // Players walk to the character select themselves (they may want to change the rules on the way;
+    // the old idle-driven presses felt like someone else had the menu). Only spectators are driven.
+    if (!armed || !spectator || curScene == "scMelee")
     {
         active = false;
         std::printf("[online] auto-nav %s in %s\n", armed ? "done" : "cancelled", curScene.c_str());

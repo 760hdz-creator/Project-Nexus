@@ -29,6 +29,9 @@ namespace
     // Mix busses: main, aux A, aux B, aux C; each L, R, S.
     enum { BUS_MAIN, BUS_A, BUS_B, BUS_C, BUS_COUNT };
     int32_t bus[BUS_COUNT][3][N];
+    // Volume mixer difference for the main bus (scaled - unscaled voice sends). Only the host's speaker copy
+    // gets it: the guest's output buffers must hold the unscaled mix, they are part of the online sync state.
+    int32_t mixDelta[3][N];
 
     // AXPB field offsets (bytes, decomp AXPB.h)
     enum : uint32_t
@@ -255,10 +258,13 @@ namespace
             int32_t vol = pb[PB_MIX + s.mixOff];
             int32_t delta = (ctrl & s.rampBit) ? int16_t(pb[PB_MIX + s.mixOff + 2]) : 0;
             int32_t* dst = bus[s.bus][s.chan];
-            const int32_t g = s.bus == BUS_MAIN ? gain : 0x8000;
+            int32_t* mix = s.bus == BUS_MAIN && gain != 0x8000 ? mixDelta[s.chan] : nullptr;
             for (int i = 0; i < N; i++)
             {
-                dst[i] += (((samples[i] * vol) >> 15) * g) >> 15;
+                const int32_t v = (samples[i] * vol) >> 15;
+                dst[i] += v; // the game's mix: never scaled
+                if (mix)
+                    mix[i] += ((v * gain) >> 15) - v;
                 vol = std::clamp(vol + delta, 0, 0xFFFF);
             }
             pb[PB_MIX + s.mixOff] = uint16_t(vol);
@@ -319,6 +325,7 @@ namespace axdsp
             case CMD_SETUP:
                 r32(); // studio depop state; buffers simply start silent
                 std::memset(bus, 0, sizeof(bus));
+                std::memset(mixDelta, 0, sizeof(mixDelta));
                 break;
             case CMD_ADD_TO_LR:
             case CMD_SUB_TO_LR:
@@ -392,8 +399,9 @@ namespace axdsp
                 {
                     int16_t l = Clamp16(int32_t((int64_t(bus[BUS_MAIN][0][i]) * vol) >> 15));
                     int16_t r = Clamp16(int32_t((int64_t(bus[BUS_MAIN][1][i]) * vol) >> 15));
-                    out[i * 2] = l;
-                    out[i * 2 + 1] = r;
+                    // Speakers: the mix plus the volume mixer's difference (host only).
+                    out[i * 2] = Clamp16(int32_t((int64_t(bus[BUS_MAIN][0][i] + mixDelta[0][i]) * vol) >> 15));
+                    out[i * 2 + 1] = Clamp16(int32_t((int64_t(bus[BUS_MAIN][1][i] + mixDelta[1][i]) * vol) >> 15));
                     if (lrOk)
                     {
                         Write16(lr + i * 4, uint16_t(r));
