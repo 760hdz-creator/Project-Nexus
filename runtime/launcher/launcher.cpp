@@ -726,6 +726,7 @@ namespace
         SetEnv("PM_WATCHDOG", "0"); // the runtime's default is a 15 s debug timer
         SetEnv("PM_FULLSCREEN", settings.fullscreen ? "1" : nullptr);
         SetEnv("PM_NO_AUDIO", nullptr); // sound always on
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD); // release the GameCube adapter for the game (re-opened on exit)
 #ifdef _WIN32
         SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
         HANDLE out = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -741,6 +742,7 @@ namespace
         if (!ok)
         {
             err = "Could not start " + exe.string() + " (error " + std::to_string(GetLastError()) + ").";
+            SDL_InitSubSystem(SDL_INIT_GAMEPAD);
             return false;
         }
         CloseHandle(pi.hThread);
@@ -752,6 +754,7 @@ namespace
         if (!gameProcess)
         {
             err = std::string("Could not start the game: ") + SDL_GetError();
+            SDL_InitSubSystem(SDL_INIT_GAMEPAD);
             return false;
         }
 #endif
@@ -967,10 +970,11 @@ int main(int argc, char** argv)
             for (int v = 0; v < kCount; v++)
                 if (std::string(argv[i + 1]) == kVersions[v].id)
                     playIndex = v;
-    // Never open the GameCube adapter here: it is a WinUSB device only one program can hold, and the
-    // launcher stays open (hidden) while the game runs, which then never saw the adapter.
-    SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "0");
-    SDL_SetHint("SDL_HIDAPI_LIBUSB_GAMECUBE", "0");
+    // GameCube adapter (WUP-028 on WinUSB) drives the launcher too. Only one program can hold it, so Launch()
+    // shuts the gamepad subsystem down before starting the game and the main loop brings it back on exit.
+    SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "1");
+    SDL_SetHint("SDL_HIDAPI_LIBUSB_GAMECUBE", "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "1");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
         return 1;
     root = FindRoot();
@@ -1073,6 +1077,7 @@ int main(int argc, char** argv)
                 statusError = true;
             }
             fadeIn = 0;
+            SDL_InitSubSystem(SDL_INIT_GAMEPAD); // take the GameCube adapter back (released in Launch)
             SDL_ShowWindow(window);
             SDL_RaiseWindow(window);
         }
@@ -1124,7 +1129,20 @@ int main(int argc, char** argv)
             if (e.type == SDL_EVENT_GAMEPAD_ADDED)
                 SDL_OpenGamepad(e.gdevice.which), padConnected = true;
             else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
-                padButtons.push_back(e.gbutton.button);
+            {
+                // Face buttons by their printed label, so a GameCube pad's A/B/X/Y mean the same as an Xbox pad's
+                // (SDL reports position: GC B is the west button, X the east one).
+                int b = e.gbutton.button;
+                switch (SDL_GetGamepadButtonLabel(SDL_GetGamepadFromID(e.gbutton.which), SDL_GamepadButton(b)))
+                {
+                case SDL_GAMEPAD_BUTTON_LABEL_A: b = SDL_GAMEPAD_BUTTON_SOUTH; break;
+                case SDL_GAMEPAD_BUTTON_LABEL_B: b = SDL_GAMEPAD_BUTTON_EAST; break;
+                case SDL_GAMEPAD_BUTTON_LABEL_X: b = SDL_GAMEPAD_BUTTON_WEST; break;
+                case SDL_GAMEPAD_BUTTON_LABEL_Y: b = SDL_GAMEPAD_BUTTON_NORTH; break;
+                default: break;
+                }
+                padButtons.push_back(b);
+            }
             else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)
             {
                 const int v = e.gaxis.value, dir = v < -16000 ? -1 : v > 16000 ? 1 : std::abs(v) < 8000 ? 0 : stickY;
@@ -1152,7 +1170,8 @@ int main(int argc, char** argv)
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(io.DisplaySize);
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, fadeIn);
-        ImGui::Begin("##launcher", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground);
+        // NoBringToFrontOnFocus: clicking the backdrop must not cover an open panel (Settings/Online/Updates).
+        ImGui::Begin("##launcher", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoBringToFrontOnFocus);
         ImDrawList* bg = ImGui::GetBackgroundDrawList();
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float W = io.DisplaySize.x, H = io.DisplaySize.y;
