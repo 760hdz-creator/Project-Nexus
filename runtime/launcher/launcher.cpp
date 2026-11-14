@@ -1028,7 +1028,7 @@ int main(int argc, char** argv)
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     ApplyStyle(scale);
     fonts.body = LoadFont("segoeui.ttf", 17 * scale);
     fonts.small = LoadFont("seguisb.ttf", 12.5f * scale);
@@ -1036,6 +1036,9 @@ int main(int argc, char** argv)
     fonts.title = LoadFont("seguibl.ttf", 44 * scale);
     fonts.button = LoadFont("seguibl.ttf", 22 * scale);
     ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
+    // ImGui never reads the pad itself: its gamepad map goes by button position, so a GameCube B (west) became
+    // "hold for window list" and opened an "(Untitled)" window switcher. The loop below feeds panels arrow/space keys.
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
     ImGui_ImplSDLRenderer3_Init(renderer);
 
     float hoverT[kCount] = {}, selectT[kCount] = {};
@@ -1045,19 +1048,14 @@ int main(int argc, char** argv)
     bool onlineOpen = false;
     bool updatesOpen = false, quitForUpdate = false, settingsOpen = false;
     // Controller: the main screen reads pad buttons itself (up/down game, A play, X settings, Y online, Back updates,
-    // B closes a panel); inside panels ImGui's gamepad navigation runs (on only while one is open, so it does not
-    // also move focus over the main screen's widgets).
+    // B closes a panel); inside panels D-pad/stick and A become arrow keys and Space for ImGui keyboard navigation.
     std::vector<int> padButtons;
-    int stickY = 0;
+    int stickY = 0, stickX = 0;
     bool padConnected = false;
     LoadMixer();
     while (running)
     {
         const bool panelOpen = settingsOpen || onlineOpen || updatesOpen || setup.step == 4;
-        if (panelOpen)
-            io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
-        else
-            io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
         if (gameProcess)
         {
             int code = 0;
@@ -1143,12 +1141,16 @@ int main(int argc, char** argv)
                 }
                 padButtons.push_back(b);
             }
-            else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)
+            else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+                     (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY || e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX))
             {
-                const int v = e.gaxis.value, dir = v < -16000 ? -1 : v > 16000 ? 1 : std::abs(v) < 8000 ? 0 : stickY;
-                if (dir != stickY && dir != 0)
-                    padButtons.push_back(dir < 0 ? SDL_GAMEPAD_BUTTON_DPAD_UP : SDL_GAMEPAD_BUTTON_DPAD_DOWN);
-                stickY = dir;
+                const bool vert = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY;
+                int& last = vert ? stickY : stickX;
+                const int v = e.gaxis.value, dir = v < -16000 ? -1 : v > 16000 ? 1 : std::abs(v) < 8000 ? 0 : last;
+                if (dir != last && dir != 0)
+                    padButtons.push_back(vert ? (dir < 0 ? SDL_GAMEPAD_BUTTON_DPAD_UP : SDL_GAMEPAD_BUTTON_DPAD_DOWN)
+                                              : (dir < 0 ? SDL_GAMEPAD_BUTTON_DPAD_LEFT : SDL_GAMEPAD_BUTTON_DPAD_RIGHT));
+                last = dir;
             }
             if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window)))
                 running = false;
@@ -1401,7 +1403,17 @@ int main(int argc, char** argv)
                 if (btn == SDL_GAMEPAD_BUTTON_EAST && setup.step != 4)
                     settingsOpen = onlineOpen = updatesOpen = false;
                 if (panelOpen)
+                {
+                    // Down and up queued together: ImGui trickles them over two frames, i.e. one key press.
+                    const ImGuiKey k = btn == SDL_GAMEPAD_BUTTON_DPAD_UP ? ImGuiKey_UpArrow
+                                     : btn == SDL_GAMEPAD_BUTTON_DPAD_DOWN ? ImGuiKey_DownArrow
+                                     : btn == SDL_GAMEPAD_BUTTON_DPAD_LEFT ? ImGuiKey_LeftArrow
+                                     : btn == SDL_GAMEPAD_BUTTON_DPAD_RIGHT ? ImGuiKey_RightArrow
+                                     : btn == SDL_GAMEPAD_BUTTON_SOUTH ? ImGuiKey_Space : ImGuiKey_None;
+                    if (k != ImGuiKey_None)
+                        io.AddKeyEvent(k, true), io.AddKeyEvent(k, false);
                     continue;
+                }
                 if (btn == SDL_GAMEPAD_BUTTON_DPAD_UP || btn == SDL_GAMEPAD_BUTTON_DPAD_DOWN)
                     settings.selected = (settings.selected + (btn == SDL_GAMEPAD_BUTTON_DPAD_UP ? kCount - 1 : 1)) % kCount;
                 else if ((btn == SDL_GAMEPAD_BUTTON_SOUTH || btn == SDL_GAMEPAD_BUTTON_START) && active)
