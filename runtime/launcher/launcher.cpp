@@ -814,9 +814,10 @@ int main(int argc, char** argv)
             for (int v = 0; v < kCount; v++)
                 if (std::string(argv[i + 1]) == kVersions[v].id)
                     playIndex = v;
-    SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "1"); // GameCube adapter (see gx_bridge.cpp)
-    SDL_SetHint("SDL_HIDAPI_LIBUSB_GAMECUBE", "1");
-    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "1");
+    // Never open the GameCube adapter here: it is a WinUSB device only one program can hold, and the
+    // launcher stays open (hidden) while the game runs, which then never saw the adapter.
+    SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "0");
+    SDL_SetHint("SDL_HIDAPI_LIBUSB_GAMECUBE", "0");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
         return 1;
     root = FindRoot();
