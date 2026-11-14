@@ -415,7 +415,16 @@ def build(game, wbfs, mod, jobs):
     old = gen.with_name(gen.name + "_old")
     shutil.rmtree(old, ignore_errors=True)
     if gen.exists():
-        gen.rename(old)
+        import time
+        for i in range(10):  # antivirus or an indexer can hold a file for a moment
+            try:
+                gen.rename(old)
+                break
+            except PermissionError:
+                if i == 9:
+                    fail(f"{gen.name} is in use by another program (a running build, antivirus, or an open file). "
+                         "Close it or wait a minute, then press the button again.")
+                time.sleep(3)
     gen.mkdir()
     try:
         run([RECOMP_EXE, ROOT / "config" / cfg, ROOT / "recomp/XenonUtils/ppc_context.h"], log=logs / f"recomp_{game}.log",
@@ -482,6 +491,20 @@ def main():
     game = opt("--game")
     if game not in GAMES:
         fail("usage: nexus_build.py --game brawl|pplus|rex [--wbfs <image>] [--mod <folder>] [--jobs N]")
+    # One build per install at a time: two builds share generated_* and the build dirs (a launcher UPDATE GAME
+    # next to a running build failed renaming generated_rex). The OS drops the lock when this process exits.
+    (ROOT / "logs").mkdir(exist_ok=True)
+    lock = open(ROOT / "logs" / "build.lock", "a+")
+    try:
+        lock.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fail("Another game build is already running in this folder. Wait for it to finish, then press the button again.")
     build(game, opt("--wbfs"), opt("--mod"), int(opt("--jobs") or 0))
 
 
