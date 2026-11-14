@@ -1,4 +1,16 @@
-# Resume here (paused 2026-11-13 evening)
+# Resume here (2026-11-14)
+
+## Now
+- REX DESYNC: drift between two instances (host 0 rollbacks), single-instance sync test clean 363/363. Need the
+  two-instance repro: `NET_DUMP=1 BUILD=build_rex sh tools/net_test.sh 150 PM_NET_LAG=60`, but with PM_NET set the
+  REX host never joins P1 on the CSS (shot: all cards NONE, scripted A at CSS read 800 opens Versus Rules ->
+  scMemoryChange #6 at read ~2745). Same script/env without PM_NET reaches the stage select. Pad reads per frame
+  equal in both. Not yet checked: what in net mode keeps P1's hand from appearing (online badge window? Fill()?).
+  Dev nand save is now 4-stock (a wandering run saved Rules); net_test copies dev nand per instance (uncommitted).
+- Launcher controller support (launcher.cpp, uncommitted): main screen up/down/A/Start/X/Y/Back/B, ImGui gamepad
+  nav only while a panel is open, ignored while a game runs / unfocused, footer hint. Needs a test with a pad.
+
+# Older (paused 2026-11-13 evening)
 
 User's install: `C:\Games\Project Nexus` on **0.1.5** (Brawl/P+/REX built there). Dev tree is ahead (commits after
 `f48361a` 0.1.5). Nothing released on forge/GitLab yet: user says "push" to release (forge `8gramlabs/Project-Nexus`
