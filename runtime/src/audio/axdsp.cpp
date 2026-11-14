@@ -166,6 +166,7 @@ namespace
         if (pb[PB_STATE] != 1)
             return;
 
+        axdsp::running++;
         Voice v{ pb };
         int16_t samples[N];
         // Mixer gain for this voice's main sends: music if it reads from the stream buffer pool.
@@ -303,6 +304,8 @@ namespace axdsp
     int32_t musicGain = 0x8000, sfxGain = 0x8000;
     uint32_t strmLo = 0, strmHi = 0;
     uint32_t musicVoices = 0, otherVoices = 0;
+    uint32_t running = 0, runningPeak = 0;
+    uint32_t walkedPeak = 0; // most PBs in one command list since the last PM_AX_DROPLOG line (acquired voices)
 }
 
 namespace axdsp
@@ -412,6 +415,9 @@ namespace axdsp
                 break;
             }
             case CMD_END:
+                walkedPeak = std::max<uint32_t>(walkedPeak, voices);
+                runningPeak = std::max(runningPeak, running);
+                running = 0;
                 if (logCl)
                     std::printf("[ax] list %08X: %d PBs walked\n", listAddr, voices);
                 return produced;

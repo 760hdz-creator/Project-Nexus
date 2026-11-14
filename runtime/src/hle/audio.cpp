@@ -165,3 +165,40 @@ namespace audio
         axdsp::sfxGain = Q15(sfx);
     }
 }
+
+// Voice diagnostics (read only). Always: one "[ax] voices full" line (at most every 5 s) when nearly every AX voice
+// plays or the DSP cycle budget drops voices (__AXSyncPBs pushes each with __AXPushCallbackStack; nw4r then stops
+// that sound) - REX report 2026-11-14: attack sounds and music fade and stop. PM_AX_DROPLOG=1: a line every second.
+namespace
+{
+    const bool g_dropLog = std::getenv("PM_AX_DROPLOG") != nullptr;
+    uint32_t g_drops = 0, g_syncs = 0, g_peakCycles = 0, g_lastFull = 0;
+}
+HLE_DECLARE_ORIG(__AXPushCallbackStack);
+HLE(__AXPushCallbackStack)
+{
+    g_drops++;
+    HLE_ORIG(__AXPushCallbackStack)(ctx, base);
+}
+HLE_DECLARE_ORIG(__AXSyncPBs);
+HLE(__AXSyncPBs)
+{
+    const uint32_t r13 = ctx.r13.u32;
+    HLE_ORIG(__AXSyncPBs)(ctx, base);
+    const uint32_t rec = mem::Read32(r13 - 14564), max = mem::Read32(r13 - 14560); // __AXRecDspCycles, __AXMaxDspCycles
+    static bool once = (std::printf("[ax] max voices %u\n", mem::Read32(r13 - 14572)), true); // __AXMaxVoices
+    (void)once;
+    g_peakCycles = std::max(g_peakCycles, rec);
+    if (++g_syncs % 333) // ~1 s of 3 ms AX frames
+        return;
+    const bool full = g_drops || (axdsp::walkedPeak && axdsp::runningPeak + 2 >= axdsp::walkedPeak);
+    if (g_dropLog || (full && g_syncs - g_lastFull >= 333 * 5))
+    {
+        std::printf("[ax] %splaying %u of %u voices, dropped %u, dsp cycles %u / %u (frame %llu)\n", full ? "voices full: " : "",
+                    axdsp::runningPeak, axdsp::walkedPeak, g_drops, g_peakCycles, max, (unsigned long long)audio::frames);
+        std::fflush(stdout);
+        if (full)
+            g_lastFull = g_syncs;
+    }
+    g_drops = g_peakCycles = axdsp::walkedPeak = axdsp::runningPeak = 0;
+}

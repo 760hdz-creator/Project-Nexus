@@ -19,4 +19,5 @@ namespace axdsp
     extern int32_t musicGain, sfxGain;
     extern uint32_t strmLo, strmHi;
     extern uint32_t musicVoices, otherVoices; // debug counters (PM_MIX_LOG)
+    extern uint32_t walkedPeak, running, runningPeak;               // PM_AX_DROPLOG: most PBs in one command list
 }
