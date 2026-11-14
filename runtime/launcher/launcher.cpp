@@ -145,6 +145,10 @@ namespace
     // Settings panel: volume mixer, saved to <root>/settings.ini (the game reads it when sound starts:
     // runtime hle/audio.cpp LoadMixer). Music = streamed tracks, effects = everything else.
     struct Mixer { int master = 100, music = 100, sfx = 100; } mixer;
+    // Online (settings.ini, read by the game's net/session.cpp; the host's choice is used by both players).
+    int netMode = 2;   // 0 lockstep (Dolphin-style), 1 rollback, 2 smooth (default)
+    int netDelay = -1; // -1 auto from the ping, else 1-8 frames
+    const char* const kNetModes[3] = { "lockstep", "rollback", "smooth" };
 
     void LoadMixer()
     {
@@ -157,7 +161,11 @@ namespace
                 continue;
             std::string k = line.substr(0, eq);
             int v = std::clamp(std::atoi(line.c_str() + eq + 1), 0, 100);
-            if (k == "master") mixer.master = v;
+            if (k == "net_mode")
+                netMode = line.substr(eq + 1) == "rollback" ? 1 : line.substr(eq + 1) == "lockstep" ? 0 : 2;
+            else if (k == "net_delay")
+                netDelay = line.substr(eq + 1) == "auto" ? -1 : std::clamp(std::atoi(line.c_str() + eq + 1), 1, 8);
+            else if (k == "master") mixer.master = v;
             else if (k == "music") mixer.music = v;
             else if (k == "sfx") mixer.sfx = v;
         }
@@ -167,9 +175,33 @@ namespace
     {
         std::ofstream f(root / "settings.ini");
         f << "master=" << mixer.master << "\nmusic=" << mixer.music << "\nsfx=" << mixer.sfx << "\n";
+        f << "net_mode=" << kNetModes[netMode] << "\nnet_delay=" << (netDelay < 0 ? std::string("auto") : std::to_string(netDelay)) << "\n";
     }
 
-    void DrawSettings(bool& open, float scale, bool canPlay, bool& openControls)
+    // Deletes one game's build output (and optionally its copied mod files); returns a status line.
+    std::string RemoveGame(const Version& v, bool modFiles)
+    {
+        std::error_code ec;
+        uintmax_t n = 0;
+        auto rm = [&](const fs::path& p) { if (fs::exists(p, ec)) n += fs::remove_all(p, ec); };
+        const fs::path build = ExePath(v).parent_path();
+        if (std::string(v.buildDir) == "build") // shared with the launcher, pm_net and their DLLs: only the game
+        {
+            rm(build / "projectm.exe"), rm(build / "projectm.pdb"), rm(build / "nexus_version.txt");
+            rm(build / "CMakeFiles" / "projectm.dir"), rm(build / "CMakeFiles" / "brawl_ppc.dir"), rm(build / "brawl_ppc.lib");
+        }
+        else
+            rm(build);
+        rm(root / (std::string(v.image) == "brawl" ? "generated" : "generated_" + std::string(v.image)));
+        for (const char* ext : { ".elf", ".functions.toml", ".branches.bin", ".jumptargets.bin", ".layout.bin", ".layout.json",
+                                 ".splices.bin", ".toggles.bin" })
+            rm(root / "assets" / (std::string(v.image) + ext));
+        if (modFiles)
+            rm(root / fs::u8path(std::string(v.data).substr(0, std::string(v.data).find('/'))));
+        return std::string(v.name) + " removed (" + std::to_string(n) + " files)." + (ec ? " Some files were in use." : "");
+    }
+
+    void DrawSettings(bool& open, float scale, bool canPlay, bool& openControls, bool busy)
     {
         if (!open)
             return;
@@ -210,6 +242,42 @@ namespace
         ImGui::EndDisabled();
         if (!canPlay)
             ImGui::TextDisabled("Set up the selected game first.");
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Remove a game");
+        ImGui::Separator();
+        ImGui::TextWrapped("Deletes a game's build from this PC (about 1-2 GB). Your saves and settings stay; SET UP builds it again.");
+        static bool withFiles = false;
+        static std::string removed;
+        for (int i = 0; i < kCount; i++)
+        {
+            const Version& v = kVersions[i];
+            const bool built = fs::exists(ExePath(v)) || fs::exists(root / "assets" / (std::string(v.image) + ".elf"));
+            ImGui::PushID(i);
+            ImGui::BeginDisabled(!built || busy);
+            if (ImGui::Button("Remove"))
+                ImGui::OpenPopup("confirm");
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::Text("%s%s", v.name, built ? "" : "  (not set up)");
+            if (ImGui::BeginPopupModal("confirm", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            {
+                ImGui::Text("Remove %s?", v.name);
+                if (v.modDir)
+                    ImGui::Checkbox("Also delete the copied mod files (you will need the download again)", &withFiles);
+                if (ImGui::Button("Remove", ImVec2(120 * scale, 0)))
+                {
+                    removed = RemoveGame(v, withFiles && v.modDir);
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel", ImVec2(120 * scale, 0)))
+                    ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+        }
+        if (!removed.empty())
+            ImGui::TextDisabled("%s", removed.c_str());
         ImGui::End();
     }
 
@@ -646,6 +714,22 @@ namespace
             ImGui::Text("Signed in as %s", online.me.c_str());
             if (online.state == S::Ready)
             {
+                // Netcode (the host's choice is used by both players).
+                {
+                    const char* modes[] = { "Lockstep (Dolphin-style: waits, never rewinds)", "Rollback (lowest input lag)",
+                                            "Smooth (recommended)" };
+                    ImGui::SetNextItemWidth(320 * scale);
+                    if (ImGui::Combo("Netcode", &netMode, modes, 3))
+                        SaveMixer();
+                    const char* delays[] = { "Auto (from the ping)", "1 frame", "2 frames", "3 frames", "4 frames",
+                                             "5 frames", "6 frames", "7 frames", "8 frames" };
+                    int d = netDelay < 0 ? 0 : netDelay;
+                    ImGui::SetNextItemWidth(320 * scale);
+                    if (ImGui::Combo("Input delay", &d, delays, 9))
+                        netDelay = d == 0 ? -1 : d, SaveMixer();
+                    ImGui::TextDisabled("When you host, these apply to both players. In a match: F2 shows ping and sync.");
+                    ImGui::Separator();
+                }
                 if (ImGui::Button("Host a lobby"))
                     online.Host();
                 ImGui::SameLine();
@@ -1017,7 +1101,8 @@ int main(int argc, char** argv)
         DrawOnline(onlineOpen, scale);
         DrawUpdates(updatesOpen, scale, gameProcess != nullptr || setup.step == 3, quitForUpdate, status, statusError);
         bool openControls = false;
-        DrawSettings(settingsOpen, scale, Missing(kVersions[settings.selected]).empty() && !gameProcess, openControls);
+        DrawSettings(settingsOpen, scale, Missing(kVersions[settings.selected]).empty() && !gameProcess, openControls,
+                     gameProcess != nullptr || setup.step != 0);
         if (openControls)
         {
             SetEnv("PM_OPEN_CONTROLS", "1"); // the game opens its Controls window (controls_overlay.cpp)

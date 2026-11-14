@@ -1,0 +1,168 @@
+// "Add to Steam": a non-Steam game shortcut for the launcher in every local Steam account's
+// userdata/<id>/config/shortcuts.vdf (binary KeyValues), plus library art in config/grid.
+// Steam only reads that file at start and rewrites it when it exits, so Steam is shut down first
+// (steam.exe -shutdown) and started again afterwards. Windows only.
+#pragma once
+#ifdef _WIN32
+#include <windows.h>
+#include <tlhelp32.h>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace steamsc
+{
+namespace fs = std::filesystem;
+
+inline fs::path SteamDir()
+{
+    wchar_t buf[MAX_PATH];
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS)
+        return fs::path(buf);
+    return {};
+}
+
+inline bool SteamRunning()
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W e{ sizeof(e) };
+    bool found = false;
+    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e))
+        if (_wcsicmp(e.szExeFile, L"steam.exe") == 0)
+            found = true;
+    CloseHandle(snap);
+    return found;
+}
+
+inline uint32_t Crc32(const std::string& s)
+{
+    uint32_t c = 0xFFFFFFFFu;
+    for (unsigned char b : s)
+    {
+        c ^= b;
+        for (int k = 0; k < 8; k++)
+            c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+// Steam's id for a non-Steam shortcut (shortcuts.vdf "appid", grid art file names).
+inline uint32_t ShortcutId(const std::string& exeQuoted, const std::string& name) { return Crc32(exeQuoted + name) | 0x80000000u; }
+
+inline void Str(std::string& b, const char* k, const std::string& v) { b += '\x01'; b += k; b += '\0'; b += v; b += '\0'; }
+inline void Int(std::string& b, const char* k, uint32_t v)
+{
+    b += '\x02'; b += k; b += '\0';
+    b.append(reinterpret_cast<const char*>(&v), 4);
+}
+
+// Adds (or keeps) the shortcut in one shortcuts.vdf. Returns false on a file error.
+inline bool AddTo(const fs::path& vdf, const std::string& name, const fs::path& exe, const fs::path& icon, uint32_t& id)
+{
+    const std::string exeQ = "\"" + exe.u8string() + "\"";
+    id = ShortcutId(exeQ, name);
+    std::string data;
+    if (std::ifstream f(vdf, std::ios::binary); f)
+        data.assign(std::istreambuf_iterator<char>(f), {});
+    if (data.empty())
+        data = std::string("\0shortcuts\0\x08\x08", 13);
+    if (data.find(exeQ) != std::string::npos)
+        return true; // already there
+    if (data.size() < 2 || data[data.size() - 1] != '\x08' || data[data.size() - 2] != '\x08')
+        return false; // not a shortcuts file we understand: leave it alone
+    // Next index: entries are "\0<n>\0" objects at the top level; count "appname" keys (case varies).
+    size_t count = 0;
+    std::string lower = data;
+    for (char& c : lower)
+        c = char(tolower((unsigned char)c));
+    for (size_t p = 0; (p = lower.find(std::string("\x01" "appname\0", 9), p)) != std::string::npos; ++p)
+        ++count;
+    std::string e;
+    e += '\0';
+    e += std::to_string(count);
+    e += '\0';
+    Int(e, "appid", id);
+    Str(e, "AppName", name);
+    Str(e, "Exe", exeQ);
+    Str(e, "StartDir", "\"" + exe.parent_path().u8string() + "\"");
+    Str(e, "icon", icon.u8string());
+    Str(e, "ShortcutPath", "");
+    Str(e, "LaunchOptions", "");
+    Int(e, "IsHidden", 0);
+    Int(e, "AllowDesktopConfig", 1);
+    Int(e, "AllowOverlay", 1);
+    Int(e, "OpenVR", 0);
+    Int(e, "Devkit", 0);
+    Str(e, "DevkitGameID", "");
+    Int(e, "DevkitOverrideAppID", 0);
+    Int(e, "LastPlayTime", 0);
+    Str(e, "FlatpakAppID", "");
+    e += '\0';
+    e += "tags";
+    e += '\0';
+    e += '\x08'; // end of tags
+    e += '\x08'; // end of entry
+    data.insert(data.size() - 2, e); // before the closing "\x08\x08" of "shortcuts" and the file
+    fs::create_directories(vdf.parent_path());
+    std::ofstream o(vdf, std::ios::binary | std::ios::trunc);
+    o.write(data.data(), std::streamsize(data.size()));
+    return bool(o);
+}
+
+// Whole flow. art: { file, grid suffix } pairs ("" = horizontal capsule, "p" portrait, "_hero", "_logo").
+inline std::string AddToSteam(const std::string& name, const fs::path& exe, const fs::path& icon,
+                              const std::vector<std::pair<fs::path, std::string>>& art)
+{
+    const fs::path steam = SteamDir();
+    if (steam.empty() || !fs::exists(steam / "steam.exe"))
+        return "Steam is not installed.";
+    const bool wasRunning = SteamRunning();
+    if (wasRunning)
+    {
+        STARTUPINFOW si{ sizeof(si) };
+        PROCESS_INFORMATION pi{};
+        std::wstring cmd = L"\"" + (steam / "steam.exe").wstring() + L"\" -shutdown";
+        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+            CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+        for (int i = 0; i < 300 && SteamRunning(); i++) // up to 30 s
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (SteamRunning())
+            return "Steam did not close. Close Steam yourself, then press Add to Steam again.";
+    }
+    int accounts = 0;
+    std::error_code ec;
+    for (const auto& u : fs::directory_iterator(steam / "userdata", ec))
+    {
+        if (!u.is_directory() || u.path().filename() == "0" || u.path().filename() == "anonymous")
+            continue;
+        uint32_t id = 0;
+        if (!AddTo(u.path() / "config" / "shortcuts.vdf", name, exe, icon, id))
+            continue;
+        const fs::path grid = u.path() / "config" / "grid";
+        fs::create_directories(grid, ec);
+        for (const auto& [file, suffix] : art)
+            if (fs::exists(file))
+                fs::copy_file(file, grid / (std::to_string(id) + suffix + file.extension().u8string()),
+                              fs::copy_options::overwrite_existing, ec);
+        ++accounts;
+    }
+    if (wasRunning)
+    {
+        STARTUPINFOW si{ sizeof(si) };
+        PROCESS_INFORMATION pi{};
+        std::wstring cmd = L"\"" + (steam / "steam.exe").wstring() + L"\"";
+        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, steam.c_str(), &si, &pi))
+            CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+    }
+    if (!accounts)
+        return "No Steam account found on this PC (sign in to Steam once first).";
+    return "Added to Steam" + std::string(wasRunning ? " (Steam restarted)" : "") +
+           ". It is in your library as \"" + name + "\".";
+}
+}
+#endif

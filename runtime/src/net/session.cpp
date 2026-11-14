@@ -62,6 +62,9 @@ extern std::filesystem::path g_root;
 namespace session
 {
 bool WaitPresenting(net::Message& m, int timeoutMs);
+// Waits for a message of type `want`, skipping what a previous match left in flight (inputs, checkpoints)
+// and answering pings. Multi-match sessions keep one connection, so these can still arrive.
+bool WaitType(net::Message& m, uint8_t want, int timeoutMs, bool presenting);
 namespace
 {
 enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7, MSG_SPEC_END = 8, MSG_SPEC_HELLO = 9, MSG_PING = 10, MSG_PONG = 11 };
@@ -89,6 +92,31 @@ uint32_t g_rollbacks = 0, g_rolledFrames = 0, g_stalls = 0;
 uint32_t g_meleeVisit = 0;          // the scMelee visit MatchSetup ran on: the session runs in that one
 bool g_lastDiffered = false;             // the previous checkpoint differed (CompareChecks)
 bool g_desync = false;                   // two differing checkpoints in a row, until one matches again
+uint32_t g_matchNo = 0;                  // matches played in this session (0 = first)
+uint32_t g_preMelee = 0, g_preSel = 0;   // MatchSetup: where this side's own records were
+bool g_restorePending = false;
+std::vector<uint8_t> g_preRecords;       // ...and what they held before the online setup
+
+void RestoreLocalSetup()
+{
+    constexpr uint32_t kRecords = 0x98, kRecord = 0x5C;
+    if (g_preRecords.size() != 4 * kRecord)
+        return;
+    // Fresh pointers: the game reallocates these between scenes (writing through the match's old gmSelCharData
+    // address corrupted the next match's heap: crashes loading match 2).
+    const uint32_t gg = mem::Read32(0x805A00E0);
+    g_preMelee = gg ? mem::Read32(gg + 8) : 0;
+    g_preSel = gg ? mem::Read32(gg + 0x10) : 0;
+    if (!g_preMelee)
+        return;
+    std::memcpy(mem::Host(g_preMelee + kRecords), g_preRecords.data(), g_preRecords.size());
+    mem::MarkDirty(g_preMelee + kRecords, uint32_t(g_preRecords.size()));
+    if (g_preSel)
+    {
+        std::memcpy(mem::Host(g_preSel + 0xB8), g_preRecords.data(), g_preRecords.size());
+        mem::MarkDirty(g_preSel + 0xB8, uint32_t(g_preRecords.size()));
+    }
+}
 
 // Telemetry + time sync. Inputs carry: the sender's frame advantage, its send time, the newest send time it
 // received from us and how long it held it (round trip = now - echo - held).
@@ -344,7 +372,7 @@ bool Begin(PPCContext& ctx)
             Put(b, g), Put(b, h);
         net::Send(MSG_HASHES, b.data(), b.size());
         // A spectator may wait long: the host sends the start state only once its own session started.
-        if (!(g_mode == 3 ? WaitPresenting(m, 600000) : net::Wait(m, 120000)) || m.type != MSG_STATE)
+        if (!WaitType(m, MSG_STATE, g_mode == 3 ? 600000 : 120000, g_mode == 3))
             return false;
         const uint8_t* p = m.data.data();
         const uint64_t tb = Get<uint64_t>(p);
@@ -368,7 +396,7 @@ bool Begin(PPCContext& ctx)
     }
     else
     {
-        if (!net::Wait(m, 120000) || m.type != MSG_HASHES)
+        if (!WaitType(m, MSG_HASHES, 120000, false))
             return false;
         std::map<uint32_t, uint64_t> theirs;
         for (const uint8_t* p = m.data.data(); p + 12 <= m.data.data() + m.data.size();)
@@ -632,6 +660,23 @@ bool Spectating()
 
 // net::Wait that keeps the window alive (frames with the overlay's waiting line) while the other player is
 // still on their CSS / stage select.
+bool WaitType(net::Message& m, uint8_t want, int timeoutMs, bool presenting)
+{
+    const auto until = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    for (;;)
+    {
+        const int left = int(std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count());
+        if (left <= 0 || !(presenting ? WaitPresenting(m, left) : net::Wait(m, left)))
+            return false;
+        if (m.type == want)
+            return true;
+        if (m.type == MSG_PING)
+            net::Send(MSG_PONG, m.data.data(), m.data.size());
+        else if (m.type != MSG_INPUT && m.type != MSG_CHECK && m.type != MSG_PONG)
+            return true; // something else: let the caller decide (it checks the type)
+    }
+}
+
 bool WaitPresenting(net::Message& m, int timeoutMs)
 {
     online::SetWaiting("Waiting for the other player...");
@@ -671,6 +716,10 @@ void MatchSetup()
         return;
     }
     const uint32_t sel = mem::Read32(gg + 0x10); // gmSelCharData: copy of the records at +0xB8
+    // This side's own character-select setup, put back when the match ends (RestoreLocalSetup): the online
+    // records (P2 = human on controller 2, the other side's picks) must not reach the next character select.
+    g_preMelee = melee, g_preSel = sel;
+    g_preRecords.assign(mem::Host(melee + kRecords), mem::Host(melee + kRecords) + 4 * kRecord);
     net::Message m;
     if (g_mode == 3)
     {
@@ -689,12 +738,7 @@ void MatchSetup()
     else if (g_mode == 2)
     {
         net::Send(MSG_PICK, mem::Host(melee + kRecords), kRecord);
-        bool got = WaitPresenting(m, 300000);
-        while (got && m.type == MSG_PING) // the host measures the ping before it sends the rules
-        {
-            net::Send(MSG_PONG, m.data.data(), m.data.size());
-            got = net::Wait(m, 10000);
-        }
+        const bool got = WaitType(m, MSG_MELEE, 300000, true); // answers the host's pings meanwhile
         if (!got || m.type != MSG_MELEE || m.data.size() < kHead || m.data.size() > kHead + 2)
         {
             std::printf("[net] match setup: no rules from the host (offline match)\n");
@@ -711,7 +755,7 @@ void MatchSetup()
     }
     else
     {
-        if (!WaitPresenting(m, 300000) || m.type != MSG_PICK || m.data.size() != kRecord)
+        if (!WaitType(m, MSG_PICK, 300000, true) || m.type != MSG_PICK || m.data.size() != kRecord)
         {
             std::printf("[net] match setup: no pick from the joiner (offline match)\n");
             g_ended = true;
@@ -733,7 +777,7 @@ void MatchSetup()
             const uint32_t t = NowMs();
             net::Send(MSG_PING, &t, 4);
             net::Message pong;
-            if (net::Wait(pong, 2000) && pong.type == MSG_PONG && pong.data.size() >= 4)
+            if (WaitType(pong, MSG_PONG, 2000, false) && pong.type == MSG_PONG && pong.data.size() >= 4)
             {
                 uint32_t echo;
                 std::memcpy(&echo, pong.data.data(), 4);
@@ -783,6 +827,12 @@ void MatchSetup()
 bool TryBegin(PPCContext& ctx)
 {
     PumpSpectators();
+    if (g_restorePending && PmReadsInScene("scSelctCharacter", 0) >= 0)
+    {
+        g_restorePending = false;
+        RestoreLocalSetup();
+        std::printf("[net] character select: this side's own setup restored for match %u\n", g_matchNo + 1);
+    }
     if (g_running || g_ended || !g_meleeVisit || PmReadsInScene("scMelee", g_meleeVisit) < g_startReads)
         return false;
     g_running = Begin(ctx);
@@ -818,6 +868,23 @@ int64_t BeforeFrame(uint32_t frame)
         if (g_mode == 1)
             for (auto& [w, sent] : g_specLive)
                 net::SpecSend(w, MSG_SPEC_END, &frame, 4);
+        // Still connected: the session continues with the next match (results -> character select -> stage ->
+        // scMelee runs MatchSetup and the full start sync again). Per-match state starts over; the link stays.
+        if (g_mode != 3 && net::Connected())
+        {
+            g_ended = false;
+            g_meleeVisit = 0;
+            g_local.clear(), g_remote.clear(), g_used.clear();
+            g_lastRemote = -1;
+            g_myChecks.clear(), g_peerChecks.clear(), g_pending.clear(), g_snaps.clear(), g_finalChecks.clear();
+            g_lastDiffered = g_desync = false;
+            g_localAdv = g_remoteAdv = 0, g_skew = 0;
+            g_rollbacks = g_rolledFrames = g_stalls = g_maxRollback = 0;
+            ++g_matchNo;
+            g_restorePending = true; // at the next character select (results still show this match's fighters)
+            std::printf("[net] ready for match %u (same opponent)\n", g_matchNo + 1);
+            std::fflush(stdout);
+        }
         return -1;
     }
     if (g_mode == 3)
