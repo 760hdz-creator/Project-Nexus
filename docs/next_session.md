@@ -1,4 +1,9 @@
-# Resume here (2026-11-14 day)
+# Resume here (2026-11-14 pm)
+- 0.1.8 installed locally (not pushed). Rooms step 1 done (docs/design_online.md "Rooms"). Steam single-account
+  test script: scratchpad room_steam_test.py (two pm_net --control on one account). Needs a 2nd account/PC: join,
+  kick, invites. NEXT: step 2 (boot together, synced from frame 0), then step 3 (4 players).
+
+# Earlier (2026-11-14 day)
 
 ## 0.1.6 built + installed (local only, not pushed)
 - dist/ProjectNexus-Setup-0.1.6.exe installed to C:\Games\Project Nexus (silent update), 3 games rebuilt there
