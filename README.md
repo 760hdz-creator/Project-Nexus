@@ -9,7 +9,7 @@ by our own recompiler and runs on a host runtime. Targets: Windows first, then L
 No game data is in this repository. You need your own legally dumped disc (and the Project+ files)
 to build or run anything.
 
-## Status (2026-11-12)
+## Status (2026-11-14)
 
 | Area | State |
 |---|---|
@@ -22,8 +22,9 @@ to build or run anything.
 | **Vanilla Brawl** | **Playable**: full matches on every stage tested |
 | **Project+ v3.2.1** | **Playable offline**: VS (repeated sessions), Training, Classic, All-Star, Events, Target Smash, Home-Run, Multi-Man, Boss Battles, Special Versus, Subspace Emissary (through the first levels) |
 | **Super Smash REX 0½** | **Playable offline**: VS with the full roster incl. EX fighters (105 CPU slots swept), Training, Classic, All-Star, Events, Stadium, Subspace Emissary (first fight) |
-| Launcher | Done: pick Brawl / Project+ / REX, fullscreen option, crash report with log |
-| Online (rollback netplay) | In progress: rollback core + re-simulation done (vanilla sync test clean rewinding 1-8 frames); two-instance loopback sessions run with state sync, input delay and prediction; Steam P2P + lobbies next (`docs/design_online.md`) |
+| Launcher + installer | Done: Windows installer (no game code shipped: the launcher builds each game on your PC from your own disc), pick Brawl / Project+ / REX, updates from the forge, volume mixer, controls (F1), graphics settings, Collect logs for bug reports, version shown in the footer |
+| In-game settings | F10 or L3+R3: volume, fullscreen, window resolution, VSync, MSAA, anisotropic filtering, graphics API, controls |
+| Online (rollback netplay) | In progress, all 3 games: Steam P2P lobbies (in-game Online menu + launcher panel), state sync at match start, input delay + rollback (smooth / lockstep / rollback modes, auto delay from ping), time sync, spectating, repeated matches with the same opponent, F2 ping/rollback readout. Loopback tests stay in sync for vanilla and Project+; REX has one late-match desync being fixed. Next: real 2-PC Steam test, private lobbies and invites (`docs/design_online.md`) |
 | Regression gate | `sh tools/regress.sh`: 12 headless scripted runs (vanilla match; P+ VS cycle, Training, SSE; REX VS, Training, Classic, SSE, All-Star, Events, Stadium, EX fighter as P1) |
 | Portability | Host-OS code isolated (fibers, memory map, crash handler); Linux backend next |
 
