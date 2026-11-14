@@ -105,7 +105,13 @@ const char* const kHeaps[] = { "System", "Effect", "Fighter1Instance", "Fighter2
 // VI wait: wall clock), __DVDThreadQueue.
 
 struct Range { uint32_t addr, size; };
-std::vector<uint32_t> g_alarms;   // every OSAlarm seen (OSCreateAlarm / OSSetAlarm hooks)
+// Every OSAlarm seen (OSCreateAlarm / OSSetAlarm hooks) with the session frame it was first seen in (UINT32_MAX =
+// outside a session). Both sides must leave the same alarms out of the set or their checksums cover different
+// bytes: an alarm only one side saw (menus run apart, a mispredicted frame) made match 2 "DESYNC" from frame 0
+// with equal memory (2026-11-13). So a heap created over an alarm drops it (dead object) and a rewind drops the
+// alarms first seen in the undone frames (a replay that sets them again adds them back).
+struct SeenAlarm { uint32_t addr, frame; };
+std::vector<SeenAlarm> g_alarms;
 // Learned DOL / main-thread ranges (facts from Brawl Online gp-v29; vanilla RSBE01 addresses).
 const Range kAdd[] = {
     { 0x805A00B8, 0x8 }, { 0x805A0420, 0x8 }, { 0x8059FF58, 0x4 }, { 0x804977B4, 0xC }, // RNGs, PRNG log
@@ -185,8 +191,8 @@ void BuildSet(bool startSync = false)
         Mark(r.addr, r.size, 0);
     if (startSync)
         Mark(0x804A3E90, 0x578, 1); // nw4r::ef draw strategies: emitter lists into the synced Effect heap
-    for (uint32_t a : g_alarms)
-        Mark(a, 0x30, 0); // OSAlarm: handler, tag, fire, prev, next, period, start
+    for (const SeenAlarm& a : g_alarms)
+        Mark(a.addr, 0x30, 0); // OSAlarm: handler, tag, fire, prev, next, period, start
     // Every other guest thread's OSThread and stack (OS active queue 800000DC, nextActive +0x2FC; stackBase +0x304,
     // stackEnd +0x308): thread state is never rewound. The main thread's frame lives in kAdd (805B4EF0).
     for (uint32_t t = mem::Read32(0x800000DCu), n = 0; t && n < 64; t = mem::Read32(t + 0x2FC), ++n)
@@ -200,20 +206,20 @@ void BuildSet(bool startSync = false)
             if (logThreads)
                 std::printf("[rb] thread %08X out of the set, stack %08X-%08X\n", t, lo, hi);
         }
+    // Runs at every checkpoint: a page is in the set at its first set granule (a full count was ~33M steps).
     std::fill(g_pageInSet.begin(), g_pageInSet.end(), 0);
-    size_t granules = 0;
+    constexpr uint32_t kGranules = kPage >> kGranuleShift;
     for (uint32_t i = 0; i < 0x40000u; ++i)
         if (uint32_t ofs, guest; PageInfo(i, ofs, guest))
-            for (uint32_t g = 0; g < (kPage >> kGranuleShift); ++g)
-                if (g_set[(ofs >> kGranuleShift) + g])
-                {
-                    g_pageInSet[i] = 1;
-                    ++granules;
-                }
+        {
+            const uint8_t* gr = &g_set[ofs >> kGranuleShift];
+            g_pageInSet[i] = std::memchr(gr, 1, kGranules) != nullptr;
+        }
     static bool once = false;
     if (!once)
     {
         once = true;
+        const size_t granules = size_t(std::count(g_set.begin(), g_set.end(), uint8_t(1)));
         std::printf("[rb] set: %d of %zu heaps, %.1f MB\n", heaps, std::size(kHeaps), granules * 32 / 1048576.0);
     }
 }
@@ -329,6 +335,7 @@ bool ExcludedWord(uint32_t guest)
 
 void Rewind(uint32_t to)
 {
+    std::erase_if(g_alarms, [to](const SeenAlarm& a) { return a.frame != UINT32_MAX && a.frame >= to; });
     uint8_t keep[16][0x40];
     const std::vector<Range>& ex = g_excludeWords;
     for (size_t k = 0; k < ex.size(); ++k)
@@ -421,6 +428,26 @@ uint64_t Fnv(const uint8_t* p, size_t n, uint64_t h = 1469598103934665603ull)
 {
     for (size_t k = 0; k < n; ++k)
         h = (h ^ p[k]) * 1099511628211ull;
+    return h;
+}
+
+// Page hash for checkpoints and the start sync: 8 bytes a step in four independent lanes (byte-wise FNV over the
+// ~72 MB set made every checkpoint frame take 150-230 ms: the stutter every 2 s online). Both sides run this same
+// code, so only equality matters.
+uint64_t PageHash(const uint8_t* p)
+{
+    uint64_t a = 0x9E3779B97F4A7C15ull, b = 0xC2B2AE3D27D4EB4Full, c = 0x165667B19E3779F9ull, d = 0x27D4EB2F165667C5ull;
+    for (uint32_t k = 0; k < kPage; k += 32)
+    {
+        uint64_t w[4];
+        std::memcpy(w, p + k, 32);
+        a = (a ^ w[0]) * 0xFF51AFD7ED558CCDull, a ^= a >> 29;
+        b = (b ^ w[1]) * 0xFF51AFD7ED558CCDull, b ^= b >> 29;
+        c = (c ^ w[2]) * 0xFF51AFD7ED558CCDull, c ^= c >> 29;
+        d = (d ^ w[3]) * 0xFF51AFD7ED558CCDull, d ^= d >> 29;
+    }
+    uint64_t h = a ^ (b * 0x9E3779B97F4A7C15ull) ^ (c * 0xC2B2AE3D27D4EB4Full) ^ (d * 0x165667B19E3779F9ull);
+    h ^= h >> 33, h *= 0xFF51AFD7ED558CCDull, h ^= h >> 33;
     return h;
 }
 
@@ -768,13 +795,14 @@ void FrameStart(PPCContext& ctx)
 
 void OnAlarm(uint32_t alarm)
 {
-    if (std::find(g_alarms.begin(), g_alarms.end(), alarm) == g_alarms.end())
-        g_alarms.push_back(alarm);
+    if (std::none_of(g_alarms.begin(), g_alarms.end(), [alarm](const SeenAlarm& a) { return a.addr == alarm; }))
+        g_alarms.push_back({ alarm, g_started ? g_frame - 1 : UINT32_MAX });
 }
 
 void OnHeap(const std::string& name, uint32_t head, uint32_t end)
 {
     g_heaps[name] = { head, end };
+    std::erase_if(g_alarms, [&](const SeenAlarm& a) { return a.addr >= head && a.addr < end; });
     if (std::getenv("PM_RB_HEAPS"))
         std::printf("[rb] heap %s %08X-%08X\n", name.c_str(), head, end);
 }
@@ -820,6 +848,10 @@ void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out, bool startSync)
     uint32_t sndLo = 0, sndSize = 0;
     if (auto t = g_heaps.find("Sound"); !startSync && t != g_heaps.end())
         sndLo = t->second.first, sndSize = t->second.second - t->second.first;
+    std::vector<Range> cut(g_excludeWords.begin(), g_excludeWords.end()); // byte-exact holes in the hash
+    for (Range r : { Range{ tmpLo, tmpSize }, Range{ soundLo, soundSize }, Range{ sndLo, sndSize } })
+        if (r.size)
+            cut.push_back(r);
     std::vector<uint8_t> page(kPage);
     for (uint32_t i = 0; i < 0x40000u; ++i)
     {
@@ -827,11 +859,16 @@ void PageHashes(std::vector<std::pair<uint32_t, uint64_t>>& out, bool startSync)
         if (!g_pageInSet[i] || !PageInfo(i, ofs, guest))
             continue;
         std::memcpy(page.data(), Host(guest), kPage);
-        for (uint32_t b = 0; b < kPage; ++b)
-            if (!g_set[(ofs + b) >> kGranuleShift] || ExcludedWord(guest + b) || guest + b - tmpLo < tmpSize ||
-                guest + b - soundLo < soundSize || guest + b - sndLo < sndSize)
-                page[b] = 0;
-        out.push_back({ guest, Fnv(page.data(), kPage) });
+        for (uint32_t g = 0; g < kPage; g += 1u << kGranuleShift)
+            if (!g_set[(ofs + g) >> kGranuleShift])
+                std::memset(page.data() + g, 0, 1u << kGranuleShift);
+        for (const Range& r : cut)
+        {
+            const uint64_t lo = std::max<uint64_t>(r.addr, guest), hi = std::min<uint64_t>(uint64_t(r.addr) + r.size, uint64_t(guest) + kPage);
+            if (lo < hi)
+                std::memset(page.data() + (lo - guest), 0, size_t(hi - lo));
+        }
+        out.push_back({ guest, PageHash(page.data()) });
     }
 }
 

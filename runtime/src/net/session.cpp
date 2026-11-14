@@ -132,6 +132,10 @@ int g_localAdv = 0, g_remoteAdv = 0;     // frames each side runs ahead of the o
 double g_skew = 0;                       // smoothed (local - remote) / 2: > 0 = we run ahead
 uint32_t g_peerSendMs = 0, g_peerRecvAt = 0;
 uint32_t g_maxRollback = 0, g_rbWindowStart = 0, g_rbWindowCount = 0;
+// Pacing stats since the last "in sync" line: wall time between live frames and raw ping samples (stutter reports).
+double g_frameMaxMs = 0, g_rttMin = 1e9, g_rttMax = 0;
+uint32_t g_slowFrames = 0;
+std::chrono::steady_clock::time_point g_lastFrameAt{};
 double g_rbPerSec = 0;
 int g_delayWanted = -1;                  // settings.ini net_delay / PM_NET_DELAY; -1 = auto from the ping
 int g_netMode = 2;
@@ -275,6 +279,7 @@ uint32_t Handle(const net::Message& m)
             if (echo && now >= echo + held)
             {
                 const double rtt = double(now - echo - held);
+                g_rttMin = std::min(g_rttMin, rtt), g_rttMax = std::max(g_rttMax, rtt);
                 g_rttMs = g_rttMs < 0 ? rtt : g_rttMs * 0.9 + rtt * 0.1;
             }
         }
@@ -327,6 +332,10 @@ void CompareChecks()
                 std::printf("[net] frame %u in sync (rollbacks %u, re-simulated frames %u, stalls %u, ping %.0f ms, "
                             "skew %.2f, delay %d, max rollback %u)\n", it->first, g_rollbacks, g_rolledFrames, g_stalls,
                             g_rttMs, g_skew, g_delay, g_maxRollback);
+            if (!differs)
+                std::printf("[net] pacing: longest frame %.1f ms, %u frames over 25 ms, ping samples %.0f-%.0f ms\n",
+                            g_frameMaxMs, g_slowFrames, g_rttMin < 1e9 ? g_rttMin : 0.0, g_rttMax);
+            g_frameMaxMs = 0, g_slowFrames = 0, g_rttMin = 1e9, g_rttMax = 0;
             std::fflush(stdout);
             g_snaps.erase(g_snaps.begin(), g_snaps.upper_bound(it->first));
             g_myChecks.erase(mine);
@@ -888,6 +897,7 @@ int64_t BeforeFrame(uint32_t frame)
             g_lastRemote = -1;
             g_myChecks.clear(), g_peerChecks.clear(), g_pending.clear(), g_snaps.clear(), g_finalChecks.clear();
             g_lastDiffered = g_desync = false;
+            g_lastFrameAt = {};
             g_localAdv = g_remoteAdv = 0, g_skew = 0;
             g_rollbacks = g_rolledFrames = g_stalls = g_maxRollback = 0;
             ++g_matchNo;
@@ -899,6 +909,16 @@ int64_t BeforeFrame(uint32_t frame)
     }
     if (g_mode == 3)
         return -1; // spectator: confirmed inputs only, never a rollback
+    {
+        const auto t = std::chrono::steady_clock::now();
+        if (g_lastFrameAt != std::chrono::steady_clock::time_point{})
+        {
+            const double ms = std::chrono::duration<double, std::milli>(t - g_lastFrameAt).count();
+            g_frameMaxMs = std::max(g_frameMaxMs, ms);
+            g_slowFrames += ms > 25.0;
+        }
+        g_lastFrameAt = t;
+    }
     uint32_t wrong = UINT32_MAX;
     net::Message m;
     while (net::Poll(m))

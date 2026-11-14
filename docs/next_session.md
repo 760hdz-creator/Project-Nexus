@@ -24,7 +24,15 @@ Never run tests while the user's game/launcher is open (GC adapter + port 28100 
   from CSS #2's first read. Now: MatchSetup snapshots gmSelCharData +0xB8 and no longer copies online records into
   it; restore runs on the scene report `-> scSelctCharacter` (session::OnScene from hle/pad.cpp PmPadScene), melee
   records <- pre-match copy, gmSelCharData <- its own snapshot. Two-root repro: match 2 loads and plays.
-- NEW OPEN: match 2 DESYNCs from frame 0 (match 1 in sync; host "state to the joiner: 244 pages"). Next: repro with
+- FIXED 2026-11-13 (night): match 2 "DESYNC" from frame 0 with EQUAL memory: each side left a different OSAlarm
+  (0x30) out of the checksum set (rollback.cpp g_alarms kept every alarm ever seen: menus run apart, mispredicted
+  frames). Now a heap created over an alarm drops it and a rewind drops alarms first seen in undone frames.
+  Two-root repro: match 2 in sync to the end (130 checkpoints).
+- FIXED: online stutter + jumpy ping: every checkpoint frame (each 120) took 150-230 ms (byte-wise FNV + per-byte
+  masking over ~72 MB, BuildSet 33M-step page scan). Now word-wise PageHash, granule masking, memchr page scan:
+  longest frame <= 24 ms, ping samples 42-70 ms at PM_NET_LAG=20. New log line "[net] pacing: longest frame ...".
+- Launcher footer shows the installed version (VERSION) - not looked at on screen yet.
+- (old) match 2 DESYNCs from frame 0 (match 1 in sync; host "state to the joiner: 244 pages"). Next: repro with
   PM_NET_DUMP (NET_DUMP) on match 2, tools/net_rawdiff.py; suspect stale per-match state (rollback set/heaps,
   g_start, excluded ranges) or something the restore/OnScene now leaves different. Repro script:
   scratchpad multi.sh = host runtime/build_pplus/projectm.exe (dev root) + joiner copy in C:\Games root

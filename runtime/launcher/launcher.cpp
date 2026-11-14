@@ -1341,9 +1341,11 @@ int main(int argc, char** argv)
         TextShadow(dl, fonts.button, ImVec2(ba.x + (bs.x - pts.x) * 0.5f, ba.y + (bs.y - pts.y) * 0.5f - 1 * scale),
             active ? IM_COL32(255, 255, 255, 255) : IM_COL32(140, 144, 156, 255), playText, 1.5f * scale);
 
-        // Footer hint.
+        // Footer hint, with the installed version (VERSION) first.
+        const std::string footer = (appVersion == "dev" ? std::string("dev build") : "v" + appVersion) +
+            "  \xC2\xB7  Double-click or Enter to play  \xC2\xB7  game output: logs/";
         dl->AddText(fonts.small, fonts.small->FontSize, ImVec2(px0, H - 24 * scale), IM_COL32(120, 126, 142, 255),
-            "Double-click or Enter to play  \xC2\xB7  game output: logs/");
+            footer.c_str());
 
         if (active && ImGui::IsKeyPressed(ImGuiKey_Enter, false) && !ImGui::IsAnyItemActive())
             (ready ? launchNow : setUpNow) = true;
