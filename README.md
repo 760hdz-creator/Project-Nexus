@@ -1,4 +1,4 @@
-# Project Nexus — Super Smash Bros. Brawl static recompilation + Project+ (+ REX)
+# Project Nexus: Super Smash Bros. Brawl static recompilation + Project+ (+ REX)
 
 A native static recompilation of **Super Smash Bros. Brawl** (Wii, USA `RSBE01` Rev 2), with the
 **Project+ v3.2.1** and **Super Smash REX 0½** (a Project+ based mod with 100+ extra fighters) mods built in. A
@@ -6,46 +6,145 @@ launcher picks the version to play. Wii (Broadway PowerPC) code is translated ah
 by our own recompiler and runs on a host runtime. Targets: Windows first, then Linux and mobile
 (Android/iOS, ARM64).
 
-No game data is in this repository. You need your own legally dumped disc (and the Project+ files)
-to build or run anything.
+No game data is in this repository or in the installer. You need your own legally dumped disc (and the mod
+downloads below). The launcher builds each game on your own PC from your own files.
 
-## Status (2026-11-14)
+| Super Smash Bros. Brawl | Project+ v3.2.1 | Super Smash REX 0½ |
+|---|---|---|
+| ![Brawl character select](docs/screenshots/vanilla_css.png) | ![Project+ character select](docs/screenshots/pplus_css.png) | ![REX character select](docs/screenshots/rex_css.png) |
+
+## Install (step by step)
+
+### What you need
+
+| File | Needed for | Where to get it |
+|---|---|---|
+| **Super Smash Bros. Brawl (USA) Rev 2** disc image (`.wbfs` or `.iso`, game ID `RSBE01`) | All three games | Dump it yourself from your own disc and Wii (e.g. with CleanRip). The launcher checks the files against the known Rev 2 hashes. |
+| **Project+ v3.2.1 (Wii)** `.zip` | Project+ | [Download (prepared for Project Nexus)](https://drive.google.com/file/d/1XZkUNBm3x1MMLc0WViCqLjaK71_63oQI/view?usp=drive_link). This is a modified copy of the Project+ team's release, set up so Project Nexus can build it. Project+ is made by the [Project+ team](https://projectplusgame.com/), all credit to them. |
+| **Super Smash REX 0½ Hotfix 1 (Wii)** `.zip` | REX | [Download (prepared for Project Nexus)](https://drive.google.com/file/d/164tmX1CAEVHbWLWwHiJTa6g712XsdzX/view?usp=drive_link). A modified copy of the REX Development Team's release, set up so Project Nexus can build it. Super Smash REX is made by the REX Development Team, all credit to them. |
+| A Windows 10/11 PC (x64) | | About 10 GB free disk space per game while building (2 GB per built game afterwards), 8 GB RAM or more. |
+
+Vanilla Brawl only needs the disc image. Project+ and REX need the disc image **and** their mod download.
+
+### Steps
+
+1. **Download the installer** `ProjectNexus-Setup-<version>.exe` from the
+   [releases page](https://git.8gramlabs.com/8gramlabs/Project-Nexus/releases).
+2. **Run it.** It installs for your user only, to `%LOCALAPPDATA%\Project Nexus` (no admin rights needed for
+   the program itself).
+3. **Keep "Install the build tools" checked** on the first install. The games are compiled on your PC, so the
+   installer downloads and installs, from their makers' servers: the Visual C++ runtime, Microsoft C++ Build
+   Tools (compiler, Windows SDK, CMake, Ninja) and LLVM/clang, about 3 GB. This step asks for admin rights once
+   and skips what is already installed.
+4. **Optional:** "Exclude the Project Nexus folder from Microsoft Defender scans". Recommended if Defender
+   wrongly flags the game files it builds on your PC.
+5. **Start Project Nexus** from the Start menu or the desktop shortcut. The launcher opens.
+6. **Pick a game** on the left (Brawl, Project+ or REX). A game that is not built yet says what it still
+   needs ("Set up: needs your Brawl (USA) disc image").
+7. **Click SET UP.**
+   - First it asks for your **Brawl disc image** (`.wbfs` / `.iso`). This is asked once and reused for the
+     other games.
+   - For Project+ or REX it then asks for the **mod download**: pick the `.zip` as downloaded (or `.rar` /
+     `.7z`), or the folder you extracted it to.
+8. **Wait for the build.** The launcher shows the progress: extract the disc, check the hashes, check the mod
+   files, recompile the game code to C++, compile it. Expect roughly 10 to 30 minutes per game depending on
+   your CPU. A log is kept in `logs/setup_<game>.log`.
+9. **Click PLAY.**
+
+When a new version comes out, the launcher shows **Update available!**. It downloads and installs the
+update, and a game built by an older version shows **UPDATE GAME**, which only recompiles what changed.
+Your saves (`nand/`) are kept on updates and on uninstall.
+
+## The launcher
+
+![Project Nexus launcher](docs/screenshots/launcher.png)
+
+- **Game cards:** Brawl, Project+, REX, each with its state (READY, NOT SET UP, SETTING UP). The big button is
+  SET UP, PLAY or UPDATE GAME.
+- **Online...:** Steam rooms for online play (see below).
+- **Updates...:** checks the release page for a newer version and shows the release notes.
+- **Settings...:** volume (master, music, sound effects and voices), window resolution, fullscreen, VSync,
+  anti-aliasing (MSAA), anisotropic filtering, graphics API (automatic, Direct3D 12, Direct3D 11, Vulkan),
+  **Controls** (remap each port, GameCube adapter, keyboard), **Add to Steam** (a non-Steam game shortcut that
+  starts the selected game), and deleting a game's build (frees 1-2 GB; your saves and settings stay, SET UP
+  builds it again).
+- **Collect logs:** zips the logs to your Desktop (`ProjectNexus-logs.zip`) for bug reports.
+- The launcher works with a controller too (GameCube adapter or any gamepad).
+
+In game: **F10** (or L3+R3) opens the settings, **F1** the controls, **F2** the online ping/rollback readout.
+
+Controls (keyboard, port 1): WASD stick, numpad C-stick, arrows D-pad, J/K/L/Space = A/B/X/Y,
+I = Z, Q/E = L/R, Enter = Start. Gamepads and the official GameCube adapter (WinUSB driver, as set up for
+Dolphin) work through SDL3.
+
+## Online multiplayer (BETA)
+
+> **Online is in beta.** It works in our tests on one PC (several game windows talking to each other), but most
+> of it has **not been tested over the internet on real Steam accounts yet**. Expect bugs, and please send logs
+> (Collect logs) when something goes wrong.
+
+![4 players online](docs/screenshots/online_4p.png)
+
+Online works in all three games (Brawl, Project+ and REX), for **2 to 4 players** plus spectators.
+
+**How to play online**
+
+1. Start Steam and log in (online uses Steam to find and connect players; you do not need to own anything on
+   Steam).
+2. In the launcher, select the game and click **Online...** (or use the Online tile in the game's main menu).
+3. **Host a room** (public: listed for everyone, or private: you get a 6-letter code to give your friends), or
+   **join** one from the list, by code, or from a Steam invite.
+4. In the room, the host sees who joined: P1 is the host, P2 to P4 are the next players who joined to play.
+   Anyone else watches. The host can kick people.
+5. The host presses **START**. Every player's game starts.
+6. All games boot **together** and use the **host's save** (rules, names, unlocks), so everyone sees the same
+   menus. The menus, character select and stage select are shared: each player controls their own hand,
+   P1 to P4 in join order.
+7. Pick characters and a stage, and play. After a match you return to the character select together for the
+   next one.
+
+**How it works**
+
+- **Same game on every PC.** Brawl is deterministic: given the same inputs, every copy computes the same match.
+  So only controller inputs travel over the network, not the game state.
+- **Shared menus (lockstep).** From the boot on, menus run in lockstep: each frame waits until every player's
+  input for that frame is in (a few frames of input delay), so the menus stay identical everywhere.
+- **Rollback in matches.** In a match, your game does not wait for the others: it predicts their input (the
+  last one they sent) and keeps going. When the real input arrives and differs, it rewinds to that frame and
+  replays to now, in the same frame. You see smooth play with your own inputs on time. Modes: *smooth*
+  (default: input delay from the ping plus a few predicted frames), *rollback* (low delay, up to 8 predicted
+  frames) and *lockstep* (Dolphin-style, waits for every input).
+- **Start sync.** At the start of each match the host sends the parts of the game memory that differ, so every
+  player starts the match from exactly the same state.
+- **Checks.** Every 2 seconds each game hashes its game memory and compares it with the host's. A mismatch is
+  shown as a desync.
+- **Connections.** Every player connects to the host, and the host passes each player's inputs on to the others
+  (up to 4 players). Data goes through Steam's relay network (`pm_net.exe` handles Steam, so Steam never runs
+  inside the game itself).
+- **Spectators** get the start state and the confirmed inputs, and watch the match without playing.
+- The players' ports are always human: the CPU toggle on the character select has no effect online.
+
+Known issues (beta): a rare desync with 3-4 players (only sound data differs, the match itself stays the same),
+a menu screen that can briefly go out of step at boot (it lines up again on the next screen), and no test yet
+over the internet between different PCs.
+
+## Status (2026-11-15, version 0.1.9)
 
 | Area | State |
 |---|---|
 | Recompiler (Broadway: paired singles, `psq_l/st` + GQR quantization, MWCC jump tables, pre-linked RELs) | Done. Acceptance clean: 92.6k vanilla functions, 115k Project+ |
 | Runtime: boot, OS/threads (fibers), IOS/NAND, DVD, VI, REL linking | Done |
-| Graphics: GX FIFO → [Aurora](https://github.com/encounter/aurora) (WebGPU/Dawn) | Menus, CSS, stage select and full matches render at ~60 fps, 1280×720 |
+| Graphics: GX FIFO → [Aurora](https://github.com/encounter/aurora) (WebGPU/Dawn) | Menus, CSS, stage select and full matches render at ~60 fps, 1280×720 and up |
 | Audio: AX command list run host-side → SDL3 audio | Done (music, SFX, THP movie audio) |
-| Input: GameCube pads via SDL3 (gamepads + keyboard), XInput fallback | Done (Wii Remote/Classic not yet, see `docs/design_wpad.md`) |
+| Input: GameCube pads via SDL3 (gamepads, GameCube adapter, keyboard), XInput fallback | Done (Wii Remote/Classic not yet, see `docs/design_wpad.md`) |
 | Movies (THP) | Opening and SSE cutscenes play with picture and sound |
 | **Vanilla Brawl** | **Playable**: full matches on every stage tested |
-| **Project+ v3.2.1** | **Playable offline**: VS (repeated sessions), Training, Classic, All-Star, Events, Target Smash, Home-Run, Multi-Man, Boss Battles, Special Versus, Subspace Emissary (through the first levels) |
-| **Super Smash REX 0½** | **Playable offline**: VS with the full roster incl. EX fighters (105 CPU slots swept), Training, Classic, All-Star, Events, Stadium, Subspace Emissary (first fight) |
-| Launcher + installer | Done: Windows installer (no game code shipped: the launcher builds each game on your PC from your own disc), pick Brawl / Project+ / REX, updates from the forge, volume mixer, controls (F1), graphics settings, Collect logs for bug reports, version shown in the footer |
-| In-game settings | F10 or L3+R3: volume, fullscreen, window resolution, VSync, MSAA, anisotropic filtering, graphics API, controls |
-| Online (rollback netplay) | In progress, all 3 games: Steam P2P lobbies (in-game Online menu + launcher panel), state sync at match start, input delay + rollback (smooth / lockstep / rollback modes, auto delay from ping), time sync, spectating, repeated matches with the same opponent, F2 ping/rollback readout. Loopback tests stay in sync for vanilla and Project+; REX has one late-match desync being fixed. Next: real 2-PC Steam test, private lobbies and invites (`docs/design_online.md`) |
-| Regression gate | `sh tools/regress.sh`: 12 headless scripted runs (vanilla match; P+ VS cycle, Training, SSE; REX VS, Training, Classic, SSE, All-Star, Events, Stadium, EX fighter as P1) |
+| **Project+ v3.2.1** | **Playable offline**: VS, Training, Classic, All-Star, Events, Target Smash, Home-Run, Multi-Man, Boss Battles, Special Versus, Subspace Emissary (first levels) |
+| **Super Smash REX 0½** | **Playable offline**: VS with the full roster incl. EX fighters, Training, Classic, All-Star, Events, Stadium, Subspace Emissary (first fight) |
+| Launcher + installer | Done (see above) |
+| Online | **Beta**: 2-4 players + spectators, all 3 games, Steam rooms (public/private codes, invites, kick), boot sync, shared menus, rollback. Tested on one PC only |
+| Regression gate | `sh tools/regress.sh`: 12 scripted runs; `sh tools/net_test.sh` (online, `PLAYERS=3|4`) |
 | Portability | Host-OS code isolated (fibers, memory map, crash handler); Linux backend next |
-
-### Super Smash REX 0½
-![REX](docs/screenshots/rex.png)
-
-### Launcher
-![Project Nexus launcher](docs/screenshots/launcher.png)
-
-### Project+ v3.2.1: Solo modes, Subspace Emissary, Events, Stadium
-![Project+ modes](docs/screenshots/pplus_modes.png)
-
-### Opening movie (THP) with audio
-![Opening movie](docs/screenshots/opening_movie.png)
-
-### Vanilla Brawl: matches running natively
-![Vanilla Brawl matches](docs/screenshots/vanilla_matches.png)
-
-### Project+ v3.2.1: Character Select Screen and a match
-![Project+ CSS](docs/screenshots/pplus_css.png)
-![Project+ match](docs/screenshots/pplus_match.png)
 
 ## How Project+ works here
 
@@ -74,19 +173,23 @@ runtime part:
   P+ SD folder (`runtime/src/hle/sd.cpp`). P+'s own FilePatchCode, sound-bank streaming and
   MultiGCT therefore run as on console.
 
+REX uses the same machinery plus self-patching code support (`docs/design_rex.md`).
+
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `recomp/` | Recompiler (XenonRecomp fork + Broadway backend `XenonRecomp/broadway.inl`, C2 splicing) |
-| `runtime/` | Host runtime: memory map, loader, scheduler, HLE (`src/hle/`), GX bridge (`src/gpu/`), audio |
-| `tools/` | `prelink.py` (DOL+REL → pre-linked ELF), `relfuncs.py` (function discovery for symbol-less RELs), `gct.py`, `brawl_arc.py`, build scripts |
-| `config/` | Recompiler configs (`brawl_config.toml`, `pplus_config.toml`) |
+| `runtime/` | Host runtime: memory map, loader, scheduler, HLE (`src/hle/`), GX bridge (`src/gpu/`), audio, online (`src/net/`) |
 | `runtime/launcher/` | Launcher (SDL3 + Dear ImGui) |
-| `docs/` | Design docs (`design_runtime.md`, `design_projectplus.md`, `design_wpad.md`), recompile logs |
-| `STATE.md` | Detailed progress log and next steps |
+| `runtime/netrelay/` | `pm_net.exe`: Steam rooms and relay for online play |
+| `installer/` | Inno Setup script and the build-tools installer |
+| `tools/` | `prelink.py` (DOL+REL → pre-linked ELF), `nexus_build.py` (the launcher's SET UP), `package.py`, tests |
+| `config/` | Recompiler configs |
+| `docs/` | Design docs (`design_runtime.md`, `design_projectplus.md`, `design_rex.md`, `design_online.md`, `design_installer.md`) |
+| `STATE.md` | Progress log and next steps |
 
-## Building (Windows)
+## Building from source (developers, Windows)
 
 Requirements: VS 2022 Build Tools, LLVM (clang-cl), CMake, Ninja, Python 3.
 
@@ -99,23 +202,15 @@ Requirements: VS 2022 Build Tools, LLVM (clang-cl), CMake, Ninja, Python 3.
    recomp\build\XenonRecomp\XenonRecomp.exe config\brawl_config.toml recomp\XenonUtils\ppc_context.h
    tools\build_runtime.bat
    ```
-3. Project+: put the P+ v3.2.1 package in `Project+.v3.2.1.Wii/`, extract the Syringe RELs into
-   `Project+.v3.2.1.Wii/extra_rels` (see `tools/prelink_pplus.sh`), then:
-   ```
-   sh tools/prelink_pplus.sh
-   tools\build_runtime_pplus.bat
-   ```
-   Output: `runtime/build_pplus/projectm.exe`.
+3. Project+: put the P+ v3.2.1 package in `Project+.v3.2.1.Wii/`, then `sh tools/prelink_pplus.sh` and
+   `tools\build_runtime_pplus.bat` (output `runtime/build_pplus/projectm.exe`).
    REX: put the REX package in `REX Release 0½ Hotfix 1 - Wii/`, then `sh tools/prelink_rex.sh` and
-   `tools\build_runtime_rex.bat` (output `runtime/build_rex/projectm.exe`, details in `docs/design_rex.md`).
-4. Launcher: `tools\build_runtime.bat --target launcher`, then run `runtime\build\launcher.exe`
-   (`--play brawl|pplus|rex` starts a version directly). Optional local art (not in git):
-   `runtime/res/launcher_bg.jpg` (launcher background) and `runtime/res/local/` (app icon, from
-   `py tools/gen_icon.py <image> runtime/res/local/icon.ico runtime/res/local/icon_rgba.h`).
-5. After any runtime or recompiler change: `sh tools/regress.sh` (about 30 minutes).
-
-Controls (keyboard, port 1): WASD stick, numpad C-stick, arrows D-pad, J/K/L/Space = A/B/X/Y,
-I = Z, Q/E = L/R, Enter = Start. Gamepads work through SDL3.
+   `tools\build_runtime_rex.bat` (output `runtime/build_rex/projectm.exe`).
+4. Launcher: `tools\build_runtime.bat --target launcher pm_net`, then run `runtime\build\launcher.exe`
+   (`--play brawl|pplus|rex` starts a version directly).
+5. Installer: `python -I tools/package.py`, then Inno Setup 6 on `installer\nexus.iss`
+   (`docs/design_installer.md`).
+6. After any runtime or recompiler change: `sh tools/regress.sh` (about 30 minutes) and `sh tools/net_test.sh`.
 
 ## Legal
 
@@ -123,30 +218,33 @@ I = Z, Q/E = L/R, Enter = Start. Gamepads work through SDL3.
   project. It is not affiliated with, endorsed by or sponsored by Nintendo, HAL Laboratory, Sora
   Ltd., Game Freak, Creatures Inc. or any other rights holder. *Super Smash Bros. Brawl*, *Wii* and
   all related characters, names and marks are trademarks of their respective owners.
-- **No game content is distributed.** This repository contains only original tools and source code.
-  It ships no ROMs, disc images, executables (DOL/REL), assets, audio, textures or code derived from
-  the game's binaries, and no Project+ files. The recompiled C++ (`generated*/`), pre-linked images
-  (`assets/`) and extracted data are produced locally from the user's own copy and must never be
-  committed or shared.
+- **No game content is distributed.** This repository and the installer contain only original tools and source
+  code. They ship no ROMs, disc images, executables (DOL/REL), assets, audio, textures or code derived from
+  the game's binaries. The recompiled C++ (`generated*/`), pre-linked images (`assets/`) and extracted data
+  are produced locally from the user's own copy and must never be committed or shared.
 - **Bring your own copy.** You must own a legitimate copy of *Super Smash Bros. Brawl* and dump it
   yourself from your own console and disc. Downloading game images you do not own is piracy, and
   this project does not support or help with it.
-- **Project+.** Project+ is a separate community mod by the Project+ team, obtained from them and
-  used under their terms. Super Smash REX is by the REX Development Team. This project only
-  provides a way to run them natively and ships none of their files.
+- **Mods.** Project+ is a separate community mod by the Project+ team; Super Smash REX is by the REX
+  Development Team. The mod downloads linked above are copies of their free releases, prepared so Project
+  Nexus can build them, and remain their work, used under their terms. Neither is part of this repository or
+  the installer.
 - **Screenshots** in `docs/screenshots/` show the software running and are included for
   documentation (commentary/progress reporting). They remain the property of their owners.
-- **Third-party code** keeps its own licenses: XenonRecomp (MIT), Aurora (MIT), SDL3 (zlib),
-  and the libraries listed in `recomp/THIRDPARTY.txt`. GPL-licensed projects were consulted only as
-  reference; none of their code is included.
+- **Third-party code** keeps its own licenses: XenonRecomp (MIT), Aurora (MIT), SDL3 (zlib), Dear ImGui (MIT),
+  wit (GPLv2, shipped as a separate program with its source link), Steamworks SDK (Valve), and the libraries
+  listed in `recomp/THIRDPARTY.txt`. GPL-licensed projects were consulted only as reference; none of their code
+  is included.
 - **No warranty.** Provided "as is", without warranty of any kind. Use at your own risk.
 - **Rights holders:** if you have a concern about this project, open an issue or contact the
   maintainer, and it will be addressed promptly.
 
 ## Credits
 
-The recompiler and runtime were written for this project. References only, no code copied:
-the [Brawl decompilation](https://github.com/doldecomp/brawl) (symbols), BrawlRecompiled (GPLv3,
-read-only reference). Libraries used: XenonRecomp (base of the recompiler fork), Aurora (MIT, GX
-on WebGPU), SDL3, Dear ImGui (MIT), stb_image (public domain). Project+ is by the Project+ team;
-Super Smash REX is by the REX Development Team.
+- **Project+**: the [Project+ team](https://projectplusgame.com/), creators of Project+ v3.2.1.
+- **Super Smash REX**: the REX Development Team, creators of Super Smash REX 0½.
+- The recompiler and runtime were written for this project. References only, no code copied:
+  the [Brawl decompilation](https://github.com/doldecomp/brawl) (symbols), BrawlRecompiled (GPLv3,
+  read-only reference), Dolphin (paired-single semantics).
+- Libraries: XenonRecomp (base of the recompiler fork), Aurora by Luke Street (MIT, GX on WebGPU), SDL3,
+  Dear ImGui, stb_image, wit, Steamworks.
