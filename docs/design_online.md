@@ -386,3 +386,21 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   (ROOM/MEMBER/ROOM_END, FRIEND/FRIENDS_END, CODE_NOT_FOUND, KICKED).
 - Tested: client protocol harness (scratch room_test.cpp), net_test + RELAY=1 in sync. NOT tested: anything on
   real Steam (Steam client not running on the dev PC; join/invite/kick need a 2nd account or PC).
+
+### Step 2: boot sync (2026-11-14)
+- PM_NET players (started by a room) meet in session::PreBoot before the first guest instruction; the host sends
+  autosv0/1.bin, each joiner boots from a copy of its NAND with them (logs/nand_online_p<port>). PM_NET_BOOTSYNC=0 off.
+- Every scene except scMemoryChange/scMelee runs in menu lockstep (MenuScene/MenuPads, tags count scenes). Frame-locked
+  time + AX only inside lockstep scenes; the decrementer fires by frame time while frames run (wall clock after
+  100 ms without a frame: REX scStrap sleeps without frames). A scene that goes apart is played free until the next one.
+- Fixes found: menu pump stash (picks arriving early), WaitType keeps inputs while a joiner waits for its start state.
+
+### Step 3: up to 4 players (2026-11-15)
+- Star: every joiner links to the host (transport: N peers, Message.from, SendTo). MSG_HELLO = port + player count.
+  Inputs (MSG_INPUT, MSG_MENU_INPUT, MSG_MENU_LEAVE) carry their port; the host relays each joiner's to the others.
+- Per-port remote inputs, prediction and rollback; checkpoints: the host compares every joiner, a joiner the host.
+  Start state per joiner (its own page diff). Spectator log = 4 pads per frame. Ports < players forced human.
+- pm_net: lobby data p2/p3/p4 (play members in arrival order), START sets "player" = comma list and GO host <peer> <n>;
+  the host relay opens one game connection per extra player (Steam channel 0; tests: --player-listen <port>).
+- Test: PLAYERS=3|4 sh tools/net_test.sh (extra joiners null backend, connect after the main joiner).
+- Open: intermittent late-joiner DESYNC where only sound buffers differ (see STATE.md).
