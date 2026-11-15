@@ -15,6 +15,9 @@
 #include "brawl_symbols.h"
 #include "../guest_call.h"
 #include "../memory.h"
+#include <chrono>
+#include <cstdlib>
+#include <thread>
 #include "../scheduler.h"
 
 namespace gxfifo
@@ -136,6 +139,11 @@ HLE(GXCopyDisp)
 {
     HLE_ORIG(GXCopyDisp)(ctx, base);
     gxbridge::Present();
+    // PM_FRAME_DELAY_MS=<n> (test): every frame n ms slower, like a slow present (scheduler PollStarved).
+    static const int delayMs = std::getenv("PM_FRAME_DELAY_MS") ? std::atoi(std::getenv("PM_FRAME_DELAY_MS")) : 0;
+    if (delayMs > 0)
+        std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+    sched::PollStarved();
 }
 
 // Recompiler hook: a bctrl returned with lr != call + 4 (see recompiler.cpp PPC_INST_BCTRL).

@@ -186,7 +186,13 @@ namespace
             if (tr > 200) buttons |= PAD_R;
         }
 #endif
-        if (port == 0 && autoPress && (script.empty() || readCount < script.front().from))
+        // Autopress until the script starts: its first read, or for a scene entry, until that scene is reached
+        // (reads per scene vary with load time vs frame rate, so scene-relative scripts are the stable kind).
+        static bool scriptReached = false;
+        if (!script.empty() && !script.front().scene.empty() && script.front().scene == curScene)
+            scriptReached = true;
+        const bool beforeScript = script.empty() || (script.front().scene.empty() ? readCount < script.front().from : !scriptReached);
+        if (port == 0 && autoPress && beforeScript)
         {
             connected = true;
             if (readCount % 60 < 3)
@@ -273,11 +279,13 @@ void PmPadScene(const std::string& scene)
                 {
                     char* e;
                     unsigned i = std::strtoul(p, &e, 10), id = *e == '=' ? std::strtoul(e + 1, &e, 0) : 0x100;
+                    // <player>=<slot>[:<costume>] (REX: some costumes are other fighters, e.g. 70:6 = Phantom Ganon)
+                    const uint8_t costume = *e == ':' ? uint8_t(std::strtoul(e + 1, &e, 0)) : 0;
                     if (i < 4 && id < 0x100)
                     {
-                        mem::Host(melee + 0x98 + i * 0x5C)[0] = uint8_t(id), mem::Host(melee + 0x98 + i * 0x5C)[5] = 0, mem::Host(melee + 0x98 + i * 0x5C)[6] = 0;
+                        mem::Host(melee + 0x98 + i * 0x5C)[0] = uint8_t(id), mem::Host(melee + 0x98 + i * 0x5C)[5] = costume, mem::Host(melee + 0x98 + i * 0x5C)[6] = costume;
                         if (const uint32_t sel = mem::Read32(gg + 0x10)) // gmSelCharData copy (+0xB8)
-                            mem::Host(sel + 0xB8 + i * 0x5C)[0] = uint8_t(id), mem::Host(sel + 0xB8 + i * 0x5C)[5] = 0, mem::Host(sel + 0xB8 + i * 0x5C)[6] = 0; // costume 0
+                            mem::Host(sel + 0xB8 + i * 0x5C)[0] = uint8_t(id), mem::Host(sel + 0xB8 + i * 0x5C)[5] = costume, mem::Host(sel + 0xB8 + i * 0x5C)[6] = costume;
                     }
                     p = *e ? e + 1 : e;
                 }
@@ -491,6 +499,9 @@ PPC_FUNC(sub_80215FC4)
     if (rollback::ReplayPads(base, s))
         return; // rollback re-simulation: recorded pads, script/read count untouched
     readCount++;
+    static const bool perfLog = std::getenv("PM_PERF") != nullptr; // read rate vs retraces/frames
+    if (perfLog && readCount % 600 == 0)
+        std::printf("[pad] read %u (scene %s)\n", readCount, curScene.c_str());
     if (readCount % 60 == 1) // log the connected controllers whenever the set changes (bug reports)
     {
         int n = 0;

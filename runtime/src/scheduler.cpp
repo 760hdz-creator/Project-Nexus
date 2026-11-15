@@ -216,10 +216,12 @@ namespace sched
     const bool perf = std::getenv("PM_PERF") != nullptr;
     clock::duration perfSlept{};
     clock::time_point perfStart = clock::now();
+    uint64_t starvedPolls = 0; // PollStarved runs (PM_PERF line)
     void PerfRetrace(uint32_t n)
     {
         if (!perf || n % 600)
             return;
+        std::printf("[perf] starved frame-end polls so far: %llu\n", (unsigned long long)starvedPolls);
         auto now = clock::now();
         double wall = std::chrono::duration<double, std::milli>(now - perfStart).count();
         double slept = std::chrono::duration<double, std::milli>(perfSlept).count();
@@ -252,67 +254,73 @@ namespace sched
         return true;
     }
 
+    // Due interrupt sources (VI retrace, AX frame, decrementer, deferred I/O replies), scheduler locked.
+    void RunDue()
+    {
+        Write32(G_RESCHEDULE, Read32(G_RESCHEDULE) + 1);
+        // Interrupt work must leave the scheduler lock balanced; report the source if not.
+        auto checked = [](const char* what, auto&& fn) {
+            uint32_t before = Read32(G_RESCHEDULE);
+            timebase::g_inInterrupt = true;
+            fn();
+            timebase::g_inInterrupt = false;
+            uint32_t after = Read32(G_RESCHEDULE);
+            if (after != before)
+            {
+                std::fprintf(stderr, "[sched] %s changed Reschedule %d -> %d (restored)\n", what, int32_t(before), int32_t(after));
+                Write32(G_RESCHEDULE, before);
+            }
+        };
+        auto now = clock::now();
+        if (now >= nextRetrace)
+        {
+            nextRetrace += RETRACE_PERIOD;
+            if (nextRetrace < now)
+                nextRetrace = now + RETRACE_PERIOD; // fell behind (load, debugger): no burst
+            checked("retrace", [] { RunRetrace(); });
+        }
+        if (now >= nextAudio)
+        {
+            nextAudio += AUDIO_PERIOD;
+            if (nextAudio < now - std::chrono::milliseconds(50))
+                nextAudio = now + AUDIO_PERIOD; // fell far behind: resync instead of bursting
+            // PM_NO_AX=1 (rollback sync-test diagnosis): no AX frames at all, so no guest audio callbacks.
+            // While rollback runs, AX frames are frame-locked (net/rollback.cpp RunSoundFrame), not wall clock.
+            static const bool noAx = std::getenv("PM_NO_AX") != nullptr;
+            if (!noAx && !rollback::Active() && !menulock::On()) // menu lockstep: AX per frame (rollback.cpp)
+                checked("audio", [] { audio::RunFrame(); });
+        }
+        // Menu lockstep (frame-locked time): alarms fire by guest time, i.e. at the first idle point of the
+        // frame whose time reaches them, the same frame on every PC. By wall clock a logo or title timeout could
+        // end a frame earlier on one side and the shared menus went apart (2026-11-14).
+        // Only while frames run: in a scene that sleeps without running frames (REX scStrap), at boot and between
+        // scenes frame time stands still and a sleeping thread never woke. No frame for 100 ms: wall clock.
+        static uint64_t lastSerial = 0;
+        static clock::time_point serialAt{};
+        if (const uint64_t sr = timebase::FrameSerial(); sr != lastSerial)
+            lastSerial = sr, serialAt = now;
+        const bool byFrame = menulock::On() && session::MenuLockstep() && now - serialAt < std::chrono::milliseconds(100);
+        if (decArmed && (byFrame ? InterruptTime() >= decDeadlineTb : now >= decDeadline))
+        {
+            decArmed = false;
+            if (logSched) std::printf("[sched] decrementer fires\n");
+            // DecrementerExceptionCallback(__OSException exception, OSContext* context)
+            checked("decrementer", [] { GuestCall(HLE_ADDR(DecrementerExceptionCallback), { 8, Read32(OS_CURRENT_CONTEXT) }); });
+        }
+        while (!deferred.empty())
+        {
+            auto fn = std::move(deferred.front());
+            deferred.pop_front();
+            checked("deferred", fn);
+        }
+        Write32(G_RESCHEDULE, Read32(G_RESCHEDULE) - 1);
+    }
+
     void Pump(bool block)
     {
         for (;;)
         {
-            Write32(G_RESCHEDULE, Read32(G_RESCHEDULE) + 1);
-            // Interrupt work must leave the scheduler lock balanced; report the source if not.
-            auto checked = [](const char* what, auto&& fn) {
-                uint32_t before = Read32(G_RESCHEDULE);
-                timebase::g_inInterrupt = true;
-                fn();
-                timebase::g_inInterrupt = false;
-                uint32_t after = Read32(G_RESCHEDULE);
-                if (after != before)
-                {
-                    std::fprintf(stderr, "[sched] %s changed Reschedule %d -> %d (restored)\n", what, int32_t(before), int32_t(after));
-                    Write32(G_RESCHEDULE, before);
-                }
-            };
-            auto now = clock::now();
-            if (now >= nextRetrace)
-            {
-                nextRetrace += RETRACE_PERIOD;
-                if (nextRetrace < now)
-                    nextRetrace = now + RETRACE_PERIOD; // fell behind (load, debugger): no burst
-                checked("retrace", [] { RunRetrace(); });
-            }
-            if (now >= nextAudio)
-            {
-                nextAudio += AUDIO_PERIOD;
-                if (nextAudio < now - std::chrono::milliseconds(50))
-                    nextAudio = now + AUDIO_PERIOD; // fell far behind: resync instead of bursting
-                // PM_NO_AX=1 (rollback sync-test diagnosis): no AX frames at all, so no guest audio callbacks.
-                // While rollback runs, AX frames are frame-locked (net/rollback.cpp RunSoundFrame), not wall clock.
-                static const bool noAx = std::getenv("PM_NO_AX") != nullptr;
-                if (!noAx && !rollback::Active() && !menulock::On()) // menu lockstep: AX per frame (rollback.cpp)
-                    checked("audio", [] { audio::RunFrame(); });
-            }
-            // Menu lockstep (frame-locked time): alarms fire by guest time, i.e. at the first idle point of the
-            // frame whose time reaches them, the same frame on every PC. By wall clock a logo or title timeout could
-            // end a frame earlier on one side and the shared menus went apart (2026-11-14).
-            // Only while frames run: in a scene that sleeps without running frames (REX scStrap), at boot and between
-            // scenes frame time stands still and a sleeping thread never woke. No frame for 100 ms: wall clock.
-            static uint64_t lastSerial = 0;
-            static clock::time_point serialAt{};
-            if (const uint64_t sr = timebase::FrameSerial(); sr != lastSerial)
-                lastSerial = sr, serialAt = now;
-            const bool byFrame = menulock::On() && session::MenuLockstep() && now - serialAt < std::chrono::milliseconds(100);
-            if (decArmed && (byFrame ? InterruptTime() >= decDeadlineTb : now >= decDeadline))
-            {
-                decArmed = false;
-                if (logSched) std::printf("[sched] decrementer fires\n");
-                // DecrementerExceptionCallback(__OSException exception, OSContext* context)
-                checked("decrementer", [] { GuestCall(HLE_ADDR(DecrementerExceptionCallback), { 8, Read32(OS_CURRENT_CONTEXT) }); });
-            }
-            while (!deferred.empty())
-            {
-                auto fn = std::move(deferred.front());
-                deferred.pop_front();
-                checked("deferred", fn);
-            }
-            Write32(G_RESCHEDULE, Read32(G_RESCHEDULE) - 1);
+            RunDue();
 
             if (!block || Read32(G_RUN_QUEUE_BITS) != 0)
                 return;
@@ -323,6 +331,39 @@ namespace sched
             std::this_thread::sleep_until(wake);
             perfSlept += clock::now() - t0;
         }
+    }
+
+    // A guest frame slower than one retrace (slow present, e.g. WSLg at ~27 ms/frame) never waits on the retrace
+    // queue, so the host never idles and Pump never runs: no retrace, no alarms (the gfPadSystem alarm reads the
+    // pads), no AX frames. The game kept presenting with its logic frozen at the CSS (Linux regress 2026-11-15).
+    // Called at the end of every frame (GXCopyDisp): when the retrace is overdue, run the due sources here as
+    // interrupts of the running thread, then let the OS pick the best thread like __OSReschedule after an
+    // interrupt. Normal-speed frames idle first and never get here. Off while rollback/menu lockstep own time.
+    void PollStarved()
+    {
+        static const bool off = std::getenv("PM_POLL_STARVED") && std::atoi(std::getenv("PM_POLL_STARVED")) == 0; // A/B test
+        if (off || rollback::Active() || menulock::On())
+            return;
+        const uint32_t cur = Read32(OS_CURRENT_THREAD);
+        if (!cur || Read32(OS_CURRENT_CONTEXT) != cur || int32_t(Read32(G_RESCHEDULE)) > 0)
+            return; // not a plain running thread (interrupt, idle, scheduler locked)
+        if (clock::now() < nextRetrace + std::chrono::milliseconds(4))
+            return;
+        static uint64_t polls = 0;
+        ++starvedPolls;
+        if (++polls == 1 || logSched)
+            std::printf("[sched] frame slower than a retrace: running interrupts at frame end\n");
+        // One decrementer exception fires one alarm; overdue alarms queue behind each other (pad 60 Hz, sound,
+        // timers), so keep going while the re-armed decrementer is already due.
+        for (int k = 0; k < 16; ++k)
+        {
+            RunDue();
+            if (!decArmed || clock::now() < decDeadline)
+                break;
+        }
+        PPCContext c = *g_currentCtx;
+        c.r3.u64 = 0; // SelectThread(yield = 0): switch only to a higher-priority ready thread
+        HLE_SUB_SelectThread(c, mem::base);
     }
 }
 

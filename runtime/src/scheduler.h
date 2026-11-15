@@ -7,6 +7,7 @@ namespace sched
 {
     void InitMainThread();                    // call once on the host main thread before __start
     void Pump(bool block);                     // run due interrupt sources (VI retrace, alarms, deferred callbacks)
+    void PollStarved();                        // frame end (GXCopyDisp): run overdue interrupts when frames never idle
     void Defer(std::function<void()> fn);
     void DeferIo(std::function<void()> fn);    // Defer for an IOS/DVD reply (counted: rollback never rewinds across I/O)
     uint64_t IoCount();                        // async I/O replies queued so far (rollback windows)

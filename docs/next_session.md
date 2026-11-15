@@ -1,3 +1,24 @@
+# Resume here (2026-11-15 evening): LINUX PORT
+- Linux layer committed (0311dbb..): ucontext fibers, memfd memory map, POSIX crash/watchdog (host_diag_*), Linux CMake,
+  tools/build_linux.sh. WSL2 Ubuntu 24.04 installed; run as root: `wsl -d Ubuntu-24.04 -u root`. All 3 builds compile
+  (runtime/build_linux[_pplus|_rex]); rebuild = `cmake --build runtime/<dir> --target projectm` inside WSL.
+- Linux regress: `PM_REGRESS_LINUX=1 PM_REGRESS_OUT=regress_out/linux sh tools/regress.sh` (inside WSL, from /mnt/g/Project M;
+  add PM_NO_GPU=1 for headless). Headless before the fixes: 10/12, all REX ok, P+ CSS misses = script flake.
+- FIXED this session (committed with this note): frames slower than a retrace starved interrupts (no retrace/alarms/AX ->
+  pads froze at CSS). sched::PollStarved at GXCopyDisp runs overdue interrupts + SelectThread(0). Normal speed: ~2 polls
+  per run (loads). Test knobs: PM_FRAME_DELAY_MS=<n>, PM_POLL_STARVED=0 (A/B), PM_PERF prints poll count + "[pad] read N".
+  vanilla_match script is scene-relative now (autopress runs until the first entry's scene); P+ CSS A taps held 4 reads.
+  Windows regress 12/12 (3 first-attempt misses while other runs competed for CPU).
+- NEXT (in order): 1) net_test (vanilla CSS, P+, REX) on Windows - scheduler change touches netplay paths (PollStarved is
+  off while rollback/menulock run). 2) Full Linux GPU regress with the WSLg window visible (hidden window may block
+  Present for seconds: PollStarved can't help there). 3) Linux launcher (WinHTTP updater, CreateProcess), pm_net/lobby
+  client (CreateProcess), packaging (AppImage/tarball), Linux setup flow (tools/nexus_build.py). 4) STATE.md trim.
+- PARKED: (a) MSAA 8x crash on GPUs without 8x (forge issue #2, workaround posted): probe sample count after device
+  create, fall back 8->4->1, write back settings.ini. (b) REX SFX mute mid-match (user: Link vs Phantom Ganon, all SFX
+  died ~3rd stock, music kept playing; no "[ax] voices full" line in their log). Asked user to rerun with
+  PM_AX_DROPLOG=1 PM_MIX_LOG=1 (set in cmd, then launcher.exe). Slot 70 in REX is a multi-fighter slot: PM_FORCE_SLOT
+  (now <player>=<slot>[:<costume>]) can't select Phantom Ganon; drive the real CSS instead.
+
 # Resume here (2026-11-14 pm)
 - 0.1.8 installed locally (not pushed). Rooms step 1 done (docs/design_online.md "Rooms"). Steam single-account
   test script: scratchpad room_steam_test.py (two pm_net --control on one account). Needs a 2nd account/PC: join,

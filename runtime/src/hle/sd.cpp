@@ -50,6 +50,12 @@ namespace
     }
 }
 
+#ifdef _WIN32
+#define PM_FSEEK64 _fseeki64
+#else
+#define PM_FSEEK64 fseeko
+#endif
+
 HLE(FAFopen)
 {
     fs::path p = HostPath(ctx.r3.u32);
@@ -118,7 +124,7 @@ HLE(FAFseek)
 {
     auto it = files.find(ctx.r3.u32);
     int origin = ctx.r5.s32 == 1 ? SEEK_CUR : ctx.r5.s32 == 2 ? SEEK_END : SEEK_SET;
-    ctx.r3.s64 = (it != files.end() && _fseeki64(it->second, ctx.r4.s32, origin) == 0) ? 0 : -1;
+    ctx.r3.s64 = (it != files.end() && PM_FSEEK64(it->second, ctx.r4.s32, origin) == 0) ? 0 : -1;
 }
 
 HLE(FAFread)

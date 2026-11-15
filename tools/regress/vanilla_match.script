@@ -1,1 +1,1 @@
-1100:SX0,1150:A,1200-1240:SY100,1270:A,1300-1344:SY-100+SX40,1380:A,1460:START,1520:START,1580:START
+scSelctCharacter#1@136:SX0,scSelctCharacter#1@186:A,scSelctCharacter#1@236-276:SY100,scSelctCharacter#1@306:A,scSelctCharacter#1@336-380:SY-100+SX40,scSelctCharacter#1@416:A,scSelctCharacter#1@496:START,scSelStage#1@57:START,scSelStage#1@117:START

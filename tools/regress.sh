@@ -36,7 +36,10 @@ run() # name build seconds expected [env...]
         # Fresh NAND per run (first boot, no save; the game's file cache nand/tmp copied for load timing).
         nand="$OUT/nand_$name"
         rm -rf "$nand" && mkdir -p "$nand" && { [ -d nand/tmp ] && cp -r nand/tmp "$nand/"; }
-        env PM_WATCHDOG="$secs" PM_NO_AUDIO=1 PM_NAND_DIR="$nand" PM_INPUT_SCRIPT="$script" "$@" "runtime/$build/projectm.exe" > "$log" 2>&1
+        exe="runtime/$build/projectm.exe"
+        # PM_REGRESS_LINUX=1 (run inside Linux/WSL): runtime/build_linux[_pplus|_rex]/projectm
+        [ -n "$PM_REGRESS_LINUX" ] && exe="runtime/$(echo "$build" | sed 's/^build/build_linux/')/projectm"
+        env PM_WATCHDOG="$secs" PM_NO_AUDIO=1 PM_NAND_DIR="$nand" PM_INPUT_SCRIPT="$script" "$@" "$exe" > "$log" 2>&1
         rc=$?
         last=$(grep -a '^\[pad\] scene' "$log" | tail -1)
         # "*** " = runtime fatal lines (main.cpp); the game itself prints bare "*****" banners.
