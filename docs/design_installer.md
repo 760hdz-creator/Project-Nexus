@@ -40,6 +40,9 @@ The launcher's **SET UP** button builds each game on the player's PC from their 
    updates from there) and GitLab: `tea release create --login forge --repo 8gramlabs/Project-Nexus --tag v<ver>
    --title v<ver> --note "<notes>" --asset dist/ProjectNexus-Setup-<ver>.exe` and `glab release create v<ver>
    dist/ProjectNexus-Setup-<ver>.exe`. Release notes show in the launcher's Updates panel.
+5. Linux (same version): rebuild runtime/build_linux launcher + pm_net and recomp/build_linux XenonRecomp in WSL,
+   `python -I tools/package.py --linux` -> `dist/ProjectNexus-Linux-<ver>.tar.gz`, and attach it to both releases
+   (second `--asset` for tea, second file for glab). The Linux launcher finds it by the `ProjectNexus-Linux` prefix.
 
 ## Verified
 - 2026-11-13: clean staged tree, embedded Python: WBFS -> extract -> hashes ok -> recompiler -> prelink ->

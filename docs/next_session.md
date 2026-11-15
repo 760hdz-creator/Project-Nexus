@@ -6,7 +6,13 @@
 - WSL user is now `dev` (passwordless sudo); `-u root` still works.
 - DONE too: P+ and REX set up from the tarball (.rar needs 7zip-rar), prelink case-insensitive order fix (REX
   STALE syringe on Linux). Test install with all 3 games: WSL ~/nexus-e2e/ProjectNexus (./ProjectNexus.sh).
-- NEXT: (1) look at the Linux launcher on screen (WSLg) and click SET UP / PLAY once. (3) Full Linux GPU regress with the window visible (old item 2).
+- RELEASE TRAP: VERSION still says 0.1.10 but the tree is past it (scheduler + Linux). On "push": bump VERSION,
+  rebuild BOTH artifacts (Setup exe + `package.py --linux`), attach ProjectNexus-Linux-<ver>.tar.gz to the GitLab and
+  forge releases too (docs/design_installer.md). Linux binaries need glibc >= 2.38 (README says so).
+- CROSS-OS NETPLAY RISK: Linux and Windows builds of one version share the lobby tag (game:v<ver>) but come from
+  other compilers/libm; untested together. Run a TCP net_test WSL <-> Windows, or make the tag OS-specific
+  (lobby_client.h MakeTag) before a Linux release.
+- NEXT: (1) look at the Linux launcher on screen (WSLg; zenity installed for the pickers) and click SET UP / PLAY once. (3) Full Linux GPU regress with the window visible (old item 2).
   (4) Windows net_test for the scheduler change (old item 1). (5) Steam online on a real Linux PC / Steam Deck.
   (6) In-game Online overlay on Linux, Add to Steam on Linux, AppImage. Nothing pushed/released: user says "push".
 

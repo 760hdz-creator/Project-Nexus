@@ -301,7 +301,8 @@ namespace
         if (std::string(v.buildDir) == PM_BUILD_DIR) // shared with the launcher, pm_net and their DLLs: only the game
         {
             rm(build / kExeName), rm(build / "projectm.pdb"), rm(build / "nexus_version.txt");
-            rm(build / "CMakeFiles" / "projectm.dir"), rm(build / "CMakeFiles" / "brawl_ppc.dir"), rm(build / "brawl_ppc.lib");
+            rm(build / "CMakeFiles" / "projectm.dir"), rm(build / "CMakeFiles" / "brawl_ppc.dir"), rm(build / "brawl_ppc.lib"),
+                rm(build / "libbrawl_ppc.a");
         }
         else
             rm(build);

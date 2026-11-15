@@ -90,7 +90,9 @@ Your saves (`nand/`) are kept on updates and on uninstall.
 
 ### Linux (preview)
 
-Tested on Ubuntu 24.04 (x86_64). Same files needed as above; the game is built on your PC the same way.
+Tested on Ubuntu 24.04 (x86_64). Needs glibc 2.38 or newer (Ubuntu 24.04+, Debian 13, Fedora 39+, current
+Arch; Ubuntu 22.04 and Debian 12 are too old). Same files needed as above; the game is built on your PC the
+same way. The file pickers in SET UP use your desktop's portal (GNOME/KDE have one) or `zenity`.
 
 1. Install the build tools (Ubuntu/Debian; other distros: the same tools under their names there):
    ```
