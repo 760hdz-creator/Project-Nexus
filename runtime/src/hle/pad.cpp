@@ -441,6 +441,9 @@ static void OnlineAutoNav(uint32_t s, bool busy)
 }
 
 namespace controls { bool Open(); }
+#if defined(PM_REX)
+void RexOnlineTile(const std::string& scene); // rex_online_tile.cpp
+#endif
 namespace settings_menu { bool Open(); }
 
 static void OnlineMenuPads(uint32_t s)
@@ -507,6 +510,9 @@ PPC_FUNC(sub_80215FC4)
     for (int port = 0; port < 4; port++)
         Fill(s + port * 12, port);
     OnlineMenuPads(s);
+#if defined(PM_REX)
+    RexOnlineTile(curScene); // Versus CODES tile drawn as ONLINE (rex_online_tile.cpp)
+#endif
     session::MenuPads(base, s); // shared character select: lockstep pads (net/session.cpp)
     session::OnPads(base, s, rollback::LiveFrame());
     rollback::RecordPads(base, s);

@@ -232,51 +232,14 @@ void Draw()
     }
     if (!g_open)
         return;
-    // Full-screen Online screen in the game's menu style: dark backdrop over the menu, header tab top left,
-    // content panel, hint strip at the bottom (like the mode descriptions under the menu tiles).
-    const float W = io.DisplaySize.x, H = io.DisplaySize.y, s = H / 720.f;
-    ImDrawList* bg = ImGui::GetBackgroundDrawList();
-    bg->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(W, H), IM_COL32(18, 22, 48, 245), IM_COL32(30, 18, 52, 245),
-                                IM_COL32(8, 10, 24, 250), IM_COL32(10, 8, 26, 250));
-    for (int i = 0; i < 6; i++) // slow diagonal light bands
-    {
-        const float x = std::fmod(float(ImGui::GetTime()) * 40 * s + i * 260 * s, W + 400 * s) - 200 * s;
-        bg->AddQuadFilled(ImVec2(x, 0), ImVec2(x + 90 * s, 0), ImVec2(x - 110 * s, H), ImVec2(x - 200 * s, H),
-                          IM_COL32(120, 140, 255, 10));
-    }
-    // Header tab: black slanted bar with the title, like the menus' SELECT MODE / VERSUS tab.
-    const ImVec2 t0(40 * s, 28 * s), t1(430 * s, 74 * s);
-    bg->AddQuadFilled(t0, ImVec2(t1.x, t0.y), ImVec2(t1.x - 22 * s, t1.y), ImVec2(t0.x, t1.y), IM_COL32(0, 0, 0, 230));
-    bg->AddCircleFilled(ImVec2(t0.x + 30 * s, (t0.y + t1.y) * 0.5f), 14 * s, IM_COL32(230, 60, 60, 255));
-    ImFont* font = ImGui::GetFont();
-    bg->AddText(font, 30 * s, ImVec2(t0.x + 60 * s, t0.y + 7 * s), IM_COL32(235, 235, 240, 255), "ONLINE");
-    bg->AddText(font, 18 * s, ImVec2(t0.x + 190 * s, t0.y + 14 * s), IM_COL32(150, 160, 190, 255), "Steam rooms, 1 vs 1");
-    // Hint strip.
-    const float stripY = H - 56 * s;
-    bg->AddRectFilled(ImVec2(0, stripY), ImVec2(W, stripY + 34 * s), IM_COL32(0, 0, 0, 200));
-    const char* hint = "D-pad / stick: move    A: select    B: back to the menu (your room stays open)";
-    const ImVec2 hs = font->CalcTextSizeA(20 * s, FLT_MAX, 0, hint);
-    bg->AddText(font, 20 * s, ImVec2((W - hs.x) * 0.5f, stripY + 7 * s), IM_COL32(225, 228, 238, 255), hint);
-
-    // Content panel.
-    ImGui::SetNextWindowPos(ImVec2(W * 0.5f, (t1.y + stripY) * 0.5f + 4 * s), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(W - 80 * s, 980 * s), stripY - t1.y - 36 * s), ImGuiCond_Always);
+    const float s = io.DisplaySize.y / 720.f;
+    ImGui::SetNextWindowSize(ImVec2(760 * s, 480 * s), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowFocus();
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14 * s);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(26 * s, 20 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8 * s);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14 * s, 8 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(12 * s, 10 * s));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.04f, 0.05f, 0.11f, 0.88f));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.55f, 0.6f, 0.9f, 0.35f));
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.16f, 0.18f, 0.9f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.92f, 0.25f, 0.25f, 1));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(1, 0.35f, 0.3f, 1));
-    ImGui::PushStyleColor(ImGuiCol_NavHighlight, ImVec4(1, 0.85f, 0.3f, 1));
-    if (ImGui::Begin("##online_screen", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
-                     ImGuiWindowFlags_NoMove))
+    bool keep = true;
+    if (ImGui::Begin("Online", &keep, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings))
     {
-        ImGui::SetWindowFontScale(1.6f * s);
+        ImGui::SetWindowFontScale(1.7f * s);
         if (g_armed)
         {
             ImGui::TextWrapped("%s", g_armedText.c_str());
@@ -288,18 +251,18 @@ void Draw()
 #ifdef _WIN32
             using S = net::LobbyClient;
             S& c = g_client;
+            ImGui::TextWrapped("1 vs 1 rollback netplay over Steam rooms (public, or private with a code). Both players need the same build. B or Esc closes.");
+            ImGui::Separator();
             if (c.state == S::Off)
             {
-                ImGui::TextWrapped("Play 1 vs 1 with rollback netcode. Host a public room, a private room with a code, or join "
-                                   "one. Both players need the same game and Project Nexus version.");
                 if (ImGui::Button("Connect to Steam"))
                     c.Start(Root() / "runtime" / "build" / "pm_net.exe", Root() / "logs" / "pm_net.log");
             }
             else if (c.state == S::Starting)
-                ImGui::TextUnformatted("Connecting to Steam...");
+                ImGui::TextUnformatted("Starting Steam...");
             else
             {
-                ImGui::TextDisabled("Signed in as %s", c.me.c_str());
+                ImGui::Text("Signed in as %s", c.me.c_str());
                 net::DrawRooms(c, s);
             }
             if (!c.message.empty())
@@ -314,9 +277,7 @@ void Draw()
         }
     }
     ImGui::End();
-    ImGui::PopStyleColor(6);
-    ImGui::PopStyleVar(5);
-    if (back || ImGui::IsKeyPressed(ImGuiKey_Escape))
-        g_open = false; // the room stays (reopen from the Online tile)
+    if (!keep || back || ImGui::IsKeyPressed(ImGuiKey_Escape))
+        g_open = false; // the lobby stays (reopen from the Online tile)
 }
 } // namespace online
