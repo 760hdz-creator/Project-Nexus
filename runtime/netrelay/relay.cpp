@@ -22,10 +22,26 @@
 // The relay is a byte pipe: TCP reads go out as reliable messages of at most 64 KB on channel 0 (ordered),
 // and arrive as writes to the game socket, so the game's {size, type, payload} frames pass unchanged and a
 // 10 MB start-sync message is split for free. Exits when the game socket closes.
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#else // POSIX sockets under the winsock names used below
+#include <arpa/inet.h>
+#include <csignal>
+#include <execinfo.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using SOCKET = int;
+using BOOL = int;
+constexpr int INVALID_SOCKET = -1;
+constexpr int TRUE = 1;
+#define SD_BOTH SHUT_RDWR
+inline int closesocket(int s) { return close(s); }
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
@@ -315,6 +331,7 @@ void Callbacks::OnSessionFailed(SteamNetworkingMessagesSessionFailed_t* f)
 
 bool SteamStart()
 {
+#ifdef _WIN32
     if (!LoadLibraryW(L"steam_api64.dll"))
     {
         Log("steam_api64.dll not found");
@@ -322,6 +339,10 @@ bool SteamStart()
     }
     SetEnvironmentVariableW(L"SteamAppId", L"480");
     SetEnvironmentVariableW(L"SteamGameId", L"480");
+#else // libsteam_api.so is linked (rpath $ORIGIN, copied next to pm_net)
+    setenv("SteamAppId", "480", 1);
+    setenv("SteamGameId", "480", 1);
+#endif
     SteamErrMsg err{};
     if (SteamAPI_InitEx(&err) != k_ESteamAPIInitResult_OK)
     {
@@ -895,6 +916,15 @@ int Control(uint16_t port)
 } // namespace
 
 // Crash: log the faulting stack to stderr (logs/pm_net.log) with symbols from pm_net.pdb, then exit.
+#ifndef _WIN32
+void CrashSignal(int sig)
+{
+    std::fprintf(stderr, "[pm_net] CRASH signal %d\n", sig);
+    void* frames[32];
+    backtrace_symbols_fd(frames, backtrace(frames, 32), 2);
+    _exit(3);
+}
+#else
 #include <dbghelp.h>
 #pragma comment(lib, "dbghelp.lib")
 LONG WINAPI CrashLog(EXCEPTION_POINTERS* e)
@@ -928,12 +958,19 @@ LONG WINAPI CrashLog(EXCEPTION_POINTERS* e)
     std::fflush(stderr);
     return EXCEPTION_EXECUTE_HANDLER;
 }
+#endif
 
 int main(int argc, char** argv)
 {
+#ifdef _WIN32
     SetUnhandledExceptionFilter(CrashLog);
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
+#else
+    std::signal(SIGPIPE, SIG_IGN); // a closed peer/game socket: send fails instead of killing us
+    for (int s : { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT })
+        std::signal(s, CrashSignal);
+#endif
     int gameListen = 0, gameConnect = 0, peerListen = 0, peerConnect = 0, control = 0;
     unsigned long long steamPeer = 0;
     bool steamAny = false;

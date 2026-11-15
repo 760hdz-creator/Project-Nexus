@@ -9,10 +9,8 @@
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
 #include "icon_rgba.h"
-#ifdef _WIN32
-#include "../src/net/lobby_client.h" // winsock2.h: before updater.h's windows.h
+#include "../src/net/lobby_client.h" // Windows: winsock2.h before updater.h's windows.h
 #include "../src/net/room_ui.h"
-#endif
 #include "../src/gpu/gfx_settings.h"
 #include "updater.h"
 
@@ -886,7 +884,6 @@ namespace
     }
 
 
-#ifdef _WIN32
     // Online panel (docs/design_online.md): the same Steam lobbies as the game's in-game Online menu (shared
     // client net/lobby_client.h; Steam runs in pm_net.exe). Here it works for every version (the in-game Wi-Fi
     // hook is vanilla only so far); on GO the game starts with PM_NET=host|join and shows the armed badge.
@@ -920,7 +917,7 @@ namespace
         {
             ImGui::TextWrapped("1 vs 1 rollback netplay over Steam rooms (public, or private with a code and invites). The Steam client must be running.");
             if (ImGui::Button("Connect to Steam"))
-                online.Start(root / "runtime" / "build" / "pm_net.exe", root / "logs" / "pm_net.log");
+                online.Start(root / "runtime" / PM_BUILD_DIR / net::kPmNetName, root / "logs" / "pm_net.log");
         }
         else if (online.state == S::Starting)
             ImGui::TextUnformatted("Starting Steam...");
@@ -956,7 +953,6 @@ namespace
         }
         ImGui::End();
     }
-#endif
 
     // ---- Look --------------------------------------------------------------------------------
     // Accent per version (card bar, glow, Play button).
@@ -1324,10 +1320,8 @@ int main(int argc, char** argv)
         y += fonts.body->FontSize + 30 * scale;
 
         bool launchNow = false;
-#ifdef _WIN32
         online.Poll();
         DrawOnline(onlineOpen, scale);
-#endif
         DrawUpdates(updatesOpen, scale, gameProcess != nullptr || setup.step == 3, quitForUpdate, status, statusError);
         bool openControls = false;
         DrawSettings(settingsOpen, scale, Missing(kVersions[settings.selected]).empty() && !gameProcess, openControls,
@@ -1339,7 +1333,6 @@ int main(int argc, char** argv)
         }
         if (quitForUpdate)
             running = false;
-#ifdef _WIN32
         // pm_net says GO: start that version as host or joiner (pm_net relays port 28100 over Steam).
         if (!online.goRole.empty())
         {
@@ -1349,7 +1342,6 @@ int main(int argc, char** argv)
             launchNow = true;
             online.goRole.clear();
         }
-#endif
         const float cardH = 104 * scale, radius = 12 * scale;
         for (int i = 0; i < kCount; i++)
         {
@@ -1437,11 +1429,9 @@ int main(int argc, char** argv)
         ImGui::PushFont(fonts.body);
         ImGui::SetCursorScreenPos(ImVec2(px0, barY + 16 * scale));
         ImGui::Checkbox("Fullscreen", &settings.fullscreen);
-#ifdef _WIN32
         ImGui::SameLine(0, 24 * scale);
         if (ImGui::Button("Online..."))
             onlineOpen = true;
-#endif
         ImGui::SameLine(0, 16 * scale);
         {
             const bool avail = updater.state == upd::Updater::Available;
@@ -1541,10 +1531,8 @@ int main(int argc, char** argv)
                     (ready ? launchNow : setUpNow) = true;
                 else if (btn == SDL_GAMEPAD_BUTTON_WEST)
                     settingsOpen = true, LoadMixer();
-#ifdef _WIN32
                 else if (btn == SDL_GAMEPAD_BUTTON_NORTH)
                     onlineOpen = true;
-#endif
                 else if (btn == SDL_GAMEPAD_BUTTON_BACK)
                     updatesOpen = true;
             }

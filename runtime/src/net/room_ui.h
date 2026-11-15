@@ -3,7 +3,6 @@
 //   Not in a room: host (public or private), join with a code, public room list.
 //   In a room: code (private), players P1-P4 (P3/P4 later), spectators, kick (host), invite friends, start / leave.
 #pragma once
-#ifdef _WIN32
 #include "imgui.h"
 #include "lobby_client.h"
 #include <cctype>
@@ -174,4 +173,3 @@ inline void DrawRooms(LobbyClient& c, float s)
         c.Leave();
 }
 } // namespace net
-#endif

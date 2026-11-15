@@ -4,7 +4,7 @@
 // ephemeral 127.0.0.1 port, starts `pm_net --control <port>` and talks to it in text lines. On "GO" the
 // caller starts (or arms) the session as host or joiner on port 28100, or as a spectator (port 28110); pm_net
 // relays it over Steam.
-// Windows only for now (process start); the rest is plain sockets.
+// Windows and Linux (fork/exec + POSIX sockets under the winsock names).
 #pragma once
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -15,6 +15,17 @@
 #endif
 #include <winsock2.h>
 #include <windows.h>
+#pragma comment(lib, "ws2_32.lib")
+#else
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#endif
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -24,15 +35,34 @@
 #include <fstream>
 #include <string>
 #include <vector>
-#pragma comment(lib, "ws2_32.lib")
 
 namespace net
 {
+#ifdef _WIN32
+using LcSocket = SOCKET;
+constexpr LcSocket kLcNoSocket = INVALID_SOCKET;
+inline void LcClose(LcSocket s) { closesocket(s); }
+inline void LcNonBlocking(LcSocket s) { u_long nb = 1; ioctlsocket(s, FIONBIO, &nb); }
+inline bool LcWouldBlock() { return WSAGetLastError() == WSAEWOULDBLOCK; }
+constexpr const char* kPmNetName = "pm_net.exe";
+#else
+using LcSocket = int;
+constexpr LcSocket kLcNoSocket = -1;
+inline void LcClose(LcSocket s) { close(s); }
+inline void LcNonBlocking(LcSocket s) { fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK); }
+inline bool LcWouldBlock() { return errno == EWOULDBLOCK || errno == EAGAIN; }
+constexpr const char* kPmNetName = "pm_net";
+#endif
+
 struct LobbyClient
 {
     enum State { Off, Starting, Ready, Hosting, Joined } state = Off;
-    SOCKET listener = INVALID_SOCKET, ctl = INVALID_SOCKET;
+    LcSocket listener = kLcNoSocket, ctl = kLcNoSocket;
+#ifdef _WIN32
     HANDLE proc = nullptr;
+#else
+    pid_t proc = -1;
+#endif
     std::string in, me, message, peerName;
     bool messageError = false, listing = false, watching = false;
     int watchers = 0; // hosting: members watching
@@ -92,22 +122,41 @@ struct LobbyClient
 
     void Start(const std::filesystem::path& pmNet, const std::filesystem::path& log)
     {
+#ifdef _WIN32
         WSADATA wsa;
         WSAStartup(MAKEWORD(2, 2), &wsa);
+        int len = sizeof(sockaddr_in);
+#else
+        socklen_t len = sizeof(sockaddr_in);
+#endif
         listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        int len = sizeof(a);
         if (bind(listener, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(listener, 1) != 0 ||
             getsockname(listener, reinterpret_cast<sockaddr*>(&a), &len) != 0)
             return Fail("Could not open a local port for Steam.");
-        u_long nb = 1;
-        ioctlsocket(listener, FIONBIO, &nb);
+        LcNonBlocking(listener);
         if (!std::filesystem::exists(pmNet))
-            return Fail("pm_net.exe is not built (tools\\build_runtime.bat --target pm_net).");
+            return Fail(std::string(kPmNetName) + " is not built (cmake --build <build dir> --target pm_net).");
         std::error_code ec;
         std::filesystem::create_directories(log.parent_path(), ec);
+#ifndef _WIN32
+        const std::string exe = pmNet.string(), port = std::to_string(ntohs(a.sin_port)), logPath = log.string(),
+                          dir = pmNet.parent_path().string();
+        proc = fork();
+        if (proc == 0)
+        {
+            int fd = open(logPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0)
+                dup2(fd, 1), dup2(fd, 2), close(fd);
+            if (chdir(dir.c_str()) == 0)
+                execl(exe.c_str(), exe.c_str(), "--control", port.c_str(), (char*)nullptr);
+            _exit(127);
+        }
+        if (proc < 0)
+            return Fail("Could not start pm_net.");
+#else
         SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
         HANDLE out = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         STARTUPINFOW si{ sizeof(si) };
@@ -123,6 +172,7 @@ struct LobbyClient
             return Fail("Could not start pm_net.exe.");
         CloseHandle(pi.hThread);
         proc = pi.hProcess;
+#endif
         state = Starting;
         message = "Starting Steam...";
         messageError = false;
@@ -131,14 +181,20 @@ struct LobbyClient
     // Closes the control link: pm_net leaves the lobby and exits (or keeps relaying a session it started).
     void Stop()
     {
-        if (ctl != INVALID_SOCKET)
-            closesocket(ctl);
-        if (listener != INVALID_SOCKET)
-            closesocket(listener);
-        ctl = listener = INVALID_SOCKET;
+        if (ctl != kLcNoSocket)
+            LcClose(ctl);
+        if (listener != kLcNoSocket)
+            LcClose(listener);
+        ctl = listener = kLcNoSocket;
+#ifdef _WIN32
         if (proc)
             CloseHandle(proc);
         proc = nullptr;
+#else
+        if (proc > 0) // pm_net may keep relaying a started session: reap it whenever it exits
+            std::thread([p = proc] { int st; waitpid(p, &st, 0); }).detach();
+        proc = -1;
+#endif
         state = Off;
         lobbies.clear();
         peerName.clear();
@@ -153,10 +209,14 @@ struct LobbyClient
 
     void Send(const std::string& line)
     {
-        if (ctl == INVALID_SOCKET)
+        if (ctl == kLcNoSocket)
             return;
         const std::string s = line + "\n";
+#ifdef MSG_NOSIGNAL
+        send(ctl, s.data(), int(s.size()), MSG_NOSIGNAL);
+#else
         send(ctl, s.data(), int(s.size()), 0);
+#endif
     }
 
     void Host(bool priv = false) { Send("HOST " + tag + (priv ? " priv" : " pub")); }
@@ -251,23 +311,30 @@ struct LobbyClient
     {
         if (state == Off)
             return;
-        if (ctl == INVALID_SOCKET)
+        if (ctl == kLcNoSocket)
         {
             ctl = accept(listener, nullptr, nullptr);
-            if (ctl == INVALID_SOCKET)
+            if (ctl == kLcNoSocket)
             {
-                if (proc && WaitForSingleObject(proc, 0) == WAIT_OBJECT_0)
+#ifdef _WIN32
+                const bool exited = proc && WaitForSingleObject(proc, 0) == WAIT_OBJECT_0;
+#else
+                int st = 0;
+                const bool exited = proc > 0 && waitpid(proc, &st, WNOHANG) == proc;
+                if (exited)
+                    proc = -1;
+#endif
+                if (exited)
                     Fail("Steam is not available (is the Steam client running?). Details: logs/pm_net.log");
                 return;
             }
-            u_long nb = 1;
-            ioctlsocket(ctl, FIONBIO, &nb);
+            LcNonBlocking(ctl);
         }
         char buf[4096];
         for (;;)
         {
-            const int k = recv(ctl, buf, sizeof(buf), 0);
-            if (k == 0 || (k < 0 && WSAGetLastError() != WSAEWOULDBLOCK))
+            const int k = int(recv(ctl, buf, sizeof(buf), 0));
+            if (k == 0 || (k < 0 && !LcWouldBlock()))
             {
                 const bool went = !goRole.empty();
                 const std::string error = messageError ? message : std::string(); // pm_net's last ERROR
@@ -286,4 +353,3 @@ struct LobbyClient
     }
 };
 } // namespace net
-#endif

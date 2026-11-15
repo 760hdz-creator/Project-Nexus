@@ -3,11 +3,16 @@ third-party bits. Nothing from the disc, the mods, or anything built from them m
 
 Usage: python -I tools/package.py [--out dist/ProjectNexus]
 Then: iscc installer/nexus.iss  (Inno Setup 6) -> dist/ProjectNexus-Setup-<ver>.exe
+
+Linux: python -I tools/package.py --linux  (from Windows or WSL, after sh tools/build_linux.sh and the launcher
++ recompiler builds in runtime/build_linux, recomp/build_linux) -> dist/ProjectNexus-Linux-<ver>.tar.gz.
+No wit/7-Zip/Python inside: the setup uses the distro packages (tools/nexus_build.py APT_PACKAGES).
 """
 import fnmatch
 import shutil
 import subprocess
 import sys
+import tarfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -34,9 +39,8 @@ def copy(src, dst):
     shutil.copy2(src, dst)
 
 
-def main():
-    a = sys.argv[1:]
-    out = ROOT / (a[a.index("--out") + 1] if "--out" in a else "dist/ProjectNexus")
+def stage_common(out):
+    """Tracked files + hook records + decomp config: the same on Windows and Linux. Returns the file count."""
     shutil.rmtree(out, ignore_errors=True)
     n = 0
     tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True, check=True).stdout
@@ -53,6 +57,71 @@ def main():
     dc = ROOT / "external" / "brawl-decomp"
     shutil.copytree(dc / "config" / "RSBE01_02", out / "external/brawl-decomp/config/RSBE01_02")
     copy(dc / "LICENSE", out / "external/brawl-decomp/LICENSE")
+    return n
+
+
+def check_forbidden(out, extra=()):
+    bad = [p for p in out.rglob("*") if p.is_file() and any(
+        fnmatch.fnmatch(p.relative_to(out).as_posix(), f) or fnmatch.fnmatch(p.name.lower(), f) for f in [*FORBIDDEN, *extra])]
+    if bad:
+        sys.exit("FORBIDDEN files staged:\n  " + "\n  ".join(str(p.relative_to(out)) for p in bad[:20]))
+
+
+# Linux: prebuilt launcher + recompiler (the player's PC builds only projectm).
+PREBUILT_LINUX = ["runtime/build_linux/launcher", "runtime/build_linux/pm_net", "runtime/build_linux/libsteam_api.so",
+                  "recomp/build_linux/XenonRecomp/XenonRecomp"]
+LINUX_START = """#!/bin/sh
+# Project Nexus launcher (Linux). Needs: clang cmake ninja-build g++ python3 wit 7zip (see README).
+cd "$(dirname "$(readlink -f "$0")")" && exec ./runtime/build_linux/launcher "$@"
+"""
+
+
+def package_linux(out):
+    n = stage_common(out)
+    # Aurora (MIT) prebuilt for Linux: headers, static libs (Dawn, SDL3, imgui, ...), SDL3 + imgui headers, licenses.
+    shutil.copytree(AURORA / "include", out / "external/aurora/include")
+    for f in (p for p in AURORA.glob("LICENSE*") if p.is_file()):
+        copy(f, out / "external/aurora" / f.name)
+    b = AURORA / "build_linux"
+    for lib in b.rglob("*.a"):
+        r = lib.relative_to(b).as_posix()
+        if "CMakeFiles" not in r and not any(s in r for s in AURORA_LIB_SKIP):
+            copy(lib, out / "external/aurora/build_linux" / r)
+    shutil.copytree(b / "_deps/sdl-src/include", out / "external/aurora/build_linux/_deps/sdl-src/include")
+    for h in (b / "_deps/imgui-src").glob("*.h"):
+        copy(h, out / "external/aurora/build_linux/_deps/imgui-src" / h.name)
+    for lic in (p for p in b.glob("_deps/*-src/LICENSE*") if p.is_file()):
+        copy(lic, out / "licenses" / f"{lic.parent.name.removesuffix('-src')}-{lic.name}")
+    for p in PREBUILT_LINUX:
+        copy(ROOT / p, out / p)
+    (out / "recomp/build_linux/PREBUILT").write_text("XenonRecomp ships prebuilt (tools/nexus_build.py does not rebuild it)\n")
+    (out / "ProjectNexus.sh").write_text(LINUX_START, newline="\n")
+    check_forbidden(out, ["projectm"])
+    # tar.gz with Unix modes (works from Windows too): executables 755, the rest 644; top folder ProjectNexus/.
+    ver = (ROOT / "VERSION").read_text().strip() if (ROOT / "VERSION").exists() else "dev"
+    tgz = out.parent / f"ProjectNexus-Linux-{ver}.tar.gz"
+    exe = {*PREBUILT_LINUX, "ProjectNexus.sh"}
+
+    def mode(ti):
+        rel = ti.name.split("/", 1)[1] if "/" in ti.name else ""
+        ti.uid = ti.gid = 0
+        ti.uname = ti.gname = ""
+        if ti.isdir():
+            ti.mode = 0o755
+        else:
+            ti.mode = 0o755 if rel in exe or rel.endswith((".sh", ".py")) else 0o644
+        return ti
+    with tarfile.open(tgz, "w:gz", compresslevel=6) as t:
+        t.add(out, arcname="ProjectNexus", filter=mode)
+    print(f"staged {n} tracked files + Aurora -> {tgz} ({tgz.stat().st_size / 2**20:.0f} MB)")
+
+
+def main():
+    a = sys.argv[1:]
+    if "--linux" in a:
+        return package_linux(ROOT / (a[a.index("--out") + 1] if "--out" in a else "dist/ProjectNexus-linux"))
+    out = ROOT / (a[a.index("--out") + 1] if "--out" in a else "dist/ProjectNexus")
+    n = stage_common(out)
     # wit (GPLv2, Wiimms ISO Tools): binary + cygwin DLLs; source at https://wit.wiimm.de/
     wit = ROOT / "external" / "wit" / "wit-v3.05a-r8638-cygwin64"
     shutil.copytree(wit, out / "external/wit/wit-v3.05a-r8638-cygwin64")
@@ -99,10 +168,7 @@ def main():
     pth = next((out / "python").glob("python*._pth"))
     pth.write_text(pth.read_text() + "../tools\n")
     # Safety net.
-    bad = [p for p in out.rglob("*") if p.is_file() and any(
-        fnmatch.fnmatch(p.relative_to(out).as_posix(), f) or fnmatch.fnmatch(p.name.lower(), f) for f in FORBIDDEN)]
-    if bad:
-        sys.exit("FORBIDDEN files staged:\n  " + "\n  ".join(str(p.relative_to(out)) for p in bad[:20]))
+    check_forbidden(out)
     size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     print(f"staged {n} tracked files + third party -> {out} ({size / 2**20:.0f} MB)")
 

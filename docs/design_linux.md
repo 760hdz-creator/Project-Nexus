@@ -22,11 +22,31 @@ final check). Android/ARM64 later: keep host code free of x86-only paths (genera
   runtime/build_linux[_pplus|_rex]; generated*/ shared with Windows. Static libs linked in one --start-group.
 
 ## Not ported yet
-- Launcher (WinHTTP updater, process start, Add to Steam), pm_net relay + lobby client (CreateProcess):
-  online works only via PM_NET env (direct TCP) on Linux.
-- XInput fallback (SDL3 pads cover Linux). Installer/packaging (AppImage or tarball).
+- Add to Steam (Linux shortcuts.vdf path differs).
+- In-game Online overlay (net/online_overlay.cpp) still Windows only; the launcher's Online panel works on Linux.
+- Online over Steam on Linux: built (pm_net + libsteam_api.so, lobby_client fork/exec) but NOT tested with a
+  running Steam client yet (WSL has none). Needs a real Linux PC / Steam Deck.
+- XInput fallback (SDL3 pads cover Linux). AppImage (tarball for now; AppImage needs FUSE, awkward under WSL).
+
+## Player setup flow (2026-11-15)
+- Release = `dist/ProjectNexus-Linux-<ver>.tar.gz` (`python -I tools/package.py --linux`, works from Windows):
+  tracked files + decomp config + Aurora build_linux static libs/headers + prebuilt `runtime/build_linux/launcher`
+  and `recomp/build_linux/XenonRecomp/XenonRecomp` (+ PREBUILT marker) + `ProjectNexus.sh`. ~62 MB. Same
+  FORBIDDEN safety net as Windows (+ `projectm`). All binaries static except libc/libstdc++/libz.
+- Player needs distro packages only: `clang g++ cmake ninja-build python3 wit 7zip` (nexus_build.py APT_PACKAGES,
+  printed on failure; set up never runs sudo). No bundled wit/7-Zip/Python on Linux.
+- tools/nexus_build.py: Linux branch (build_linux* dirs, recomp/build_linux, system wit/7z, clang).
+- Verified: Linux XenonRecomp output = Windows output (365/366 identical, ppc_context.h CRLF only); Ubuntu wit
+  3.01a extract = Windows wit 3.05a extract (main.dol, boot.bin, 5314 files).
+- Player-style test 2026-11-15: tarball unpacked in ~/nexus-e2e, `nexus_build.py --game brawl --wbfs ...` OK in
+  3 min (32 cores, 7 jobs), then regress vanilla_match headless OK (CSS -> stage -> scMelee).
+- Launcher on Linux: fork/exec (log redirect, cwd, nice 10 for set up), waitpid polling, Noto/DejaVu fonts,
+  graphics API list auto/vulkan, Collect logs = tar.gz on ~/Desktop, updater checks via curl and opens the
+  release page (asset prefix ProjectNexus-Linux, .tar.gz).
+
 ## Status (2026-11-15, WSL2 Ubuntu 24.04, clang 18, cmake 3.28)
 - Aurora + runtime build clean (only link fix: system zlib). test_broadway passes.
 - Headless (PM_NO_GPU) vanilla boot -> scSelctCharacter with PM_AUTOPRESS; watchdog exit 4 OK.
 - WSLg window renders title/menus/CSS (~45 fps incl. boot; Dawn skips llvmpipe, picks the WSLg GPU adapter).
-- WSL: run as root (`wsl -d Ubuntu-24.04 -u root`), no Linux user created. Builds on /mnt/g are slow (9p).
+- WSL: default user `dev` (passwordless sudo; `-u root` still works). Builds on /mnt/g are slow (9p); the
+  player-style test unpacks the tarball into ~/nexus-e2e (ext4).

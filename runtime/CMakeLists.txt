@@ -108,7 +108,20 @@ if(NOT WIN32)
     target_link_libraries(launcher PRIVATE "${AURORA_BUILD}/extern/libimgui_backends.a" "${AURORA_BUILD}/extern/libimgui.a"
         "${AURORA_BUILD}/_deps/sdl-build/libSDL3.a" "${AURORA_BUILD}/_deps/freetype-build/libfreetype.a"
         "${AURORA_BUILD}/_deps/png-build/libpng16.a" z dl m pthread)
-    return() # pm_net, aurora_quad: Windows only for now (docs/design_linux.md)
+    # pm_net (Linux): libsteam_api.so linked, rpath $ORIGIN, copied next to pm_net; TCP-only without the SDK.
+    add_executable(pm_net netrelay/relay.cpp)
+    target_link_libraries(pm_net PRIVATE pthread)
+    target_link_options(pm_net PRIVATE -rdynamic) # crash backtraces with names
+    set(PM_STEAM_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../external/steamworks" CACHE PATH "Steamworks SDK (public/, redistributable_bin/)")
+    if(EXISTS "${PM_STEAM_SDK}/public/steam/steam_api.h")
+        target_compile_definitions(pm_net PRIVATE PM_HAVE_STEAM)
+        target_include_directories(pm_net PRIVATE "${PM_STEAM_SDK}/public")
+        target_link_libraries(pm_net PRIVATE "${PM_STEAM_SDK}/redistributable_bin/linux64/libsteam_api.so")
+        set_target_properties(pm_net PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+        add_custom_command(TARGET pm_net POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${PM_STEAM_SDK}/redistributable_bin/linux64/libsteam_api.so" "$<TARGET_FILE_DIR:pm_net>")
+    endif()
+    return() # aurora_quad: Windows only (docs/design_linux.md)
 endif()
 file(GLOB_RECURSE AURORA_LIBS "${AURORA_BUILD}/*.lib")
 list(FILTER AURORA_LIBS EXCLUDE REGEX "glfw3|SDL3_test|aurora_main|imgui-src/examples")

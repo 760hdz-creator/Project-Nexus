@@ -1,4 +1,15 @@
-# Resume here (2026-11-15 evening): LINUX PORT
+# Resume here (2026-11-15 night): LINUX PORT, player flow done
+- DONE: Linux setup flow (nexus_build.py Linux branch, distro wit/7zip), Linux launcher, pm_net + lobby client
+  ported, package `python -I tools/package.py --linux` -> dist/ProjectNexus-Linux-<ver>.tar.gz (63 MB), README
+  "Linux (preview)". Player-style test: tarball in ~/nexus-e2e -> SET UP vanilla in 3 min -> regress vanilla_match
+  ok headless. Windows launcher/pm_net/projectm still build. Details: docs/design_linux.md "Player setup flow".
+- WSL user is now `dev` (passwordless sudo); `-u root` still works.
+- NEXT: (1) look at the Linux launcher on screen (WSLg) and click SET UP / PLAY once. (2) P+ and REX setup from
+  the tarball (mod unpack with 7zip on Linux). (3) Full Linux GPU regress with the window visible (old item 2).
+  (4) Windows net_test for the scheduler change (old item 1). (5) Steam online on a real Linux PC / Steam Deck.
+  (6) In-game Online overlay on Linux, Add to Steam on Linux, AppImage. Nothing pushed/released: user says "push".
+
+# Earlier (2026-11-15 evening): LINUX PORT
 - Linux layer committed (0311dbb..): ucontext fibers, memfd memory map, POSIX crash/watchdog (host_diag_*), Linux CMake,
   tools/build_linux.sh. WSL2 Ubuntu 24.04 installed; run as root: `wsl -d Ubuntu-24.04 -u root`. All 3 builds compile
   (runtime/build_linux[_pplus|_rex]); rebuild = `cmake --build runtime/<dir> --target projectm` inside WSL.

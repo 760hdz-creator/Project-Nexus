@@ -88,6 +88,21 @@ When a new version comes out, the launcher shows **Update available!**. It downl
 update, and a game built by an older version shows **UPDATE GAME**, which only recompiles what changed.
 Your saves (`nand/`) are kept on updates and on uninstall.
 
+### Linux (preview)
+
+Tested on Ubuntu 24.04 (x86_64). Same files needed as above; the game is built on your PC the same way.
+
+1. Install the build tools (Ubuntu/Debian; other distros: the same tools under their names there):
+   ```
+   sudo apt-get install clang g++ cmake ninja-build python3 wit 7zip
+   ```
+2. Download `ProjectNexus-Linux-<version>.tar.gz` from the release page and unpack it where you want it:
+   `tar xzf ProjectNexus-Linux-<version>.tar.gz`
+3. Start `ProjectNexus/ProjectNexus.sh`, then SET UP and PLAY as on Windows.
+
+Updates: the launcher tells you when a new version is out and opens the download page; unpack the new
+tarball over the old folder (your builds and saves stay). Online over Steam is built but not tested on Linux yet.
+
 ## The launcher
 
 ![Project Nexus launcher](docs/screenshots/launcher.png)

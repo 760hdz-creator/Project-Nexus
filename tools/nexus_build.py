@@ -36,7 +36,7 @@ ARCHIVES = (".zip", ".rar", ".7z")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # never flash a console window
 PY = [sys.executable, "-I"]
 # Linux build packages (Ubuntu/Debian names; same list as tools/build_linux.sh deps minus the Aurora-only ones).
-APT_PACKAGES = "clang lld cmake ninja-build pkg-config python3 wit 7zip"
+APT_PACKAGES = "clang g++ cmake ninja-build python3 wit 7zip"  # g++: libstdc++ headers for clang
 TOOLS_HINT = ("Run the Project Nexus setup again with 'Install the build tools' checked. "
               "If that failed, see %TEMP%\\ProjectNexus_toolchain.log." if IS_WIN else
               f"Install the build tools: sudo apt-get install {APT_PACKAGES} (Fedora/Arch: the same tools by "
