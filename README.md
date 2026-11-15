@@ -61,15 +61,54 @@ Your saves (`nand/`) are kept on updates and on uninstall.
 
 - **Game cards:** Brawl, Project+, REX, each with its state (READY, NOT SET UP, SETTING UP). The big button is
   SET UP, PLAY or UPDATE GAME.
+- **Fullscreen:** start the game fullscreen.
 - **Online...:** Steam rooms for online play (see below).
-- **Updates...:** checks the release page for a newer version and shows the release notes.
-- **Settings...:** volume (master, music, sound effects and voices), window resolution, fullscreen, VSync,
-  anti-aliasing (MSAA), anisotropic filtering, graphics API (automatic, Direct3D 12, Direct3D 11, Vulkan),
-  **Controls** (remap each port, GameCube adapter, keyboard), **Add to Steam** (a non-Steam game shortcut that
-  starts the selected game), and deleting a game's build (frees 1-2 GB; your saves and settings stay, SET UP
-  builds it again).
-- **Collect logs:** zips the logs to your Desktop (`ProjectNexus-logs.zip`) for bug reports.
-- The launcher works with a controller too (GameCube adapter or any gamepad).
+- **Updates...:** checks the release page for a newer version and shows the release notes. It turns green
+  (**Update available!**) when there is one: click it to download and install the update.
+- **Settings...:** see below.
+- **Collect logs:** see below.
+- The whole launcher works with a controller (see below).
+
+### Controller support
+
+You can use the launcher from the couch: everything works with a controller as well as a mouse and keyboard.
+Any gamepad works (Xbox, PlayStation, Switch Pro, generic) as well as the official GameCube adapter. Buttons
+follow the labels printed on your controller.
+
+| Button | Action |
+|---|---|
+| D-pad / left stick up/down | Choose the game (Brawl, Project+, REX) |
+| **A** or **Start** | PLAY (or SET UP if the game is not built yet) |
+| **X** | Open Settings |
+| **Y** | Open Online |
+| **Back / Select** | Open Updates |
+| **B** | Close the open panel |
+| In a panel: D-pad / stick and **A** | Move between the options and press them |
+
+The launcher reads the controller only while its window has focus and no game is running (the game then owns
+the controller).
+
+### Settings button
+
+| Section | What it does |
+|---|---|
+| **Volume** | Master, Music, and Sound effects and voices sliders (0-100%), plus Reset to 100%. Applies the next time a game starts; works in all three games and online (only your own speakers change). |
+| **Graphics** | Window resolution, Anti-aliasing (MSAA), Anisotropic filtering, Graphics API (Automatic, Direct3D 12, Vulkan, Direct3D 11) and VSync. In a game, F10 or L3+R3 opens the same settings. |
+| **Controls** | Rebind buttons, sticks and triggers for players 1-4 (keyboard or any controller, GameCube adapter included). "Open controls" starts the selected game with its controls window open (the game must be set up first). |
+| **Steam** | **Add to Steam** adds Project Nexus to your Steam library (Big Picture, Steam Deck-style controller setup, launching from Steam). Steam closes and reopens if it is running. |
+| **Remove a game** | Deletes a game's build from this PC (about 1-2 GB). Your saves and settings stay; SET UP builds it again. |
+
+### Collect logs button (bug reports)
+
+Click **Collect logs** when something goes wrong (a crash, a failed SET UP, an online desync). It puts
+**`ProjectNexus-logs.zip`** on your Desktop and opens its folder. The zip holds:
+
+- the `logs/` folder: the game logs, online logs and the SET UP build logs (`setup_<game>.log`);
+- the build tools install log (`ProjectNexus_toolchain.log`);
+- the installed version (`VERSION`).
+
+Very large logs are cut to their last part. Send the zip with your bug report. Note: logs contain local paths,
+which can include your Windows user name.
 
 In game: **F10** (or L3+R3) opens the settings, **F1** the controls, **F2** the online ping/rollback readout.
 
