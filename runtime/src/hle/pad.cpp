@@ -447,15 +447,22 @@ static void OnlineMenuPads(uint32_t s)
 {
     static bool prevA = false;
     const bool a = (mem::Read16(s) & PAD_A) != 0;
-#if defined(PM_PPLUS)
+#if defined(PM_REX) // checked first: REX builds also define PM_PPLUS
+    // REX: no online tile; the Versus submenu's CODES tile opens Online instead of the code menu (user ask
+    // 2026-11-14; the code menu crashed in gfPadReadThread anyway). Versus submenu cursor 81531020: 6 FIGHT,
+    // 9 ROTATION, 8 CODES, 11 NAMES, and 8153105C reads 7 there (RAM dumps + PM_MENU_LOG 2026-11-14).
+    const bool onWifi = mem::Read32(0x81531020) == 8 && mem::Read32(0x8153105C) == 7;
+#elif defined(PM_PPLUS)
     // P+ top menu: 0 Versus, 1 Solo, 2 Play Online, 3 Vault, 4 Options, 5 Data; cursor 81531020, the word at
-    // 8153105C holds cursor + 1 (RAM diffs, 2026-11-12). REX uses the same words but has no online tile.
+    // 8153105C holds cursor + 1 (RAM diffs, 2026-11-12).
     const bool onWifi = mem::Read32(0x81531020) == 2 && mem::Read32(0x8153105C) == 3;
-#elif !defined(PM_REX)
-    const bool onWifi = mem::Read32(0x815313A0) == 2 && mem::Read32(0x815250C0) == 2;
 #else
-    const bool onWifi = false; // REX: no online tile; the launcher's Online panel arms the session
+    const bool onWifi = mem::Read32(0x815313A0) == 2 && mem::Read32(0x815250C0) == 2;
 #endif
+    static const bool menuLog = std::getenv("PM_MENU_LOG") != nullptr; // top-menu words on each A press
+    if (menuLog && a && !prevA)
+        std::printf("[pad] A in %s: 81531020=%u 8153105C=%u 815313A0=%u\n", curScene.c_str(), mem::Read32(0x81531020),
+                    mem::Read32(0x8153105C), mem::Read32(0x815313A0));
     if (a && !prevA && !online::Open() && curScene == "muMenuMain" && onWifi)
         online::OpenMenu();
     prevA = a;
