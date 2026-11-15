@@ -32,6 +32,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <deque>
 #include <map>
 #include <string>
 #include <tuple>
@@ -39,7 +41,7 @@
 
 extern "C" uint64_t PpcGuestTimebase();
 namespace gxbridge { void Submit(); void PresentIdle(); }
-namespace online { void SetWaiting(const char* text); }
+namespace online { void SetWaiting(const char* text); void Notice(const char* text); }
 int64_t PmReadsInScene(const char* scene, uint32_t visit); // hle/pad.cpp
 uint32_t PmSceneVisit();                                   // hle/pad.cpp: visit number of the current scene
 namespace timebase { void SetBase(uint64_t base, uint32_t frame); uint32_t GuestRetraceCount(); void SetGuestRetraceCount(uint32_t value); }
@@ -69,12 +71,27 @@ bool WaitType(net::Message& m, uint8_t want, int timeoutMs, bool presenting);
 namespace
 {
 enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7, MSG_SPEC_END = 8, MSG_SPEC_HELLO = 9, MSG_PING = 10, MSG_PONG = 11,
-                 MSG_MENU_START = 12, MSG_MENU_INPUT = 13, MSG_MENU_LEAVE = 14 }; // 12-14: shared character select
+                 MSG_MENU_START = 12, MSG_MENU_INPUT = 13, MSG_MENU_LEAVE = 14, // 12-14: shared character select
+                 MSG_BOOT = 15 }; // boot sync: the host's save files (PreBoot)
 // Net modes (settings.ini net_mode / PM_NET_MODE; the host's choice is used by both sides):
 //   0 lockstep: Dolphin-style, wait for every input (no rollback, can pause on a late packet)
 //   1 rollback: low delay, up to 8 predicted frames
 //   2 smooth (default): delay covering the ping + up to 3 predicted frames for late packets (no pauses)
 const int kAheadByMode[3] = { 0, 8, 3 };
+// Messages the menu lockstep read but does not handle (MenuHandle): the joiner's MSG_PICK can arrive while the host
+// still runs its last lockstep frames (boot sync, 2026-11-14: it was dropped and both sides waited forever).
+// WaitNext hands them out first.
+std::deque<net::Message> g_stash;
+bool WaitNext(net::Message& m, int ms)
+{
+    if (!g_stash.empty())
+    {
+        m = std::move(g_stash.front());
+        g_stash.pop_front();
+        return true;
+    }
+    return net::Wait(m, ms);
+}
 const char* const kModeName[3] = { "lockstep", "rollback", "smooth" };
 int g_maxAhead = 0;                  // 0 = delay-based ("Dolphin-style": wait for every input, never predict)
 uint32_t g_checkEvery = 120;     // PM_NET_CHECK_EVERY
@@ -681,7 +698,7 @@ bool WaitType(net::Message& m, uint8_t want, int timeoutMs, bool presenting)
     for (;;)
     {
         const int left = int(std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count());
-        if (left <= 0 || !(presenting ? WaitPresenting(m, left) : net::Wait(m, left)))
+        if (left <= 0 || !(presenting ? WaitPresenting(m, left) : WaitNext(m, left)))
             return false;
         if (m.type == want)
             return true;
@@ -698,7 +715,7 @@ bool WaitPresenting(net::Message& m, int timeoutMs)
     bool got = false;
     for (int waited = 0; waited < timeoutMs && net::Connected(); waited += 16)
     {
-        if (net::Wait(m, 16))
+        if (WaitNext(m, 16))
         {
             got = true;
             break;
@@ -817,6 +834,19 @@ void MatchSetup()
             r[0] = m.data[0], r[5] = m.data[5], r[6] = m.data[6];
             r[1] = 0; // human
             r[7] = 2; // controller 2
+        }
+        // Ports 1 and 2 are the two players, never CPUs: a CPU toggle on the character select (state byte 1) put
+        // "CPU" over a player's head and let the AI drive their fighter (2026-11-14). Both sides get these records.
+        for (uint32_t port = 0; port < 2; ++port)
+        {
+            uint8_t* rec = mem::Host(melee + kRecords + port * kRecord);
+            if (rec[1] == 1) // state: 0 human, 1 CPU (other values = no fighter, left alone)
+            {
+                std::printf("[net] port %u was set to CPU on the character select: made human\n", port + 1);
+                rec[1] = 0;
+            }
+            if (rec[1] == 0)
+                rec[7] = uint8_t(port + 1); // controller = port (1-based)
         }
         mem::MarkDirty(melee, kHead);
         // Input delay: measured now (5 pings to the joiner) unless fixed in Settings / PM_NET_DELAY. About half
@@ -1121,6 +1151,9 @@ namespace
 {
 int g_shared = -1;           // PM_NET_CSS=0|1; default on
 bool g_menuOn = false;
+bool g_bootSync = false;     // started together (PreBoot): every menu from the title on runs in lockstep
+bool g_sceneFree = false;    // boot sync: this scene went apart, each side uses its own pad until the next one
+std::string g_curScene;
 uint32_t g_menuTag = 0;      // lockstep scenes entered since the link
 uint32_t g_menuFrame = 0;    // frames run in the current one
 int g_menuDelay = 4;
@@ -1151,6 +1184,8 @@ void MenuHandle(const net::Message& m)
     }
     else if (m.type == MSG_PING)
         net::Send(MSG_PONG, m.data.data(), m.data.size());
+    else if (m.type != MSG_PONG)
+        g_stash.push_back(m);
 }
 
 // Next message within `ms` (menu traffic handled); false on timeout or a lost link.
@@ -1168,12 +1203,30 @@ void MenuStop(const char* why)
     if (!g_menuOn)
         return;
     g_menuOn = false;
-    menulock::Set(false);
     if (why)
     {
         std::printf("[net] shared CSS stopped: %s (tag %u frame %u)\n", why, g_menuTag, g_menuFrame);
         std::fflush(stdout);
+        if (g_bootSync)
+        {
+            // The menus went apart or the link dropped: each side plays its own menus again (the character select
+            // re-links if the other player is still connected).
+            g_bootSync = false;
+            online::Notice(net::Connected() ? "Lost sync with the other player in the menus. Go to the character select to link up again."
+                                            : "The other player left. You can keep playing offline.");
+        }
     }
+    menulock::Set(g_bootSync);
+}
+
+// Boot-synced: every scene runs in lockstep (the strap screen, the boot save prompts, title, menus, results)
+// except scMemoryChange (loading; both sides get neutral pads, its length follows the load) and the match (the
+// rollback session). Two same-input games enter each scene at the same frame count from its start (2026-11-14).
+bool LockstepScene(const std::string& scene)
+{
+    if (scene == "scSelctCharacter" || scene == "scSelStage")
+        return true;
+    return g_bootSync && scene != "scMemoryChange" && scene != "scMelee";
 }
 } // namespace
 
@@ -1197,7 +1250,13 @@ void MenuScene(const std::string& scene)
         net::Send(MSG_MENU_LEAVE, d, sizeof d);
         MenuStop(nullptr);
     }
-    if (!SharedCss() || g_ended || g_running || (scene != "scSelctCharacter" && scene != "scSelStage"))
+    g_curScene = scene;
+    g_sceneFree = false;
+    // Frame-locked time only in lockstep scenes: scMemoryChange / scMelee loading run no pad frames, so frame time
+    // stood still there and an OSSleep/alarm wait never woke (host hung at scMelee start, 2026-11-14).
+    if (g_bootSync)
+        menulock::Set(LockstepScene(scene));
+    if (!SharedCss() || g_ended || g_running || !LockstepScene(scene))
         return;
     if (!Link())
     {
@@ -1225,6 +1284,12 @@ void MenuScene(const std::string& scene)
         if (!g_menuSeed.count(g_menuTag))
         {
             std::printf("[net] shared CSS: the host never started %s\n", scene.c_str());
+            if (g_bootSync)
+            {
+                g_bootSync = false;
+                menulock::Set(false);
+                online::Notice("The other player left. You can keep playing offline.");
+            }
             return;
         }
         mem::Write32(0x805A00BCu, g_menuSeed[g_menuTag]);
@@ -1239,7 +1304,11 @@ void MenuScene(const std::string& scene)
 void MenuPads(uint8_t* base, uint32_t status)
 {
     if (!g_menuOn)
+    {
+        if (g_bootSync && !g_sceneFree && !g_running && g_curScene != "scMelee")
+            WritePads(base, status, Neutral(), Neutral());
         return;
+    }
     while (MenuPump(0))
         ;
     const uint32_t f = g_menuFrame++;
@@ -1268,6 +1337,17 @@ void MenuPads(uint8_t* base, uint32_t status)
             if (auto l = g_menuLeft.find(g_menuTag); l != g_menuLeft.end() && f >= l->second)
             {
                 std::printf("[net] CSS DIVERGED: the other side left this scene after %u frames, we are at %u\n", l->second, f);
+                // Boot sync: only this scene is lost (each side's own pad until it ends); lockstep starts again with
+                // the next scene (both sides count tags the same way). Seen on a first boot's save prompts (they
+                // wait on NAND writes); the stage select is harmless anyway (the host's rules and stage reach the
+                // joiner at scMelee).
+                if (g_bootSync)
+                {
+                    g_menuOn = false;
+                    g_sceneFree = true;
+                    std::printf("[net] %s went apart; lockstep again from the next screen\n", g_curScene.c_str());
+                    break;
+                }
                 MenuStop("diverged");
                 break;
             }
@@ -1299,5 +1379,95 @@ void MenuPads(uint8_t* base, uint32_t status)
     }
     g_menuLocal.erase(g_menuLocal.begin(), g_menuLocal.lower_bound(MenuKey(g_menuTag, f)));
     g_menuRemote.erase(g_menuRemote.begin(), g_menuRemote.lower_bound(MenuKey(g_menuTag, f)));
+}
+
+// ---- Boot sync (docs/design_online.md "Rooms", step 2) ----
+// Players started by a room (PM_NET=host|join when the process starts; PM_NET_BOOTSYNC=0 turns it off): before
+// the first guest instruction both games meet, the host sends its save files (autosv0/1.bin: rules, names,
+// unlocks change the menus) and the joiner boots from a copy of its own NAND with those files in place
+// (logs/nand_online; its own save stays untouched). Both then run frame-locked from frame 0, and every menu from
+// the title on runs in lockstep (MenuScene / MenuPads), like the character select.
+namespace
+{
+Clock::time_point g_bootDeadline;
+void BootIdle()
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    if (Clock::now() > g_bootDeadline)
+        net::AbortWait();
+}
+const char* const kSaveFiles[] = { "autosv0.bin", "autosv1.bin" };
+} // namespace
+
+void PreBoot(const std::filesystem::path& root)
+{
+    namespace fs = std::filesystem;
+    Config();
+    if (g_mode != 1 && g_mode != 2)
+        return;
+    if (const char* e = std::getenv("PM_NET_BOOTSYNC"); e && std::atoi(e) == 0)
+        return;
+    std::printf("[net] boot sync: waiting for the other player\n");
+    std::fflush(stdout);
+    g_bootDeadline = Clock::now() + std::chrono::seconds(90);
+    if (!(g_mode == 1 ? net::Listen(Port(), BootIdle) : net::Connect(PeerAddr(), Port(), BootIdle)))
+    {
+        std::printf("[net] boot sync: the other player did not arrive; starting alone (the character select links later)\n");
+        return;
+    }
+    const char* nd = std::getenv("PM_NAND_DIR");
+    const fs::path nand = nd ? fs::path(nd) : root / "nand";
+    if (g_mode == 1)
+    {
+        std::vector<uint8_t> b;
+        for (const char* name : kSaveFiles)
+        {
+            std::vector<char> data;
+            if (std::ifstream f(nand / name, std::ios::binary); f)
+                data.assign(std::istreambuf_iterator<char>(f), {});
+            Put(b, uint32_t(data.size()));
+            b.insert(b.end(), data.begin(), data.end());
+        }
+        net::Send(MSG_BOOT, b.data(), b.size());
+    }
+    else
+    {
+        net::Message m;
+        bool got = false;
+        for (auto end = Clock::now() + std::chrono::seconds(30); !got && Clock::now() < end && net::Connected();)
+            if (net::Wait(m, 100))
+                got = m.type == MSG_BOOT;
+        if (!got)
+        {
+            std::printf("[net] boot sync: no save from the host; starting alone\n");
+            net::Close();
+            return;
+        }
+        const fs::path tmp = root / "logs" / "nand_online";
+        std::error_code ec;
+        fs::remove_all(tmp, ec);
+        fs::create_directories(tmp, ec);
+        fs::copy(nand, tmp, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+        const uint8_t* p = m.data.data();
+        const uint8_t* end = p + m.data.size();
+        for (const char* name : kSaveFiles)
+        {
+            if (end - p < 4)
+                break;
+            const uint32_t n = Get<uint32_t>(p);
+            if (uint32_t(end - p) < n)
+                break;
+            if (n)
+                std::ofstream(tmp / name, std::ios::binary).write(reinterpret_cast<const char*>(p), n);
+            else
+                fs::remove(tmp / name, ec); // the host has no save: neither do we (first-boot menus)
+            p += n;
+        }
+        _putenv_s("PM_NAND_DIR", tmp.string().c_str());
+    }
+    g_bootSync = true;
+    menulock::Set(true);
+    std::printf("[net] boot sync: linked, both start now (you are P%d; the host's save is used)\n", MyPort() + 1);
+    std::fflush(stdout);
 }
 } // namespace session

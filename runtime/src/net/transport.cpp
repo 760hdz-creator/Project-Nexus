@@ -35,6 +35,7 @@ namespace net
 namespace
 {
 Socket g_sock = INVALID_SOCKET;
+bool g_abortWait = false;
 std::atomic<bool> g_connected{ false };
 std::mutex g_lock, g_sendLock;
 std::condition_variable g_cv;
@@ -162,8 +163,15 @@ bool Listen(uint16_t port, void (*idle)())
     }
     std::printf("[net] waiting for a peer on port %u\n", port);
     std::fflush(stdout);
+    g_abortWait = false;
     while (idle)
     {
+        if (g_abortWait)
+        {
+            CloseSocket(l);
+            std::printf("[net] stopped waiting for a peer\n");
+            return false;
+        }
         fd_set fds;
         FD_ZERO(&fds);
         FD_SET(l, &fds);
@@ -181,8 +189,11 @@ bool Listen(uint16_t port, void (*idle)())
     return true;
 }
 
+void AbortWait() { g_abortWait = true; }
+
 bool Connect(const char* address, uint16_t port, void (*idle)())
 {
+    g_abortWait = false;
     if (!Startup())
         return false;
     sockaddr_in a{};
@@ -202,6 +213,8 @@ bool Connect(const char* address, uint16_t port, void (*idle)())
             return true;
         }
         CloseSocket(s);
+        if (g_abortWait)
+            break;
         if (!idle)
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         else

@@ -137,6 +137,7 @@ namespace
 
 namespace audio { void RunFrame(); } // hle/audio.cpp
 namespace rollback { bool Active(); }
+namespace menulock { bool On(); }
 namespace timebase { extern bool g_inInterrupt; } // timebase.cpp
 
 namespace sched
@@ -271,7 +272,7 @@ namespace sched
                 // PM_NO_AX=1 (rollback sync-test diagnosis): no AX frames at all, so no guest audio callbacks.
                 // While rollback runs, AX frames are frame-locked (net/rollback.cpp RunSoundFrame), not wall clock.
                 static const bool noAx = std::getenv("PM_NO_AX") != nullptr;
-                if (!noAx && !rollback::Active())
+                if (!noAx && !rollback::Active() && !menulock::On()) // menu lockstep: AX per frame (rollback.cpp)
                     checked("audio", [] { audio::RunFrame(); });
             }
             if (decArmed && now >= decDeadline)

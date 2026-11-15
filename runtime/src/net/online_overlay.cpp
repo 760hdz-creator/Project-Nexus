@@ -74,6 +74,13 @@ const char* GameId()
 
 bool Open() { return g_open; }
 void SetWaiting(const char* text) { g_waitText = text ? text : ""; }
+// A message shown for 8 seconds (boot sync lost, the other player left).
+namespace { std::string g_notice; double g_noticeUntil = 0; }
+void Notice(const char* text)
+{
+    g_notice = text ? text : "";
+    g_noticeUntil = -1; // set from ImGui time on the next Draw
+}
 
 void OpenMenu()
 {
@@ -182,6 +189,23 @@ void Draw()
     const bool back = g_back;
     g_back = false;
     // The how-to badge stays until the match session runs (not over the match); wait messages always show.
+    if (!g_notice.empty())
+    {
+        if (g_noticeUntil < 0)
+            g_noticeUntil = ImGui::GetTime() + 8;
+        if (ImGui::GetTime() > g_noticeUntil)
+            g_notice.clear();
+    }
+    if (!g_notice.empty() && g_waitText.empty())
+    {
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, 16), ImGuiCond_Always, ImVec2(0.5f, 0));
+        ImGui::SetNextWindowBgAlpha(0.8f);
+        ImGui::Begin("##online_notice", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::SetWindowFontScale(1.4f * io.DisplaySize.y / 720.f);
+        ImGui::TextUnformatted(g_notice.c_str());
+        ImGui::End();
+    }
     if (((g_armed && !session::Running()) || !g_waitText.empty()) && !g_open)
     {
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y - 16), ImGuiCond_Always, ImVec2(0.5f, 1));

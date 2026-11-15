@@ -24,6 +24,9 @@ common="PM_FORCE_HUMAN=1 PM_FORCE_STAGE=2 PM_FORCE_SLOT=1=0 $base"
 # dev save drifts (a REX run saved Rules there and the CSS script then opened Rules), and two instances must not
 # write one save file at once.
 for r in host join spec; do n="regress_out/nand_net_$r"; rm -rf "$n" && mkdir -p "$n" && { [ -d nand/tmp ] && cp -r nand/tmp "$n/"; }; done
+# SAVE=1: the host starts with the dev save (nand/autosv*.bin), as a player who has played would; with boot sync
+# (PM_NET_BOOTSYNC, default on for PM_NET players) the joiner then boots from the host's save.
+[ -n "$SAVE" ] && cp nand/autosv*.bin regress_out/nand_net_host/
 # NOFORCE=1: the joiner gets no PM_FORCE_*: its match comes only from the host (session MatchSetup).
 jcommon=$common; [ -n "$NOFORCE" ] && jcommon=$base
 # CSS=1: shared character select (PM_NET_CSS=1): both sides pick on one CSS (host P1, joiner P2), scripts

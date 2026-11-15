@@ -516,7 +516,7 @@ void HashDump(const PPCContext& ctx)
 // frame f+1 the AX frames of frame f run (audio::TicksForFrame), each followed by a yield so the woken nw4r sound
 // thread (prio 4, above the main thread's 16) runs until it blocks again. Live and re-simulated frames do the
 // same at the same point, so sound state is a function of the frame; re-simulated frames are muted.
-void RunSoundFrame(PPCContext& ctx, uint32_t frame, bool resim)
+void RunSoundFrame(PPCContext& ctx, uint32_t frame, bool resim, bool drainIo)
 {
     static const bool noAx = std::getenv("PM_NO_AX") != nullptr;
     if (noAx)
@@ -551,7 +551,7 @@ void RunSoundFrame(PPCContext& ctx, uint32_t frame, bool resim)
     int post = 0;
     // Replies to reads the frame's own code issued (e.g. a stream start): a live frame got them in its VI wait,
     // before these AX frames; a re-simulated frame has no VI wait, so they run here, in the same order.
-    for (int k = 0; k < 64 && sched::RunDeferred(); ++k, ++pre)
+    for (int k = 0; k < 64 && drainIo && sched::RunDeferred(); ++k, ++pre)
     {
         PPCContext c = ctx;
         HLE_SUB_OSYieldThread(c, mem::base);
@@ -581,7 +581,7 @@ void RunSoundFrame(PPCContext& ctx, uint32_t frame, bool resim)
     // Replies to reads the sound frame issued (nw4r TaskThread stream loads; DVD data is copied at issue): run
     // them here so every sound-side thread is back at rest before the frame's snapshot. Live frames already
     // drained them in the VI wait; re-simulated frames have no VI wait.
-    for (int k = 0; k < 64 && sched::RunDeferred(); ++k, ++post)
+    for (int k = 0; k < 64 && drainIo && sched::RunDeferred(); ++k, ++post)
     {
         PPCContext c = ctx;
         HLE_SUB_OSYieldThread(c, mem::base);
@@ -641,7 +641,7 @@ void FrameStart(PPCContext& ctx)
     // inputs, so the old undo data is stale) and keeps the record's pads.
     if (!beginning)
     {
-        RunSoundFrame(ctx, g_frame - 1, g_replaying);
+        RunSoundFrame(ctx, g_frame - 1, g_replaying, true);
         Frame f = Collect(g_frame - 1);
         // PM_RB_VERIFY=<k>: every k frames, set pages whose live content differs from the shadow right after
         // Collect = writes that never marked the dirty map (a later rewind would restore stale bytes).
@@ -961,7 +961,12 @@ namespace menulock
 {
 bool g_on = std::getenv("PM_MENU_LOCK") && std::atoi(std::getenv("PM_MENU_LOCK")) != 0;
 bool On() { return g_on && !rollback::Active(); }
-void Set(bool on) { g_on = on; }
+void Set(bool on)
+{
+    if (g_on && !on && !rollback::Active())
+        timebase::EndFrameMode(); // back to wall time (continues from the last frame time)
+    g_on = on;
+}
 }
 
 HLE_DECLARE_ORIG(updateSystem__11gfPadSystemFv);
@@ -976,6 +981,17 @@ HLE(updateSystem__11gfPadSystemFv)
         if (rollback::Active())
             mem::Write32(pads + 48, 1);
         rollback::FrameStart(ctx);
+        // Menu lockstep: AX frames frame-locked too (like a running session), so screens that wait on a sound
+        // leave at the same frame on both PCs (wall-clock AX made scBoot / stage select go apart). I/O replies stay
+        // with the scheduler here (draining them at the frame start made the boot screen itself differ).
+        // The time base too: screens that wait on OSTime (the boot save prompts) last a fixed number of frames
+        // instead of wall time (the host stayed ~60 frames longer on scBoot while the other side caught up).
+        if (menulock::On())
+        {
+            static uint32_t lockFrame = 0;
+            timebase::SetFrame(lockFrame);
+            rollback::RunSoundFrame(ctx, lockFrame++, false, true);
+        }
         if (rollback::Active() || menulock::On())
         {
             // Pads are sampled by gfPadSystem's periodic alarm (wall clock, 0..n samples per frame); while

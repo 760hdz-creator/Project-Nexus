@@ -605,6 +605,11 @@ namespace
             cfg.surface.type = AURORA_SURFACE_HEADLESS;
         // Official GameCube adapter (WUP-028 on the WinUSB driver, as set up for Dolphin): SDL reads it only
         // through its built-in libusb, which these hints turn on. Each plugged controller is then a gamepad.
+        // vJoy virtual joysticks (VID 0x1234 PID 0xBEAD): never opened. On the dev PC its driver crashed Windows
+        // while the game held it (2026-11-14); nobody plays on a vJoy device here.
+        SDL_SetHint(SDL_HINT_JOYSTICK_BLACKLIST_DEVICES, "0x1234/0xBEAD");
+        SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "0x1234/0xBEAD");
+        SDL_SetHint(SDL_HINT_HIDAPI_IGNORE_DEVICES, "0x1234/0xBEAD");
         SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "1");
         SDL_SetHint("SDL_HIDAPI_LIBUSB_GAMECUBE", "1");
         SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "1");

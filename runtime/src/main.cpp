@@ -329,6 +329,7 @@ static void PrintCurrentStack(const char* why)
     std::fflush(stderr);
 }
 
+namespace session { void PreBoot(const std::filesystem::path& root); }
 int main(int argc, char** argv)
 {
     SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
@@ -401,6 +402,7 @@ int main(int argc, char** argv)
     g_mainCtx = {};
     g_mainCtx.fpscr.csr = g_mainCtx.fpscr.getcsr(); // keep host FP exceptions masked (zero csr unmasks all)
     g_currentCtx = &g_mainCtx;
+    session::PreBoot(root); // room players: meet the other game and take the host's save before frame 0
     sched::InitMainThread();
     std::printf("jumping to __start %08X\n", entry);
     std::fflush(stdout);
