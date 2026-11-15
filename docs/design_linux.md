@@ -38,8 +38,12 @@ final check). Android/ARM64 later: keep host code free of x86-only paths (genera
 - tools/nexus_build.py: Linux branch (build_linux* dirs, recomp/build_linux, system wit/7z, clang).
 - Verified: Linux XenonRecomp output = Windows output (365/366 identical, ppc_context.h CRLF only); Ubuntu wit
   3.01a extract = Windows wit 3.05a extract (main.dol, boot.bin, 5314 files).
-- Player-style test 2026-11-15: tarball unpacked in ~/nexus-e2e, `nexus_build.py --game brawl --wbfs ...` OK in
-  3 min (32 cores, 7 jobs), then regress vanilla_match headless OK (CSS -> stage -> scMelee).
+- Player-style test 2026-11-15: tarball unpacked in ~/nexus-e2e, set up from the .wbfs and the two .rar downloads:
+  vanilla 3 min, P+ 3 min, REX 5 min (32 cores, 7 jobs). Headless regress there: vanilla_match, pplus_vs, rex_vs,
+  rex_classic all ok.
+- Portability bug fixed: prelink/relfuncs sorted Paths (case-insensitive on Windows only) -> REX pf/plugins
+  Physics/lavaInjectLoader swapped homes on Linux, the Syringe record check said STALE. Now sorted by
+  name.lower() on every OS; Linux rex.layout.json = Windows one (0 differing modules).
 - Launcher on Linux: fork/exec (log redirect, cwd, nice 10 for set up), waitpid polling, Noto/DejaVu fonts,
   graphics API list auto/vulkan, Collect logs = tar.gz on ~/Desktop, updater checks via curl and opens the
   release page (asset prefix ProjectNexus-Linux, .tar.gz).

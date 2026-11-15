@@ -353,7 +353,7 @@ def main():
     overlay = bool(overlay_dirs)
     sources = []  # (name, raw, rel_dir with symbols or None, primary)
     vanilla_names = set()
-    for rel_dir in sorted((cfg / "rels").iterdir()):
+    for rel_dir in sorted((cfg / "rels").iterdir(), key=lambda q: q.name.lower()):  # Windows order on every OS
         name = rel_dir.name
         vanilla_names.add(name)
         raw = (disc / "files" / "module" / f"{name}.rel").read_bytes()
@@ -385,7 +385,9 @@ def main():
     # primary, later ones are variants picked by content hash like overlay RELs.
     if "--extra" in sys.argv:
         extra_ids = set()
-        for p in sorted(Path(sys.argv[sys.argv.index("--extra") + 1]).glob("*.rel")):
+        # Case-insensitive order on every OS: Windows Path sorting ignores case and the records (Syringe homes
+        # hash) were taken there; plain sorting on Linux put REX Physics before lavaInjectLoader.
+        for p in sorted(Path(sys.argv[sys.argv.index("--extra") + 1]).glob("*.rel"), key=lambda q: q.name.lower()):
             raw = p.read_bytes()
             rid = parse_rel(raw)["id"]
             sources.append((p.stem, raw, None, rid not in extra_ids))

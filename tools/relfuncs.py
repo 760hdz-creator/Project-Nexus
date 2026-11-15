@@ -220,7 +220,7 @@ def validate(disc, cfg):
     tot = exact = missing = extra = 0
     jt_tot = jt_hit = 0
     worst = []
-    for rel_dir in sorted((cfg / "rels").iterdir()):
+    for rel_dir in sorted((cfg / "rels").iterdir(), key=lambda q: q.name.lower()):  # Windows order on every OS
         name = rel_dir.name
         raw = (disc / "files" / "module" / f"{name}.rel").read_bytes()
         rel = parse_rel(raw)
