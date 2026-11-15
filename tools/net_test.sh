@@ -23,7 +23,7 @@ common="PM_FORCE_HUMAN=1 PM_FORCE_STAGE=2 PM_FORCE_SLOT=1=0 $base"
 # Fresh NAND per instance, like regress.sh (first boot, no save; nand/tmp file cache copied for load timing): the
 # dev save drifts (a REX run saved Rules there and the CSS script then opened Rules), and two instances must not
 # write one save file at once.
-for r in host join spec; do n="regress_out/nand_net_$r"; rm -rf "$n" && mkdir -p "$n" && { [ -d nand/tmp ] && cp -r nand/tmp "$n/"; }; done
+for r in host join spec j3 j4; do n="regress_out/nand_net_$r"; rm -rf "$n" && mkdir -p "$n" && { [ -d nand/tmp ] && cp -r nand/tmp "$n/"; }; done
 # SAVE=1: the host starts with the dev save (nand/autosv*.bin), as a player who has played would; with boot sync
 # (PM_NET_BOOTSYNC, default on for PM_NET players) the joiner then boots from the host's save.
 [ -n "$SAVE" ] && cp nand/autosv*.bin regress_out/nand_net_host/
@@ -47,7 +47,9 @@ if [ -n "$RELAY" ]; then
     # opens one connection per spectator to the host game's 28110).
     [ -n "$SPEC" ] && runtime/build/pm_net.exe --game-listen 28111 --peer-connect 28210 --spectate > regress_out/relay_spec.log 2>&1 &
 fi
-env $common "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_host} PM_NAND_DIR=regress_out/nand_net_host PM_NET=host PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}host${sfx}.script)" runtime/$build/projectm.exe > regress_out/net_host.log 2>&1 &
+# PLAYERS=3|4: more joiners (P3, P4) on the joiner's CSS script, null backend; logs net_j3.log / net_j4.log.
+players=${PLAYERS:-2}
+env $common "$@" PM_NET_PLAYERS=$players PM_NET_DUMP=${NET_DUMP:+regress_out/nd_host} PM_NAND_DIR=regress_out/nand_net_host PM_NET=host PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}host${sfx}.script)" runtime/$build/projectm.exe > regress_out/net_host.log 2>&1 &
 hostpid=$!
 sleep ${JOIN_DELAY:-2} # JOIN_DELAY=<s>: the joiner arrives that much later (host waits at its scMelee)
 specpid=
@@ -57,11 +59,20 @@ if [ -n "$SPEC" ]; then
     (sleep ${SPEC_DELAY:-0}; env $scommon PM_WATCHDOG=$((secs + ${SPEC_DELAY:-0})) "$@" PM_NAND_DIR=regress_out/nand_net_spec PM_NET=spectate ${RELAY:+PM_NET_SPEC_PORT=28111} PM_GFX_BACKEND=${SPEC_BACKEND:-null} ${sscript:+PM_INPUT_SCRIPT="$sscript"} runtime/$build/projectm.exe > regress_out/net_spec.log 2>&1) &
     specpid=$!
 fi
+# Extra joiners connect after the main joiner (it stays P2); script net_<tag>join3<sfx>.script if present (another
+# character: two hands on one spot kept the CSS from starting).
+extra=
+for j in $(seq 3 $players); do
+    js=tools/regress/net_${tag}join$j${sfx}.script; [ -f "$js" ] || js=tools/regress/net_${tag}join${sfx}.script
+    (sleep $((j - 1)); env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_j$j} PM_NAND_DIR=regress_out/nand_net_j$j PM_NET=join PM_NET_PORT=$joinport PM_GFX_BACKEND=null PM_INPUT_SCRIPT="$(cat $js)" runtime/$build/projectm.exe > regress_out/net_j$j.log 2>&1) &
+    extra="$extra $!"
+done
 env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_join} PM_NAND_DIR=regress_out/nand_net_join PM_NET=join PM_NET_PORT=$joinport PM_GFX_BACKEND=${JOIN_BACKEND:-vulkan} PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}join${sfx}.script)" runtime/$build/projectm.exe > regress_out/net_join.log 2>&1
 wait $hostpid
+for p in $extra; do wait $p; done
 [ -n "$specpid" ] && wait $specpid
 [ -n "$RELAY" ] && taskkill //F //IM pm_net.exe > /dev/null 2>&1
-for s in host join ${SPEC:+spec}; do
+for s in host join $(for j in $(seq 3 $players); do echo j$j; done) ${SPEC:+spec}; do
     echo "== $s: $(grep -ac '^\[net\] frame [0-9]* in sync' regress_out/net_$s.log) in sync, $(grep -ac DESYNC regress_out/net_$s.log) desync, $(grep -ac "checkpoint differs" regress_out/net_$s.log) single differing"
     grep -a '^\[net\] \(state\|session\)\|^\*\*\* ' regress_out/net_$s.log
     grep -a '^\[net\] frame [0-9]* in sync' regress_out/net_$s.log | tail -1

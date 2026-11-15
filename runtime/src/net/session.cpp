@@ -72,7 +72,8 @@ namespace
 {
 enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7, MSG_SPEC_END = 8, MSG_SPEC_HELLO = 9, MSG_PING = 10, MSG_PONG = 11,
                  MSG_MENU_START = 12, MSG_MENU_INPUT = 13, MSG_MENU_LEAVE = 14, // 12-14: shared character select
-                 MSG_BOOT = 15 }; // boot sync: the host's save files (PreBoot)
+                 MSG_BOOT = 15,   // boot sync: the host's save files (PreBoot)
+                 MSG_HELLO = 16 }; // host -> each joiner at the link: its port, the player count
 // Net modes (settings.ini net_mode / PM_NET_MODE; the host's choice is used by both sides):
 //   0 lockstep: Dolphin-style, wait for every input (no rollback, can pause on a late packet)
 //   1 rollback: low delay, up to 8 predicted frames
@@ -82,30 +83,50 @@ const int kAheadByMode[3] = { 0, 8, 3 };
 // still runs its last lockstep frames (boot sync, 2026-11-14: it was dropped and both sides waited forever).
 // WaitNext hands them out first.
 std::deque<net::Message> g_stash;
-bool WaitNext(net::Message& m, int ms)
+int g_mode = 0;                     // 0 off, 1 host, 2 join, 3 spectate
+// Up to 4 players, star-shaped: every joiner links to the host only. Inputs (match and menu) carry their port and
+// the host passes each joiner's on to the other joiners, so every side gets every port's input.
+bool RelayType(uint8_t t) { return t == MSG_INPUT || t == MSG_MENU_INPUT || t == MSG_MENU_LEAVE; }
+void Relay(const net::Message& m)
 {
-    if (!g_stash.empty())
+    if (g_mode != 1 || !RelayType(m.type))
+        return;
+    for (int k = 0; k < net::PeerCount(); ++k)
+        if (k != m.from)
+            net::SendTo(k, m.type, m.data.data(), m.data.size());
+}
+// Next message (ms < 0: only if one is there now); the host relays as it receives. fromStash = false: new messages
+// only (the menu pump puts what it cannot handle into the stash; taking it back out looped forever).
+bool Recv(net::Message& m, int ms, bool fromStash = true)
+{
+    if (fromStash && !g_stash.empty())
     {
         m = std::move(g_stash.front());
         g_stash.pop_front();
         return true;
     }
-    return net::Wait(m, ms);
+    if (!(ms < 0 ? net::Poll(m) : net::Wait(m, ms)))
+        return false;
+    Relay(m);
+    return true;
 }
+bool WaitNext(net::Message& m, int ms) { return Recv(m, ms); }
 const char* const kModeName[3] = { "lockstep", "rollback", "smooth" };
 int g_maxAhead = 0;                  // 0 = delay-based ("Dolphin-style": wait for every input, never predict)
 uint32_t g_checkEvery = 120;     // PM_NET_CHECK_EVERY
 using Pad = std::array<uint8_t, 12>;
 
-int g_mode = 0;                     // 0 off, 1 host, 2 join, 3 spectate
 int g_delay = 2;
 int64_t g_startReads = 120;
 bool g_running = false, g_ended = false;
+int g_players = 2;                  // players in the session, 2-4 (host: PM_NET_PLAYERS; joiner: from MSG_HELLO)
+int g_myPort = 0;                   // host 0; a joiner's port comes with MSG_HELLO
 std::map<uint32_t, Pad> g_local;    // my input per frame (already delayed)
-std::map<uint32_t, Pad> g_remote;   // received inputs per frame
-std::map<uint32_t, Pad> g_used;     // what the remote port got per frame (received or predicted)
-int64_t g_lastRemote = -1;          // newest frame with a received input
-std::map<uint32_t, uint64_t> g_myChecks, g_peerChecks, g_pending; // g_pending: hashed, not yet final
+std::map<uint32_t, Pad> g_remote[4]; // received inputs per port and frame
+std::map<uint32_t, Pad> g_used[4];  // what each remote port got per frame (received or predicted)
+int64_t g_lastRemoteP[4] = { -1, -1, -1, -1 }; // newest frame with a received input, per port
+// The ports whose checkpoints this side compares: the host every joiner's, a joiner the host's.
+std::map<uint32_t, uint64_t> g_myChecks, g_peerChecks[4], g_pending; // g_pending: hashed, not yet final
 std::map<uint32_t, std::vector<uint8_t>> g_snaps; // PM_NET_DUMP: raw set (guest, page) per checkpoint until compared
 uint32_t g_rollbacks = 0, g_rolledFrames = 0, g_stalls = 0;
 uint32_t g_meleeVisit = 0;          // the scMelee visit MatchSetup ran on: the session runs in that one
@@ -148,8 +169,9 @@ const Clock::time_point g_t0 = Clock::now();
 uint32_t NowMs() { return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - g_t0).count()); }
 double g_rttMs = -1;                     // smoothed round trip
 int g_localAdv = 0, g_remoteAdv = 0;     // frames each side runs ahead of the other's last input
+int g_remoteAdvP[4] = {};                // per port (direct peers only: the host's for a joiner, each joiner's for the host)
 double g_skew = 0;                       // smoothed (local - remote) / 2: > 0 = we run ahead
-uint32_t g_peerSendMs = 0, g_peerRecvAt = 0;
+uint32_t g_peerSendMs[4] = {}, g_peerRecvAt[4] = {}; // per port (direct peers)
 uint32_t g_maxRollback = 0, g_rbWindowStart = 0, g_rbWindowCount = 0;
 // Pacing stats since the last "in sync" line: wall time between live frames and raw ping samples (stutter reports).
 double g_frameMaxMs = 0, g_rttMin = 1e9, g_rttMax = 0;
@@ -173,14 +195,14 @@ struct StartState
 };
 StartState g_start;
 std::vector<uint8_t> g_head;                // gmGlobalModeMelee head after MatchSetup
-std::vector<std::pair<std::array<uint8_t, 12>, std::array<uint8_t, 12>>> g_log;
+std::vector<std::array<std::array<uint8_t, 12>, 4>> g_log; // all 4 ports (unused ones unplugged)
 std::map<int, size_t> g_specLive;           // spectator id -> log entries sent
 std::vector<int> g_specWaitHead;            // connected before MatchSetup
 std::map<int, std::vector<uint8_t>> g_specHashes; // MSG_HASHES received before the start state existed
 std::map<uint32_t, uint64_t> g_finalChecks; // host: final checkpoint hashes (spectator compare)
 std::map<std::pair<int, uint32_t>, uint64_t> g_specChecks; // spectator checkpoint hashes not compared yet
-// Spectator: inputs per frame (port 1, port 2).
-std::map<uint32_t, std::pair<std::array<uint8_t, 12>, std::array<uint8_t, 12>>> g_spec;
+// Spectator: inputs per frame (all 4 ports).
+std::map<uint32_t, std::array<std::array<uint8_t, 12>, 4>> g_spec;
 uint32_t g_specEnd = UINT32_MAX;            // spectator: the host's session ended at this frame (MSG_SPEC_END)
 
 Pad Neutral()
@@ -190,8 +212,28 @@ Pad Neutral()
     return p;
 }
 
-int MyPort() { return g_mode == 1 ? 0 : 1; }
-int OtherPort() { return g_mode == 1 ? 1 : 0; }
+// Unused ports: nothing plugged in.
+Pad Unplugged()
+{
+    Pad p{};
+    p[10] = 0xFF; // PAD_ERR_NO_CONTROLLER
+    return p;
+}
+
+int MyPort() { return g_myPort; }
+// The other players' ports.
+bool Remote(int port) { return port < g_players && port != g_myPort; }
+// Newest frame every other player's input is known for.
+int64_t LastRemote()
+{
+    int64_t v = INT64_MAX;
+    for (int q = 0; q < g_players; ++q)
+        if (Remote(q))
+            v = std::min(v, g_lastRemoteP[q]);
+    return v == INT64_MAX ? -1 : v;
+}
+// The port a message is about: relayed inputs carry it (first byte); other messages come from the direct peer.
+int PortOf(const net::Message& m) { return g_mode == 1 ? m.from + 1 : 0; }
 
 void Config()
 {
@@ -221,6 +263,8 @@ void Config()
         g_checkEvery = uint32_t(std::max(1, std::atoi(e)));
     if (const char* e = std::getenv("PM_NET_START"))
         g_startReads = std::atoll(e);
+    if (const char* e = std::getenv("PM_NET_PLAYERS"); e && g_mode == 1)
+        g_players = std::clamp(std::atoi(e), 2, 4);
 }
 
 uint16_t Port()
@@ -237,16 +281,13 @@ uint16_t SpecPort()
 
 const char* PeerAddr() { return std::getenv("PM_NET_ADDR") ? std::getenv("PM_NET_ADDR") : "127.0.0.1"; }
 
-// The session's PADRead result: port 1 and 2 from the session, ports 3-4 unplugged. Host, joiner and spectator
-// all write it through here so the bytes match exactly.
-void WritePads(uint8_t* base, uint32_t status, const Pad& p1, const Pad& p2)
+// The session's PADRead result: the players' ports from the session, the rest unplugged. Host, joiners and
+// spectators all write it through here so the bytes match exactly.
+void WritePads(uint8_t* base, uint32_t status, const std::array<Pad, 4>& pads)
 {
     mem::MarkDirty(status, 48);
-    std::memset(base + status, 0, 48);
-    std::memcpy(base + status, p1.data(), 12);
-    std::memcpy(base + status + 12, p2.data(), 12);
-    for (int port = 2; port < 4; ++port)
-        base[status + 12 * port + 10] = 0xFF; // PAD_ERR_NO_CONTROLLER
+    for (int port = 0; port < 4; ++port)
+        std::memcpy(base + status + 12 * port, (port < g_players ? pads[port] : Unplugged()).data(), 12);
 }
 
 template <class T> void Put(std::vector<uint8_t>& b, const T& v)
@@ -264,37 +305,49 @@ template <class T> T Get(const uint8_t*& p)
 
 void SendInput(uint32_t frame, const Pad& pad)
 {
-    std::vector<uint8_t> b;
-    Put(b, frame);
-    b.insert(b.end(), pad.begin(), pad.end());
-    const uint32_t now = NowMs();
-    Put(b, int16_t(g_localAdv));
-    Put(b, now);
-    Put(b, g_peerSendMs);
-    Put(b, uint16_t(g_peerSendMs ? std::min<uint32_t>(now - g_peerRecvAt, 0xFFFF) : 0));
-    net::Send(MSG_INPUT, b.data(), b.size());
+    for (int k = 0; k < (g_mode == 1 ? net::PeerCount() : 1); ++k)
+    {
+        const int peerPort = g_mode == 1 ? k + 1 : 0;
+        std::vector<uint8_t> b;
+        Put(b, uint8_t(g_myPort));
+        Put(b, frame);
+        b.insert(b.end(), pad.begin(), pad.end());
+        const uint32_t now = NowMs();
+        Put(b, int16_t(g_localAdv));
+        Put(b, now);
+        Put(b, g_peerSendMs[peerPort]);
+        Put(b, uint16_t(g_peerSendMs[peerPort] ? std::min<uint32_t>(now - g_peerRecvAt[peerPort], 0xFFFF) : 0));
+        if (g_mode == 1)
+            net::SendTo(k, MSG_INPUT, b.data(), b.size());
+        else
+            net::Send(MSG_INPUT, b.data(), b.size());
+    }
 }
 
 // Handles one message; returns the earliest frame whose prediction was wrong (or UINT32_MAX).
 uint32_t Handle(const net::Message& m)
 {
     const uint8_t* p = m.data.data();
-    if (m.type == MSG_INPUT && m.data.size() >= 16)
+    if (m.type == MSG_INPUT && m.data.size() >= 17)
     {
+        const int port = Get<uint8_t>(p);
+        if (!Remote(port))
+            return UINT32_MAX;
         const uint32_t f = Get<uint32_t>(p);
         Pad pad;
         std::memcpy(pad.data(), p, 12);
-        g_remote[f] = pad;
-        g_lastRemote = std::max<int64_t>(g_lastRemote, f);
-        if (m.data.size() >= 16 + 12)
+        g_remote[port][f] = pad;
+        g_lastRemoteP[port] = std::max<int64_t>(g_lastRemoteP[port], f);
+        // Timing fields: only from the direct peer (a relayed input's echo times are for the host, not us).
+        if (m.data.size() >= 17 + 12 && port == (g_mode == 1 ? m.from + 1 : 0))
         {
             p += 12;
-            g_remoteAdv = Get<int16_t>(p);
+            g_remoteAdvP[port] = Get<int16_t>(p);
             const uint32_t sent = Get<uint32_t>(p), echo = Get<uint32_t>(p);
             const uint16_t held = Get<uint16_t>(p);
             const uint32_t now = NowMs();
-            if (sent >= g_peerSendMs)
-                g_peerSendMs = sent, g_peerRecvAt = now;
+            if (sent >= g_peerSendMs[port])
+                g_peerSendMs[port] = sent, g_peerRecvAt[port] = now;
             if (echo && now >= echo + held)
             {
                 const double rtt = double(now - echo - held);
@@ -302,20 +355,28 @@ uint32_t Handle(const net::Message& m)
                 g_rttMs = g_rttMs < 0 ? rtt : g_rttMs * 0.9 + rtt * 0.1;
             }
         }
-        if (auto u = g_used.find(f); u != g_used.end() && u->second != pad)
+        if (auto u = g_used[port].find(f); u != g_used[port].end() && u->second != pad)
             return f;
     }
     else if (m.type == MSG_CHECK && m.data.size() >= 12)
     {
         const uint32_t f = Get<uint32_t>(p);
-        g_peerChecks[f] = Get<uint64_t>(p);
+        g_peerChecks[PortOf(m)][f] = Get<uint64_t>(p);
     }
     return UINT32_MAX;
 }
 
+bool g_lastDifferedP[4] = {};
+std::map<uint32_t, int> g_compared; // checkpoint -> ports compared so far
 void CompareChecks()
 {
-    for (auto it = g_peerChecks.begin(); it != g_peerChecks.end();)
+    for (int q = 0; q < g_players; ++q)
+    {
+    if (!(g_mode == 1 ? Remote(q) : q == 0))
+        continue;
+    auto& peerChecks = g_peerChecks[q];
+    bool& g_lastDiffered = g_lastDifferedP[q];
+    for (auto it = peerChecks.begin(); it != peerChecks.end();)
     {
         if (auto mine = g_myChecks.find(it->first); mine != g_myChecks.end())
         {
@@ -325,8 +386,8 @@ void CompareChecks()
             const bool differs = mine->second != it->second;
             if (differs)
             {
-                std::printf("[net] %s at frame %u (%016llX here, %016llX there)\n", g_lastDiffered ? "DESYNC" : "checkpoint differs",
-                    it->first, (unsigned long long)mine->second, (unsigned long long)it->second);
+                std::printf("[net] %s at frame %u (%016llX here, %016llX at P%d)\n", g_lastDiffered ? "DESYNC" : "checkpoint differs",
+                    it->first, (unsigned long long)mine->second, (unsigned long long)it->second, q + 1);
                 static int written = 0;
                 if (auto sn = g_snaps.find(it->first); sn != g_snaps.end() && written++ < 2)
                     if (FILE* f = std::fopen((std::string(std::getenv("PM_NET_DUMP")) + "." + std::to_string(it->first) + ".raw").c_str(), "wb"))
@@ -356,21 +417,60 @@ void CompareChecks()
                             g_frameMaxMs, g_slowFrames, g_rttMin < 1e9 ? g_rttMin : 0.0, g_rttMax);
             g_frameMaxMs = 0, g_slowFrames = 0, g_rttMin = 1e9, g_rttMax = 0;
             std::fflush(stdout);
-            g_snaps.erase(g_snaps.begin(), g_snaps.upper_bound(it->first));
-            g_myChecks.erase(mine);
-            it = g_peerChecks.erase(it);
+            // Forget the checkpoint once every port this side compares has been compared.
+            if (++g_compared[it->first] >= (g_mode == 1 ? g_players - 1 : 1))
+            {
+                g_snaps.erase(g_snaps.begin(), g_snaps.upper_bound(it->first));
+                g_compared.erase(it->first);
+                g_myChecks.erase(mine);
+            }
+            it = peerChecks.erase(it);
         }
         else
             ++it;
     }
+    }
 }
 
-Pad Predict(uint32_t frame)
+Pad Predict(int port, uint32_t frame)
 {
-    auto it = g_remote.upper_bound(frame);
-    if (it == g_remote.begin())
+    auto it = g_remote[port].upper_bound(frame);
+    if (it == g_remote[port].begin())
         return Neutral();
     return std::prev(it)->second;
+}
+
+// Right after the link: the host tells each joiner its port (joiner order + 2) and the player count.
+bool Hello()
+{
+    if (g_mode == 1)
+    {
+        for (int k = 0; k < net::PeerCount(); ++k)
+        {
+            const uint8_t d[2] = { uint8_t(k + 1), uint8_t(g_players) };
+            net::SendTo(k, MSG_HELLO, d, 2);
+        }
+        return true;
+    }
+    if (g_mode != 2)
+        return true;
+    net::Message m;
+    for (auto end = Clock::now() + std::chrono::seconds(30); Clock::now() < end && net::Connected();)
+        if (net::Wait(m, 100))
+        {
+            if (m.type == MSG_HELLO && m.data.size() >= 2)
+            {
+                g_myPort = std::clamp<int>(m.data[0], 1, 3);
+                g_players = std::clamp<int>(m.data[1], 2, 4);
+                std::printf("[net] you are P%d of %d players\n", g_myPort + 1, g_players);
+                std::fflush(stdout);
+                return true;
+            }
+            g_stash.push_back(std::move(m));
+        }
+    std::printf("[net] no hello from the host\n");
+    net::Close();
+    return false;
 }
 
 bool Link()
@@ -383,9 +483,9 @@ bool Link()
         gxbridge::PresentIdle();
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
     };
-    const bool ok = g_mode == 1 ? net::Listen(Port(), idle) : net::Connect(PeerAddr(), g_mode == 3 ? SpecPort() : Port(), idle);
+    const bool ok = g_mode == 1 ? net::Listen(Port(), idle, g_players - 1) : net::Connect(PeerAddr(), g_mode == 3 ? SpecPort() : Port(), idle);
     online::SetWaiting(nullptr);
-    return ok;
+    return ok && Hello();
 }
 
 bool SpecBeforeFrame(uint32_t frame);
@@ -428,15 +528,23 @@ bool Begin(PPCContext& ctx)
     }
     else
     {
-        if (!WaitType(m, MSG_HASHES, 120000, false))
-            return false;
+        const uint64_t tb = PpcGuestTimebase();
+        // Every joiner's page hashes, then each gets the pages it lacks.
+        std::map<int, std::vector<uint8_t>> hashes;
+        while (int(hashes.size()) < g_players - 1)
+        {
+            if (!WaitType(m, MSG_HASHES, 120000, false) || m.type != MSG_HASHES)
+                return false;
+            hashes[m.from] = std::move(m.data);
+        }
+        for (auto& [peer, hd] : hashes)
+        {
         std::map<uint32_t, uint64_t> theirs;
-        for (const uint8_t* p = m.data.data(); p + 12 <= m.data.data() + m.data.size();)
+        for (const uint8_t* p = hd.data(); p + 12 <= hd.data() + hd.size();)
         {
             const uint32_t g = Get<uint32_t>(p);
             theirs[g] = Get<uint64_t>(p);
         }
-        const uint64_t tb = PpcGuestTimebase();
         std::vector<uint8_t> b;
         Put(b, tb);
         Put(b, timebase::GuestRetraceCount());
@@ -453,9 +561,10 @@ bool Begin(PPCContext& ctx)
             b.insert(b.end(), d, d + 4096);
         }
         b.insert(b.end(), mem::Host(mem::LOCKED_CACHE), mem::Host(mem::LOCKED_CACHE) + mem::LOCKED_CACHE_SIZE);
-        net::Send(MSG_STATE, b.data(), b.size());
+        net::SendTo(peer, MSG_STATE, b.data(), b.size());
+        std::printf("[net] state to P%d: %zu of %zu pages differ\n", peer + 2, send.size(), mine.size());
+        }
         timebase::SetBase(tb, 0);
-        std::printf("[net] state to the joiner: %zu of %zu pages differ\n", send.size(), mine.size());
         // Kept for spectators (they start from this frame 0 whenever they arrive).
         g_start = StartState{};
         g_start.tb = tb;
@@ -487,6 +596,8 @@ bool Begin(PPCContext& ctx)
             SendInput(uint32_t(f), Neutral());
         }
     g_lastDiffered = false;
+    for (bool& d : g_lastDifferedP)
+        d = false;
     // Frame 0 starts right after Begin, without a BeforeFrame: its inputs must be here now.
     if (g_mode == 3 && !SpecBeforeFrame(0))
         return false;
@@ -592,10 +703,25 @@ void PumpSpectators()
     }
     // Confirmed frames (both inputs known) into the log; every live spectator gets what it has not seen.
     if (g_running)
-        while (int64_t(g_log.size()) <= g_lastRemote && g_local.count(uint32_t(g_log.size())) && g_remote.count(uint32_t(g_log.size())))
+        for (;;)
         {
             const uint32_t f = uint32_t(g_log.size());
-            g_log.push_back({ g_local[f], g_remote[f] });
+            if (int64_t(f) > LastRemote() || !g_local.count(f))
+                break;
+            std::array<Pad, 4> e;
+            bool all = true;
+            for (int q = 0; q < 4; ++q)
+                if (q == g_myPort)
+                    e[q] = g_local[f];
+                else if (q >= g_players)
+                    e[q] = Unplugged();
+                else if (g_remote[q].count(f))
+                    e[q] = g_remote[q][f];
+                else
+                    all = false;
+            if (!all)
+                break;
+            g_log.push_back(e);
         }
     for (auto& [w, sent] : g_specLive)
         if (sent < g_log.size())
@@ -604,8 +730,8 @@ void PumpSpectators()
             for (; sent < g_log.size(); ++sent)
             {
                 Put(b, uint32_t(sent));
-                b.insert(b.end(), g_log[sent].first.begin(), g_log[sent].first.end());
-                b.insert(b.end(), g_log[sent].second.begin(), g_log[sent].second.end());
+                for (auto& pad : g_log[sent])
+                    b.insert(b.end(), pad.begin(), pad.end());
             }
             net::SpecSend(w, MSG_SPEC_INPUT, b.data(), b.size());
         }
@@ -619,13 +745,12 @@ void SpecInputs(const net::Message& m)
         std::memcpy(&g_specEnd, m.data.data(), 4);
     if (m.type != MSG_SPEC_INPUT)
         return;
-    for (const uint8_t* p = m.data.data(); p + 28 <= m.data.data() + m.data.size();)
+    for (const uint8_t* p = m.data.data(); p + 52 <= m.data.data() + m.data.size();)
     {
         const uint32_t f = Get<uint32_t>(p);
         auto& e = g_spec[f];
-        std::memcpy(e.first.data(), p, 12);
-        std::memcpy(e.second.data(), p + 12, 12);
-        p += 24;
+        for (auto& pad : e)
+            std::memcpy(pad.data(), p, 12), p += 12;
     }
 }
 
@@ -656,11 +781,13 @@ bool SpecBeforeFrame(uint32_t frame)
 
 // The in-game Online menu (net/online_overlay.cpp) got GO from its Steam lobby: run a session as host (1) or
 // joiner (2) or spectator (3) from the next scMelee, like PM_NET=host|join|spectate.
-void Arm(int mode)
+void Arm(int mode, int players)
 {
     Config();
     g_mode = mode;
     g_ended = false;
+    if (mode == 1)
+        g_players = std::clamp(players, 2, 4); // a joiner learns it from MSG_HELLO
 }
 
 bool Enabled()
@@ -680,7 +807,7 @@ Stats GetStats()
     st.rollbacks = g_rollbacks, st.rolledFrames = g_rolledFrames, st.maxRollback = g_maxRollback, st.stalls = g_stalls;
     st.rollbacksPerSec = g_rbPerSec;
     st.desync = g_desync;
-    st.frame = uint32_t(std::max<int64_t>(0, g_lastRemote));
+    st.frame = uint32_t(std::max<int64_t>(0, LastRemote()));
     return st;
 }
 
@@ -694,18 +821,28 @@ bool Spectating()
 // still on their CSS / stage select.
 bool WaitType(net::Message& m, uint8_t want, int timeoutMs, bool presenting)
 {
+    // Waiting for the start state (Begin): with 3-4 players the others may already run this match and their inputs
+    // (relayed by the host) arrive first. They are kept for the session (were dropped: that joiner predicted those
+    // frames forever and desynced, 2026-11-14). Other waits drop inputs (a finished match's).
+    std::vector<net::Message> keep;
+    auto done = [&](bool r) {
+        g_stash.insert(g_stash.begin(), std::make_move_iterator(keep.begin()), std::make_move_iterator(keep.end()));
+        return r;
+    };
     const auto until = Clock::now() + std::chrono::milliseconds(timeoutMs);
     for (;;)
     {
         const int left = int(std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count());
         if (left <= 0 || !(presenting ? WaitPresenting(m, left) : WaitNext(m, left)))
-            return false;
+            return done(false);
         if (m.type == want)
-            return true;
+            return done(true);
         if (m.type == MSG_PING)
             net::Send(MSG_PONG, m.data.data(), m.data.size());
+        else if (want == MSG_STATE && (m.type == MSG_INPUT || m.type == MSG_CHECK))
+            keep.push_back(std::move(m));
         else if (m.type != MSG_INPUT && m.type != MSG_CHECK && m.type != MSG_PONG && (m.type < MSG_MENU_START || m.type > MSG_MENU_LEAVE))
-            return true; // something else: let the caller decide (it checks the type)
+            return done(true); // something else: let the caller decide (it checks the type)
     }
 }
 
@@ -795,7 +932,7 @@ void MatchSetup()
     }
     else if (g_mode == 2)
     {
-        net::Send(MSG_PICK, mem::Host(melee + kRecords + (SharedCss() ? kRecord : 0)), kRecord);
+        net::Send(MSG_PICK, mem::Host(melee + kRecords + (SharedCss() ? g_myPort * kRecord : 0)), kRecord);
         const bool got = WaitType(m, MSG_MELEE, 300000, true); // answers the host's pings meanwhile
         if (!got || m.type != MSG_MELEE || m.data.size() < kHead || m.data.size() > kHead + 2)
         {
@@ -813,31 +950,40 @@ void MatchSetup()
     }
     else
     {
-        if (!WaitType(m, MSG_PICK, 300000, true) || m.type != MSG_PICK || m.data.size() != kRecord)
+        std::map<int, std::vector<uint8_t>> picks; // port -> record
+        while (int(picks.size()) < g_players - 1)
         {
-            std::printf("[net] match setup: no pick from the joiner (offline match)\n");
-            g_ended = true;
-            return;
+            if (!WaitType(m, MSG_PICK, 300000, true) || m.type != MSG_PICK || m.data.size() != kRecord)
+            {
+                std::printf("[net] match setup: no pick from a joiner (offline match)\n");
+                g_ended = true;
+                return;
+            }
+            picks[PortOf(m)] = m.data;
         }
+        for (auto& [port, pick] : picks)
+        {
+        m.data = pick;
         // The pick only (byte 0 slot id, 5/6 colour file/colour): player id (2) and start point (8) stay
         // port 2's. The record was the host's CPU, so make it human (1) and give it controller 2 (7,
         // m_controllerNo, 1-based; a CPU has 0 = none, which left the joiner's fighter standing still).
-        uint8_t* r = mem::Host(melee + kRecords + kRecord);
+        uint8_t* r = mem::Host(melee + kRecords + port * kRecord);
         if (SharedCss())
         {
-            // Shared CSS: both sides picked on one character select, so the joiner's port-2 record must equal ours.
+            // Shared CSS: everyone picked on one character select, so each joiner's record must equal ours.
             if (std::memcmp(r, m.data.data(), kRecord))
-                std::printf("[net] CSS DIVERGED: the joiner's port 2 record differs (slot %02X vs ours %02X); the host's wins\n", m.data[0], r[0]);
+                std::printf("[net] CSS DIVERGED: P%d's record differs (slot %02X vs ours %02X); the host's wins\n", port + 1, m.data[0], r[0]);
         }
         else
         {
             r[0] = m.data[0], r[5] = m.data[5], r[6] = m.data[6];
             r[1] = 0; // human
-            r[7] = 2; // controller 2
+            r[7] = uint8_t(port + 1); // controller = port
         }
-        // Ports 1 and 2 are the two players, never CPUs: a CPU toggle on the character select (state byte 1) put
-        // "CPU" over a player's head and let the AI drive their fighter (2026-11-14). Both sides get these records.
-        for (uint32_t port = 0; port < 2; ++port)
+        }
+        // The players' ports are never CPUs: a CPU toggle on the character select (state byte 1) put "CPU" over a
+        // player's head and let the AI drive their fighter (2026-11-14). Everyone gets these records.
+        for (uint32_t port = 0; port < uint32_t(g_players); ++port)
         {
             uint8_t* rec = mem::Host(melee + kRecords + port * kRecord);
             if (rec[1] == 1) // state: 0 human, 1 CPU (other values = no fighter, left alone)
@@ -885,7 +1031,7 @@ void MatchSetup()
         PumpSpectators(); // spectators that connected earlier get the rules now
     }
     g_meleeVisit = PmSceneVisit();
-    for (uint32_t i = 0; i < 2; ++i) // full records in the log (bug reports: who controls which port)
+    for (uint32_t i = 0; i < uint32_t(g_players); ++i) // full records in the log (bug reports: who controls which port)
     {
         std::printf("[net] record %u:", i + 1);
         for (uint32_t k = 0; k < kRecord; ++k)
@@ -927,8 +1073,14 @@ int64_t BeforeFrame(uint32_t frame)
         // end marker.
         if (g_mode == 1)
             for (uint32_t f = uint32_t(g_log.size()); f < frame; ++f)
-                g_log.push_back({ g_local.count(f) ? g_local[f] : Neutral(),
-                    g_remote.count(f) ? g_remote[f] : g_used.count(f) ? g_used[f] : Neutral() });
+            {
+                std::array<Pad, 4> e;
+                for (int q = 0; q < 4; ++q)
+                    e[q] = q == g_myPort ? (g_local.count(f) ? g_local[f] : Neutral())
+                         : q >= g_players ? Unplugged()
+                         : g_remote[q].count(f) ? g_remote[q][f] : g_used[q].count(f) ? g_used[q][f] : Neutral();
+                g_log.push_back(e);
+            }
         g_running = false;
         g_ended = true;
         rollback::SessionStop();
@@ -942,9 +1094,14 @@ int64_t BeforeFrame(uint32_t frame)
         {
             g_ended = false;
             g_meleeVisit = 0;
-            g_local.clear(), g_remote.clear(), g_used.clear();
-            g_lastRemote = -1;
-            g_myChecks.clear(), g_peerChecks.clear(), g_pending.clear(), g_snaps.clear(), g_finalChecks.clear();
+            g_local.clear();
+            for (int q = 0; q < 4; ++q)
+            {
+                g_remote[q].clear(), g_used[q].clear(), g_peerChecks[q].clear();
+                g_lastRemoteP[q] = -1, g_remoteAdvP[q] = 0, g_lastDifferedP[q] = false;
+            }
+            g_compared.clear();
+            g_myChecks.clear(), g_pending.clear(), g_snaps.clear(), g_finalChecks.clear();
             g_lastDiffered = g_desync = false;
             g_lastFrameAt = {};
             g_localAdv = g_remoteAdv = 0, g_skew = 0;
@@ -970,22 +1127,27 @@ int64_t BeforeFrame(uint32_t frame)
     }
     uint32_t wrong = UINT32_MAX;
     net::Message m;
-    while (net::Poll(m))
+    while (Recv(m, -1))
         wrong = std::min(wrong, Handle(m));
-    // Too far ahead of the peer: wait for its inputs (the rewind window is limited).
-    while (int64_t(frame) - g_lastRemote > g_maxAhead && net::Connected())
+    // Too far ahead of a peer: wait for its inputs (the rewind window is limited).
+    while (int64_t(frame) - LastRemote() > g_maxAhead && net::Connected())
     {
         ++g_stalls;
-        if (net::Wait(m, 5000))
+        if (Recv(m, 5000))
             wrong = std::min(wrong, Handle(m));
     }
     CompareChecks();
     // Time sync: how far each side runs past the other's newest input. Equal clocks give equal advantages;
     // the side ahead (skew > 0) delays its next VI retrace a little (at most 3 ms a frame, ~18% slower for a
     // moment) until both run the same frame at the same time.
-    if (g_lastRemote >= 0)
+    if (LastRemote() >= 0)
     {
-        g_localAdv = int(int64_t(frame) - (g_lastRemote - g_delay));
+        // The host runs against its slowest joiner (smallest advantage); a joiner against the host.
+        g_remoteAdv = INT32_MAX;
+        for (int q = 0; q < g_players; ++q)
+            if (Remote(q) && (g_mode == 1 || q == 0))
+                g_remoteAdv = std::min(g_remoteAdv, g_remoteAdvP[q]);
+        g_localAdv = int(int64_t(frame) - (LastRemote() - g_delay));
         g_skew = g_skew * 0.95 + 0.05 * (g_localAdv - g_remoteAdv) / 2.0;
         if (g_skew > 0.75)
             sched::DelayRetrace(int(std::min(3000.0, (g_skew - 0.5) * 2000.0)));
@@ -1000,11 +1162,13 @@ int64_t BeforeFrame(uint32_t frame)
     {
         // Correct every frame from the first wrong one with what is known now (received or re-predicted).
         for (uint32_t f = wrong; f < frame; ++f)
-        {
-            const Pad pad = g_remote.count(f) ? g_remote[f] : Predict(f);
-            g_used[f] = pad;
-            rollback::PatchPad(f, OtherPort(), pad.data());
-        }
+            for (int q = 0; q < g_players; ++q)
+                if (Remote(q))
+                {
+                    const Pad pad = g_remote[q].count(f) ? g_remote[q][f] : Predict(q, f);
+                    g_used[q][f] = pad;
+                    rollback::PatchPad(f, q, pad.data());
+                }
         ++g_rollbacks;
         g_rolledFrames += frame - wrong;
         g_maxRollback = std::max(g_maxRollback, frame - wrong);
@@ -1017,7 +1181,7 @@ int64_t BeforeFrame(uint32_t frame)
     // rewind to an earlier frame is pending (that re-simulation recomputes them).
     for (auto it = g_pending.begin(); it != g_pending.end();)
     {
-        if (g_lastRemote < int64_t(it->first) - 1 || (target >= 0 && uint32_t(target) < it->first))
+        if (LastRemote() < int64_t(it->first) - 1 || (target >= 0 && uint32_t(target) < it->first))
             break;
         g_myChecks[it->first] = it->second;
         g_finalChecks[it->first] = it->second;
@@ -1028,12 +1192,15 @@ int64_t BeforeFrame(uint32_t frame)
     }
     PumpSpectators();
     if (frame % 600 == 0)
-        std::printf("[net] frame %u: newest remote input %lld\n", frame, (long long)g_lastRemote);
+        std::printf("[net] frame %u: newest remote input %lld\n", frame, (long long)LastRemote());
     // Forget what no rewind can reach any more.
     const uint32_t keep = frame > 64 ? frame - 64 : 0;
-    g_used.erase(g_used.begin(), g_used.lower_bound(keep));
     g_local.erase(g_local.begin(), g_local.lower_bound(keep));
-    g_remote.erase(g_remote.begin(), g_remote.lower_bound(keep));
+    for (int q = 0; q < 4; ++q)
+    {
+        g_used[q].erase(g_used[q].begin(), g_used[q].lower_bound(keep));
+        g_remote[q].erase(g_remote[q].begin(), g_remote[q].lower_bound(keep));
+    }
     return target;
 }
 
@@ -1048,7 +1215,10 @@ void OnPads(uint8_t* base, uint32_t status, uint32_t frame)
         auto it = g_spec.find(frame);
         if (it == g_spec.end())
             std::printf("[net] spectator: no input for frame %u\n", frame);
-        WritePads(base, status, it != g_spec.end() ? it->second.first : Neutral(), it != g_spec.end() ? it->second.second : Neutral());
+        if (it != g_spec.end())
+            std::memcpy(base + status, it->second.data(), 48), mem::MarkDirty(status, 48);
+        else
+            WritePads(base, status, { Neutral(), Neutral(), Neutral(), Neutral() });
         return;
     }
     Pad local;
@@ -1060,15 +1230,18 @@ void OnPads(uint8_t* base, uint32_t status, uint32_t frame)
         g_local[at] = local;
         SendInput(at, local);
     }
-    const Pad mine = g_local.count(frame) ? g_local[frame] : Neutral();
-    const Pad other = g_remote.count(frame) ? g_remote[frame] : Predict(frame);
-    g_used[frame] = other;
-    WritePads(base, status, MyPort() == 0 ? mine : other, MyPort() == 0 ? other : mine);
+    std::array<Pad, 4> pads;
+    for (int q = 0; q < g_players; ++q)
+        if (q == g_myPort)
+            pads[q] = g_local.count(frame) ? g_local[frame] : Neutral();
+        else
+            pads[q] = g_used[q][frame] = g_remote[q].count(frame) ? g_remote[q][frame] : Predict(q, frame);
+    WritePads(base, status, pads);
     static const bool log = std::getenv("PM_NET_PADLOG") != nullptr;
     if (log && frame < 400)
     {
         std::printf("[padlog] %u", frame);
-        for (int k = 0; k < 24; ++k)
+        for (int k = 0; k < 36; ++k)
             std::printf("%s%02X", k % 12 ? "" : " ", base[status + k]);
         std::printf("\n");
     }
@@ -1157,7 +1330,7 @@ std::string g_curScene;
 uint32_t g_menuTag = 0;      // lockstep scenes entered since the link
 uint32_t g_menuFrame = 0;    // frames run in the current one
 int g_menuDelay = 4;
-std::map<uint64_t, Pad> g_menuLocal, g_menuRemote;
+std::map<uint64_t, Pad> g_menuLocal, g_menuRemote[4];
 std::map<uint32_t, uint32_t> g_menuLeft; // tag -> frames the peer ran in it before leaving
 std::map<uint32_t, uint32_t> g_menuSeed; // tag -> host's RNG state (joiner)
 uint64_t MenuKey(uint32_t tag, uint32_t f) { return (uint64_t(tag) << 32) | f; }
@@ -1165,17 +1338,21 @@ uint64_t MenuKey(uint32_t tag, uint32_t f) { return (uint64_t(tag) << 32) | f; }
 void MenuHandle(const net::Message& m)
 {
     const uint8_t* p = m.data.data();
-    if (m.type == MSG_MENU_INPUT && m.data.size() >= 8 + 12)
+    if (m.type == MSG_MENU_INPUT && m.data.size() >= 1 + 8 + 12)
     {
+        const int port = Get<uint8_t>(p) & 3;
         const uint32_t tag = Get<uint32_t>(p), f = Get<uint32_t>(p);
         Pad pad;
         std::memcpy(pad.data(), p, 12);
-        g_menuRemote[MenuKey(tag, f)] = pad;
+        g_menuRemote[port][MenuKey(tag, f)] = pad;
     }
-    else if (m.type == MSG_MENU_LEAVE && m.data.size() >= 8)
+    else if (m.type == MSG_MENU_LEAVE && m.data.size() >= 1 + 8)
     {
-        const uint32_t tag = Get<uint32_t>(p);
-        g_menuLeft[tag] = Get<uint32_t>(p);
+        p += 1; // port
+        const uint32_t tag = Get<uint32_t>(p), left = Get<uint32_t>(p);
+        // Several players: the first one to leave counts.
+        if (auto l = g_menuLeft.find(tag); l == g_menuLeft.end() || left < l->second)
+            g_menuLeft[tag] = left;
     }
     else if (m.type == MSG_MENU_START && m.data.size() >= 8)
     {
@@ -1184,7 +1361,7 @@ void MenuHandle(const net::Message& m)
     }
     else if (m.type == MSG_PING)
         net::Send(MSG_PONG, m.data.data(), m.data.size());
-    else if (m.type != MSG_PONG)
+    else if (m.type != MSG_PONG && m.type != MSG_INPUT && m.type != MSG_CHECK) // inputs/checks: a finished match's
         g_stash.push_back(m);
 }
 
@@ -1192,7 +1369,7 @@ void MenuHandle(const net::Message& m)
 bool MenuPump(int ms)
 {
     net::Message m;
-    if (!net::Wait(m, ms))
+    if (!Recv(m, ms, false))
         return false;
     MenuHandle(m);
     return true;
@@ -1246,8 +1423,9 @@ void MenuScene(const std::string& scene)
 {
     if (g_menuOn)
     {
-        const uint32_t d[2] = { g_menuTag, g_menuFrame };
-        net::Send(MSG_MENU_LEAVE, d, sizeof d);
+        std::vector<uint8_t> d;
+        Put(d, uint8_t(g_myPort)), Put(d, g_menuTag), Put(d, g_menuFrame);
+        net::Send(MSG_MENU_LEAVE, d.data(), d.size());
         MenuStop(nullptr);
     }
     g_curScene = scene;
@@ -1266,7 +1444,8 @@ void MenuScene(const std::string& scene)
     ++g_menuTag;
     g_menuFrame = 0;
     g_menuLocal.erase(g_menuLocal.begin(), g_menuLocal.lower_bound(MenuKey(g_menuTag, 0)));
-    g_menuRemote.erase(g_menuRemote.begin(), g_menuRemote.lower_bound(MenuKey(g_menuTag, 0)));
+    for (auto& r : g_menuRemote)
+        r.erase(r.begin(), r.lower_bound(MenuKey(g_menuTag, 0)));
     if (g_delayWanted >= 0)
         g_menuDelay = std::max(1, g_delayWanted);
     if (g_mode == 1)
@@ -1306,7 +1485,7 @@ void MenuPads(uint8_t* base, uint32_t status)
     if (!g_menuOn)
     {
         if (g_bootSync && !g_sceneFree && !g_running && g_curScene != "scMelee")
-            WritePads(base, status, Neutral(), Neutral());
+            WritePads(base, status, { Neutral(), Neutral(), Neutral(), Neutral() });
         return;
     }
     while (MenuPump(0))
@@ -1319,18 +1498,24 @@ void MenuPads(uint8_t* base, uint32_t status)
         const uint32_t at = f + uint32_t(g_menuDelay);
         g_menuLocal[MenuKey(g_menuTag, at)] = local;
         std::vector<uint8_t> b;
-        Put(b, g_menuTag), Put(b, at);
+        Put(b, uint8_t(g_myPort)), Put(b, g_menuTag), Put(b, at);
         b.insert(b.end(), local.begin(), local.end());
         net::Send(MSG_MENU_INPUT, b.data(), b.size());
     }
-    Pad mine = Neutral(), other = Neutral();
+    std::array<Pad, 4> pads = { Neutral(), Neutral(), Neutral(), Neutral() };
     if (f >= uint32_t(g_menuDelay))
     {
         const auto key = MenuKey(g_menuTag, f);
-        mine = g_menuLocal[key];
+        pads[g_myPort] = g_menuLocal[key];
         const auto t0 = Clock::now();
         bool waiting = false;
-        while (!g_menuRemote.count(key))
+        auto allIn = [&] {
+            for (int q = 0; q < g_players; ++q)
+                if (Remote(q) && !g_menuRemote[q].count(key))
+                    return false;
+            return true;
+        };
+        while (!allIn())
         {
             // The other side left this scene after `left` frames. Same inputs leave at the same frame, so running
             // past that means the two character selects went apart.
@@ -1365,10 +1550,12 @@ void MenuPads(uint8_t* base, uint32_t status)
         }
         if (waiting)
             online::SetWaiting(nullptr);
-        if (auto it = g_menuRemote.find(key); it != g_menuRemote.end())
-            other = it->second;
+        for (int q = 0; q < g_players; ++q)
+            if (Remote(q))
+                if (auto it = g_menuRemote[q].find(key); it != g_menuRemote[q].end())
+                    pads[q] = it->second;
     }
-    WritePads(base, status, MyPort() == 0 ? mine : other, MyPort() == 0 ? other : mine);
+    WritePads(base, status, pads);
     static const bool padLog = std::getenv("PM_NET_PADLOG") != nullptr;
     if (padLog && f % 20 == 0)
     {
@@ -1378,14 +1565,15 @@ void MenuPads(uint8_t* base, uint32_t status)
         std::printf("\n");
     }
     g_menuLocal.erase(g_menuLocal.begin(), g_menuLocal.lower_bound(MenuKey(g_menuTag, f)));
-    g_menuRemote.erase(g_menuRemote.begin(), g_menuRemote.lower_bound(MenuKey(g_menuTag, f)));
+    for (auto& r : g_menuRemote)
+        r.erase(r.begin(), r.lower_bound(MenuKey(g_menuTag, f)));
 }
 
 // ---- Boot sync (docs/design_online.md "Rooms", step 2) ----
 // Players started by a room (PM_NET=host|join when the process starts; PM_NET_BOOTSYNC=0 turns it off): before
 // the first guest instruction both games meet, the host sends its save files (autosv0/1.bin: rules, names,
 // unlocks change the menus) and the joiner boots from a copy of its own NAND with those files in place
-// (logs/nand_online; its own save stays untouched). Both then run frame-locked from frame 0, and every menu from
+// (logs/nand_online_p<port>; its own save stays untouched). Both then run frame-locked from frame 0, and every menu from
 // the title on runs in lockstep (MenuScene / MenuPads), like the character select.
 namespace
 {
@@ -1410,7 +1598,7 @@ void PreBoot(const std::filesystem::path& root)
     std::printf("[net] boot sync: waiting for the other player\n");
     std::fflush(stdout);
     g_bootDeadline = Clock::now() + std::chrono::seconds(90);
-    if (!(g_mode == 1 ? net::Listen(Port(), BootIdle) : net::Connect(PeerAddr(), Port(), BootIdle)))
+    if (!(g_mode == 1 ? net::Listen(Port(), BootIdle, g_players - 1) : net::Connect(PeerAddr(), Port(), BootIdle)) || !Hello())
     {
         std::printf("[net] boot sync: the other player did not arrive; starting alone (the character select links later)\n");
         return;
@@ -1443,7 +1631,8 @@ void PreBoot(const std::filesystem::path& root)
             net::Close();
             return;
         }
-        const fs::path tmp = root / "logs" / "nand_online";
+        // One folder per player port: two joiners on one PC (tests) must not share a save folder.
+        const fs::path tmp = root / "logs" / ("nand_online_p" + std::to_string(g_myPort + 1));
         std::error_code ec;
         fs::remove_all(tmp, ec);
         fs::create_directories(tmp, ec);

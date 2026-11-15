@@ -76,7 +76,8 @@ namespace
 
     // Debug screenshots: PM_SCREENSHOT_DIR=<dir> [PM_SCREENSHOT_EVERY=<frames>] reads the EFB back
     // (Aurora readback) right before a display copy and saves it as BMP a few frames later.
-    const char* shotDir = std::getenv("PM_SCREENSHOT_DIR");
+    // Not on the null backend (black frames; in multi-instance tests they overwrote the real ones).
+    const char* shotDir = std::getenv("PM_GFX_BACKEND") && !std::strcmp(std::getenv("PM_GFX_BACKEND"), "null") ? nullptr : std::getenv("PM_SCREENSHOT_DIR");
     int shotEvery = std::getenv("PM_SCREENSHOT_EVERY") ? std::atoi(std::getenv("PM_SCREENSHOT_EVERY")) : 300;
     uint64_t shotStream = 0, shotKey = 0;
     uint32_t shotW = 0, shotH = 0;

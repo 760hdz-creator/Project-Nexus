@@ -19,7 +19,7 @@ inline int RoomCodeFilter(ImGuiInputTextCallbackData* d)
     return 0;
 }
 
-// s: UI scale. maxPlayers: playing slots in a room today (2; P3/P4 show as coming later).
+// s: UI scale. Up to 4 players: P1 host, P2-P4 the first members who joined to play.
 inline void DrawRooms(LobbyClient& c, float s)
 {
     using S = LobbyClient;
@@ -97,19 +97,17 @@ inline void DrawRooms(LobbyClient& c, float s)
         ImGui::TextUnformatted("Public room");
 
     ImGui::SeparatorText("Players");
-    const S::Member* slot[3] = {};
+    const S::Member* slot[5] = {};
     for (const S::Member& m : c.members)
-        if (m.slot == 1 || m.slot == 2)
+        if (m.slot >= 1 && m.slot <= 4)
             slot[m.slot] = &m;
     for (int p = 1; p <= 4; ++p)
     {
         ImGui::PushID(p);
-        if (p > 2)
-            ImGui::TextDisabled("P%d  (3-4 players: coming later)", p);
-        else if (const S::Member* m = slot[p])
+        if (const S::Member* m = slot[p])
         {
             ImGui::Text("P%d  %s%s", p, m->name.c_str(), p == 1 ? "  (host)" : "");
-            if (host && p == 2)
+            if (host && p >= 2)
             {
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Kick"))

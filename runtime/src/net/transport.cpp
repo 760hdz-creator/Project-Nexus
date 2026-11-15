@@ -34,16 +34,21 @@ namespace net
 {
 namespace
 {
-Socket g_sock = INVALID_SOCKET;
+// Player peers: the host has one per joiner (index = joiner order), a joiner/spectator has one (the host).
+struct Peer
+{
+    Socket sock = INVALID_SOCKET;
+    std::atomic<bool> up{ false };
+};
+std::vector<std::shared_ptr<Peer>> g_peers;
 bool g_abortWait = false;
-std::atomic<bool> g_connected{ false };
+std::atomic<bool> g_connected{ false }; // every peer still up
 std::mutex g_lock, g_sendLock;
 std::condition_variable g_cv;
 std::deque<Message> g_queue;
 std::deque<std::chrono::steady_clock::time_point> g_due; // per queued message: when it may be delivered
 // PM_NET_LAG=<ms>: test latency, every received message is held this long before delivery.
 const std::chrono::milliseconds g_lag{ std::getenv("PM_NET_LAG") ? std::atoi(std::getenv("PM_NET_LAG")) : 0 };
-std::thread g_reader;
 
 bool Startup()
 {
@@ -111,13 +116,14 @@ bool SendAll(Socket sock, const char* p, size_t left)
     return true;
 }
 
-void Reader()
+void Reader(std::shared_ptr<Peer> peer, uint8_t from)
 {
     for (;;)
     {
         Message m;
-        if (!RecvMessage(g_sock, m))
+        if (!RecvMessage(peer->sock, m))
             break;
+        m.from = from;
         {
             std::lock_guard<std::mutex> l(g_lock);
             g_queue.push_back(std::move(m));
@@ -125,9 +131,10 @@ void Reader()
         }
         g_cv.notify_one();
     }
+    peer->up = false;
     g_connected = false;
     g_cv.notify_all();
-    std::printf("[net] peer disconnected\n");
+    std::printf("[net] peer %u disconnected\n", from);
     std::fflush(stdout);
 }
 
@@ -135,14 +142,16 @@ void Started(Socket s)
 {
     int one = 1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
-    g_sock = s;
+    auto peer = std::make_shared<Peer>();
+    peer->sock = s;
+    peer->up = true;
+    g_peers.push_back(peer);
     g_connected = true;
-    g_reader = std::thread(Reader);
-    g_reader.detach();
+    std::thread(Reader, peer, uint8_t(g_peers.size() - 1)).detach();
 }
 } // namespace
 
-bool Listen(uint16_t port, void (*idle)())
+bool Listen(uint16_t port, void (*idle)(), int count)
 {
     if (!Startup())
         return false;
@@ -155,39 +164,50 @@ bool Listen(uint16_t port, void (*idle)())
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
     a.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (bind(l, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(l, 1) != 0)
+    if (bind(l, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(l, 4) != 0)
     {
         std::printf("[net] cannot listen on port %u\n", port);
         CloseSocket(l);
         return false;
     }
-    std::printf("[net] waiting for a peer on port %u\n", port);
+    std::printf("[net] waiting for %d peer(s) on port %u\n", count, port);
     std::fflush(stdout);
     g_abortWait = false;
-    while (idle)
+    while (int(g_peers.size()) < count)
     {
-        if (g_abortWait)
+        while (idle)
+        {
+            if (g_abortWait)
+            {
+                CloseSocket(l);
+                std::printf("[net] stopped waiting for peers\n");
+                Close();
+                return false;
+            }
+            fd_set fds;
+            FD_ZERO(&fds);
+            FD_SET(l, &fds);
+            timeval tv{ 0, 16000 };
+            if (select(int(l + 1), &fds, nullptr, nullptr, &tv) > 0)
+                break;
+            idle();
+        }
+        Socket s = accept(l, nullptr, nullptr);
+        if (s == INVALID_SOCKET)
         {
             CloseSocket(l);
-            std::printf("[net] stopped waiting for a peer\n");
+            Close();
             return false;
         }
-        fd_set fds;
-        FD_ZERO(&fds);
-        FD_SET(l, &fds);
-        timeval tv{ 0, 16000 };
-        if (select(int(l + 1), &fds, nullptr, nullptr, &tv) > 0)
-            break;
-        idle();
+        Started(s);
+        std::printf("[net] peer %zu connected\n", g_peers.size() - 1);
+        std::fflush(stdout);
     }
-    Socket s = accept(l, nullptr, nullptr);
     CloseSocket(l);
-    if (s == INVALID_SOCKET)
-        return false;
-    Started(s);
-    std::printf("[net] peer connected\n");
     return true;
 }
+
+int PeerCount() { return int(g_peers.size()); }
 
 void AbortWait() { g_abortWait = true; }
 
@@ -225,13 +245,25 @@ bool Connect(const char* address, uint16_t port, void (*idle)())
     return false;
 }
 
+bool SendTo(int peer, uint8_t type, const void* data, size_t size)
+{
+    if (peer < 0 || peer >= int(g_peers.size()) || !g_peers[peer]->up)
+        return false;
+    const std::vector<char> buf = Framed(type, data, size);
+    std::lock_guard<std::mutex> l(g_sendLock);
+    return SendAll(g_peers[peer]->sock, buf.data(), buf.size());
+}
+
 bool Send(uint8_t type, const void* data, size_t size)
 {
     if (!g_connected)
         return false;
     const std::vector<char> buf = Framed(type, data, size);
     std::lock_guard<std::mutex> l(g_sendLock);
-    return SendAll(g_sock, buf.data(), buf.size());
+    bool ok = true;
+    for (auto& p : g_peers)
+        ok = SendAll(p->sock, buf.data(), buf.size()) && ok;
+    return ok;
 }
 
 bool Poll(Message& out)
@@ -268,9 +300,10 @@ bool Connected() { return g_connected; }
 
 void Close()
 {
-    if (g_sock != INVALID_SOCKET)
-        CloseSocket(g_sock);
-    g_sock = INVALID_SOCKET;
+    for (auto& p : g_peers)
+        if (p->sock != INVALID_SOCKET)
+            CloseSocket(p->sock);
+    g_peers.clear(); // readers keep their own shared_ptr until their recv fails
     g_connected = false;
 }
 

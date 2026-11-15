@@ -47,6 +47,7 @@ struct LobbyClient
     std::vector<Friend> friends, friendsNext;
     bool friendsLoading = false;
     std::string goRole; // "host"/"join"/"spectate" once the match should start; the caller takes it
+    int goPlayers = 2;  // host: players in the session (GO host <peer> <players>)
     std::string tag;    // "<game id>:<exe hash>": only identical builds list each other
 
     // FNV-64 of a file (the game exe: generated code + runtime; different builds would desync).
@@ -240,7 +241,7 @@ struct LobbyClient
         else if (cmd == "INVITE")
             Join(arg);
         else if (cmd == "GO")
-            goRole = word(0);
+            goRole = word(0), goPlayers = word(0) == "host" && !word(2).empty() ? std::atoi(word(2).c_str()) : 2;
         else if (cmd == "ERROR")
             message = arg, messageError = true;
     }

@@ -11,14 +11,17 @@ namespace net
 struct Message
 {
     uint8_t type = 0;
+    uint8_t from = 0; // peer it came from (host: joiner order; others: 0 = the host)
     std::vector<uint8_t> data;
 };
 
 // idle (optional) runs about every 16 ms while waiting (the game presents a frame there; window stays alive).
-bool Listen(uint16_t port, void (*idle)() = nullptr);                       // host: accept one peer (blocks)
+bool Listen(uint16_t port, void (*idle)() = nullptr, int count = 1);        // host: accept `count` peers (blocks)
 bool Connect(const char* address, uint16_t port, void (*idle)() = nullptr); // client: retries (~30 s, 300 s with idle)
 void AbortWait();                                   // from idle: Listen/Connect give up (return false)
-bool Send(uint8_t type, const void* data, size_t size);
+bool Send(uint8_t type, const void* data, size_t size);             // to every peer
+bool SendTo(int peer, uint8_t type, const void* data, size_t size); // to one peer
+int PeerCount();
 bool Poll(Message& out);                            // next received message, if any
 bool Wait(Message& out, int timeoutMs);             // blocks until one arrives (false on timeout/close)
 bool Connected();

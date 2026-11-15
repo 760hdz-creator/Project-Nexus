@@ -1227,6 +1227,7 @@ int main(int argc, char** argv)
         {
             settings.selected = onlineFor;
             SetEnv("PM_NET", online.goRole.c_str());
+            SetEnv("PM_NET_PLAYERS", std::to_string(online.goPlayers).c_str());
             launchNow = true;
             online.goRole.clear();
         }
@@ -1463,6 +1464,7 @@ int main(int argc, char** argv)
             std::string err;
             const bool ok = Launch(settings.selected, err);
             SetEnv("PM_NET", nullptr); // only an online launch plays online
+            SetEnv("PM_NET_PLAYERS", nullptr);
             SetEnv("PM_OPEN_CONTROLS", nullptr);
             if (ok)
             {

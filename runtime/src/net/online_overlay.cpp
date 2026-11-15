@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace session { void Arm(int mode); bool Running(); bool SharedCss(); }
+namespace session { void Arm(int mode, int players); bool Running(); bool SharedCss(); }
 #include "session_stats.h"
 
 namespace online
@@ -162,7 +162,7 @@ void Draw()
     if (!g_client.goRole.empty())
     {
         // pm_net relays port 28100 (players) or 28110 (spectators): the session defaults.
-        session::Arm(g_client.goRole == "host" ? 1 : g_client.goRole == "join" ? 2 : 3);
+        session::Arm(g_client.goRole == "host" ? 1 : g_client.goRole == "join" ? 2 : 3, g_client.goPlayers);
         g_armed = true;
         if (g_client.goRole == "spectate")
             g_armedText = "Spectating: the game goes to the match by itself (leave the pad alone); the match comes from the host.";

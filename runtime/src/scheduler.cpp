@@ -52,6 +52,7 @@ namespace
     clock::time_point nextRetrace;
     bool decArmed = false;
     clock::time_point decDeadline;
+    uint64_t decDeadlineTb = 0; // the same deadline in guest time (menu lockstep fires by it)
     constexpr auto RETRACE_PERIOD = std::chrono::nanoseconds(16683350); // 59.94 Hz
     constexpr auto AUDIO_PERIOD = std::chrono::microseconds(3000);      // one AX frame: 96 samples @ 32 kHz
     clock::time_point nextAudio;
@@ -196,6 +197,17 @@ namespace sched
         decArmed = int32_t(ticks) >= 0;
         if (logSched) std::printf("[sched] mtdec %d\n", int32_t(ticks));
         decDeadline = clock::now() + std::chrono::nanoseconds(uint64_t(ticks) * 1000000000ull / 60750000ull);
+        decDeadlineTb = PpcGuestTimebase() + ticks;
+    }
+
+    // Guest time as interrupt work sees it (frame mode: the current frame's time).
+    uint64_t InterruptTime()
+    {
+        const bool was = timebase::g_inInterrupt;
+        timebase::g_inInterrupt = true;
+        const uint64_t t = PpcGuestTimebase();
+        timebase::g_inInterrupt = was;
+        return t;
     }
 
     // PM_PERF=1: every 600 retraces print the busy share of wall time (all host work: guest code, GX, audio).
@@ -275,7 +287,10 @@ namespace sched
                 if (!noAx && !rollback::Active() && !menulock::On()) // menu lockstep: AX per frame (rollback.cpp)
                     checked("audio", [] { audio::RunFrame(); });
             }
-            if (decArmed && now >= decDeadline)
+            // Menu lockstep (frame-locked time): alarms fire by guest time, i.e. at the first idle point of the
+            // frame whose time reaches them, the same frame on every PC. By wall clock a logo or title timeout could
+            // end a frame earlier on one side and the shared menus went apart (2026-11-14).
+            if (decArmed && (menulock::On() ? InterruptTime() >= decDeadlineTb : now >= decDeadline))
             {
                 decArmed = false;
                 if (logSched) std::printf("[sched] decrementer fires\n");
