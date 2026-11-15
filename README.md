@@ -35,7 +35,7 @@ downloads below). The launcher builds each game on your own PC from your own fil
 |---|---|---|
 | **Super Smash Bros. Brawl (USA) Rev 2** disc image (`.wbfs` or `.iso`, game ID `RSBE01`) | All three games | Dump it yourself from your own disc and Wii (e.g. with CleanRip). The launcher checks the files against the known Rev 2 hashes. |
 | **Project+ v3.2.1 (Wii)** `.zip` | Project+ | [Download (prepared for Project Nexus)](https://drive.google.com/file/d/1XZkUNBm3x1MMLc0WViCqLjaK71_63oQI/view?usp=drive_link). This is a modified copy of the Project+ team's release, set up so Project Nexus can build it. Project+ is made by the [Project+ team](https://projectplusgame.com/), all credit to them. |
-| **Super Smash REX 0½ Hotfix 1 (Wii)** `.zip` | REX | [Download (prepared for Project Nexus)](https://drive.google.com/file/d/164tmX1CAEVHbWLWwHiJTa6g712XsdzX/view?usp=drive_link). A modified copy of the REX Development Team's release, set up so Project Nexus can build it. Super Smash REX is made by the REX Development Team, all credit to them. |
+| **Super Smash REX 0½ Hotfix 1 (Wii)** `.zip` | REX | [Download (prepared for Project Nexus)](https://drive.google.com/file/d/164tmX1CAEVHbWLWwHiJTa6g712XsdzX/view?usp=drive_link). A modified copy of the REX Development Team's release, set up so Project Nexus can build it. Super Smash REX is made by the [REX Development Team](https://www.rexbuild.site/downloads), all credit to them. |
 | **Build tools** (Microsoft C++ Build Tools + LLVM, free, about 3 GB) | All games (**required**) | Installed for you by the installer: keep "Install the build tools" checked. Without them SET UP cannot build any game. |
 | A Windows 10/11 PC (x64) | | About 10 GB free disk space per game while building (2 GB per built game afterwards), 8 GB RAM or more. |
 
@@ -297,7 +297,7 @@ Requirements: VS 2022 Build Tools, LLVM (clang-cl), CMake, Ninja, Python 3.
 ## Credits
 
 - **Project+**: the [Project+ team](https://projectplusgame.com/), creators of Project+ v3.2.1.
-- **Super Smash REX**: the REX Development Team, creators of Super Smash REX 0½.
+- **Super Smash REX**: the [REX Development Team](https://www.rexbuild.site/downloads), creators of Super Smash REX 0½.
 - The recompiler and runtime were written for this project. References only, no code copied:
   the [Brawl decompilation](https://github.com/doldecomp/brawl) (symbols), BrawlRecompiled (GPLv3,
   read-only reference), Dolphin (paired-single semantics).
