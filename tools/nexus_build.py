@@ -336,8 +336,10 @@ def default_jobs():
 
 
 def cmake_build(src, build, extra, env, jobs, target, log, phase):
+    # CMCLDEPS_RC=0: some cmake installs ship no cmcldeps.exe; the RC rule then runs "RC <args>" = rc.exe RC1107.
     run(["cmake", "-S", src, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-         "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl", *extra], env=env, log=log)
+         "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl", "-DCMAKE_NINJA_CMCLDEPS_RC=0", *extra],
+        env=env, log=log)
     run(["cmake", "--build", build, "--config", "Release", "--target", target, "--", f"-j{jobs}"], env=env,
         log=log.with_suffix(".build.log"), phase=phase)
 
