@@ -3,7 +3,8 @@
 // ProjectNexus-Setup-*.exe asset. Update: download that installer to %TEMP% (progress), run it silently
 // into the same folder (/MERGETASKS=!buildtools: no admin prompt), the launcher quits; the installer
 // starts the new launcher. Games built by an older version then show "rebuild" (VERSION stamp).
-// Windows only (WinHTTP); elsewhere the panel says updates are not available.
+// Windows: WinHTTP. Linux: the check runs curl; the update opens the release page (asset ProjectNexus-Linux-*.tar.gz)
+// in the browser, the player unpacks it over the old folder.
 #pragma once
 #include <algorithm>
 #include <atomic>
@@ -24,7 +25,13 @@ namespace upd
 {
     constexpr const wchar_t* kHost = L"git.8gramlabs.com";
     constexpr const char* kRepo = "8gramlabs/Project-Nexus";
+#ifdef _WIN32
     constexpr const char* kAsset = "ProjectNexus-Setup"; // installer asset name prefix (.exe)
+    constexpr const char* kAssetExt = ".exe";
+#else
+    constexpr const char* kAsset = "ProjectNexus-Linux"; // release tarball name prefix
+    constexpr const char* kAssetExt = ".tar.gz";
+#endif
 
     // Dev/testing only: PM_UPDATE_REPO=<owner/repo>, PM_UPDATE_ASSET=<asset prefix>.
     inline std::string Env(const char* k, const char* def)
@@ -205,13 +212,42 @@ namespace upd
             return ok;
         }
 
+        bool GetJson(const std::string& path, std::string& body, int& status)
+        {
+            return Get(std::wstring(L"https://") + kHost + std::filesystem::path(path).wstring(), &body, nullptr, status);
+        }
+#else
+        // curl (present on nearly every desktop Linux); last output line = HTTP status.
+        bool GetJson(const std::string& path, std::string& body, int& status)
+        {
+            for (char c : path)
+                if (!(isalnum((unsigned char)c) || std::string("/-_.").find(c) != std::string::npos))
+                    return false; // the path goes into a shell command
+            std::string cmd = "curl -sSL --max-time 20 -H 'Accept: application/json' -w '\\n%{http_code}' "
+                              "'https://git.8gramlabs.com" + path + "' 2>/dev/null";
+            FILE* p = popen(cmd.c_str(), "r");
+            if (!p)
+                return false;
+            char buf[1 << 14];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof(buf), p)) > 0)
+                body.append(buf, n);
+            const int rc = pclose(p);
+            size_t nl = body.rfind('\n');
+            if (rc != 0 || nl == std::string::npos)
+                return false;
+            status = std::atoi(body.c_str() + nl + 1);
+            body.resize(nl);
+            return status > 0;
+        }
+#endif
+
         void DoCheck()
         {
             std::string body;
             int status = 0;
             std::string repo = Env("PM_UPDATE_REPO", kRepo), prefix = Env("PM_UPDATE_ASSET", kAsset);
-            std::wstring path = std::filesystem::path("/api/v1/repos/" + repo + "/releases/latest").wstring();
-            if (!Get(std::wstring(L"https://") + kHost + path, &body, nullptr, status))
+            if (!GetJson("/api/v1/repos/" + repo + "/releases/latest", body, status))
                 return Fail("Could not reach git.8gramlabs.com. Check your internet connection.");
             if (status == 404) // no release published yet
             {
@@ -229,7 +265,8 @@ namespace upd
                 std::string u = JsonString(body, "browser_download_url", p, &e);
                 if (u.empty())
                     break;
-                if (u.find(prefix) != std::string::npos && u.size() > 4 && u.substr(u.size() - 4) == ".exe")
+                const std::string ext = kAssetExt;
+                if (u.find(prefix) != std::string::npos && u.size() > ext.size() && u.substr(u.size() - ext.size()) == ext)
                 {
                     url = u;
                     break;
@@ -248,6 +285,7 @@ namespace upd
                 state = Available;
         }
 
+#ifdef _WIN32
         void DoDownload()
         {
             std::string url, tag;
@@ -264,8 +302,12 @@ namespace upd
             state = Ready;
         }
 #else
-        void DoCheck() { Fail("Updates are Windows only for now."); }
-        void DoDownload() { Fail("Updates are Windows only for now."); }
+        // Linux: the browser downloads the tarball (the player unpacks it over this folder).
+        void DoDownload()
+        {
+            std::system((std::string("xdg-open '") + kReleasesPage + "/latest' >/dev/null 2>&1 &").c_str());
+            state = Available;
+        }
 #endif
     };
 }

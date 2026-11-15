@@ -10,15 +10,17 @@
 #include "imgui_impl_sdlrenderer3.h"
 #include "icon_rgba.h"
 #ifdef _WIN32
-#include "../src/net/lobby_client.h"
+#include "../src/net/lobby_client.h" // winsock2.h: before updater.h's windows.h
 #include "../src/net/room_ui.h"
+#endif
 #include "../src/gpu/gfx_settings.h"
 #include "updater.h"
-#endif
 
 #include <algorithm>
+#include <cerrno>
 #include <cfloat>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <atomic>
 #include <filesystem>
@@ -44,6 +46,12 @@
 #include <shlobj.h>
 #include "steam_shortcut.h"
 #undef small // rpcndr.h macro; clashes with fonts.small
+#else
+#include <csignal>
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -62,13 +70,19 @@ namespace
         const char* modDir;   // mod folder on the SD (holds pf/); nullptr = vanilla
     };
 
+    // Build dirs match tools/nexus_build.py: Windows build*, Linux build_linux* (one tree can hold both).
+#ifdef _WIN32
+#define PM_BUILD_DIR "build"
+#else
+#define PM_BUILD_DIR "build_linux"
+#endif
     const Version kVersions[] = {
         { "brawl", "Super Smash Bros. Brawl", "The original game (USA, Rev 2).",
-          "build", "brawl", "Disc/DATA", "the extracted disc (Disc/DATA)", nullptr },
+          PM_BUILD_DIR, "brawl", "Disc/DATA", "the extracted disc (Disc/DATA)", nullptr },
         { "pplus", "Project+ v3.2.1", "Competitive Brawl mod, built in natively.",
-          "build_pplus", "pplus", "Project+.v3.2.1.Wii/Project+ v3.2.1 (Wii)", "your Project+ v3.2.1 (Wii) download", "Project+" },
+          PM_BUILD_DIR "_pplus", "pplus", "Project+.v3.2.1.Wii/Project+ v3.2.1 (Wii)", "your Project+ v3.2.1 (Wii) download", "Project+" },
         { "rex", "Super Smash REX 0\xC2\xBD", "Project+ based mod with new fighters. Port in progress.",
-          "build_rex", "rex", "REX Release 0\xC2\xBD Hotfix 1 - Wii/REX Release 0\xC2\xBD Hotfix 1 - Wii", "your REX 0\xC2\xBD Hotfix 1 (Wii) download", "rex_" },
+          PM_BUILD_DIR "_rex", "rex", "REX Release 0\xC2\xBD Hotfix 1 - Wii/REX Release 0\xC2\xBD Hotfix 1 - Wii", "your REX 0\xC2\xBD Hotfix 1 (Wii) download", "rex_" },
     };
     constexpr int kCount = int(sizeof(kVersions) / sizeof(kVersions[0]));
 
@@ -110,6 +124,72 @@ namespace
     }
 
     upd::Updater updater;
+
+#ifndef _WIN32
+    // POSIX child process: stdout+stderr to `log` (truncated), working dir `cwd`, optional lower priority.
+    // Returns the pid, or -1 (errno set) when fork fails; exec errors exit the child with 127.
+    pid_t Spawn(const std::vector<std::string>& args, const fs::path& cwd, const fs::path& log, bool lowPriority)
+    {
+        std::vector<char*> argv;
+        for (const std::string& a : args)
+            argv.push_back(const_cast<char*>(a.c_str()));
+        argv.push_back(nullptr);
+        const pid_t pid = fork();
+        if (pid != 0)
+            return pid;
+        int fd = log.empty() ? open("/dev/null", O_WRONLY) : open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0)
+            dup2(fd, 1), dup2(fd, 2), close(fd);
+        int in = open("/dev/null", O_RDONLY);
+        if (in >= 0)
+            dup2(in, 0), close(in);
+        if (lowPriority)
+            setpriority(PRIO_PROCESS, 0, 10);
+        if (!cwd.empty() && chdir(cwd.c_str()) != 0)
+            _exit(127);
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+
+    // True once pid has exited (code = exit code, or 128 + signal).
+    bool Reaped(pid_t& pid, int& code)
+    {
+        int st = 0;
+        if (pid <= 0 || waitpid(pid, &st, WNOHANG) != pid)
+            return false;
+        code = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+        pid = -1;
+        return true;
+    }
+
+    // xdg-open a file, folder or URL (detached; no log).
+    void OpenExternal(const std::string& what)
+    {
+        pid_t p = Spawn({ "xdg-open", what }, {}, {}, false);
+        if (p > 0)
+            std::thread([p] { int st; waitpid(p, &st, 0); }).detach();
+    }
+
+    // Bug reports: logs/ + VERSION -> ~/Desktop (or ~) /ProjectNexus-logs.tar.gz, then shows the folder.
+    bool CollectLogs(std::string& err)
+    {
+        const char* home = std::getenv("HOME");
+        if (!home)
+            return err = "HOME is not set.", false;
+        fs::path dir = fs::path(home) / "Desktop";
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec))
+            dir = home;
+        const fs::path out = dir / "ProjectNexus-logs.tar.gz";
+        fs::remove(out, ec);
+        pid_t p = Spawn({ "tar", "czf", out.string(), "--ignore-failed-read", "logs", "VERSION" }, root, {}, false);
+        int st = 0;
+        if (p <= 0 || waitpid(p, &st, 0) != p || !fs::exists(out))
+            return err = "Could not create " + out.string() + " (is tar installed?).", false;
+        OpenExternal(dir.string());
+        return true;
+    }
+#endif
 
 #ifdef _WIN32
     // Bug reports: logs/ + the build tools log + VERSION -> Desktop\ProjectNexus-logs.zip (bundled 7-Zip,
@@ -220,9 +300,9 @@ namespace
         uintmax_t n = 0;
         auto rm = [&](const fs::path& p) { if (fs::exists(p, ec)) n += fs::remove_all(p, ec); };
         const fs::path build = ExePath(v).parent_path();
-        if (std::string(v.buildDir) == "build") // shared with the launcher, pm_net and their DLLs: only the game
+        if (std::string(v.buildDir) == PM_BUILD_DIR) // shared with the launcher, pm_net and their DLLs: only the game
         {
-            rm(build / "projectm.exe"), rm(build / "projectm.pdb"), rm(build / "nexus_version.txt");
+            rm(build / kExeName), rm(build / "projectm.pdb"), rm(build / "nexus_version.txt");
             rm(build / "CMakeFiles" / "projectm.dir"), rm(build / "CMakeFiles" / "brawl_ppc.dir"), rm(build / "brawl_ppc.lib");
         }
         else
@@ -276,8 +356,15 @@ namespace
             static const int msaa[] = { 1, 2, 4, 8 }, aniso[] = { 1, 2, 4, 8, 16 };
             static const char* const msaaN[] = { "Off", "2x", "4x", "8x" };
             static const char* const anisoN[] = { "Off", "2x", "4x", "8x", "16x" };
+#ifdef _WIN32
             static const char* const apis[] = { "auto", "d3d12", "vulkan", "d3d11" };
             static const char* const apiN[] = { "Automatic", "Direct3D 12", "Vulkan", "Direct3D 11" };
+            constexpr int kApis = 4;
+#else
+            static const char* const apis[] = { "auto", "vulkan" };
+            static const char* const apiN[] = { "Automatic", "Vulkan" };
+            constexpr int kApis = 2;
+#endif
             bool g = false;
             char cur[24];
             std::snprintf(cur, sizeof(cur), "%dx%d", gfx.width, gfx.height);
@@ -292,10 +379,10 @@ namespace
             int m = 0, a = 0, b = 0;
             for (int i = 0; i < 4; i++) m = msaa[i] == gfx.msaa ? i : m;
             for (int i = 0; i < 5; i++) a = aniso[i] == gfx.aniso ? i : a;
-            for (int i = 0; i < 4; i++) b = gfx.backend == apis[i] ? i : b;
+            for (int i = 0; i < kApis; i++) b = gfx.backend == apis[i] ? i : b;
             if (ImGui::Combo("Anti-aliasing (MSAA)", &m, msaaN, 4)) gfx.msaa = msaa[m], g = true;
             if (ImGui::Combo("Anisotropic filtering", &a, anisoN, 5)) gfx.aniso = aniso[a], g = true;
-            if (ImGui::Combo("Graphics API", &b, apiN, 4)) gfx.backend = apis[b], g = true;
+            if (ImGui::Combo("Graphics API", &b, apiN, kApis)) gfx.backend = apis[b], g = true;
             g |= ImGui::Checkbox("VSync", &gfx.vsync);
             ImGui::PopItemWidth();
             if (g)
@@ -429,7 +516,11 @@ namespace
         else if (st == U::Available)
         {
             ImGui::BeginDisabled(busy);
+#ifdef _WIN32
             if (ImGui::Button("Download and install", ImVec2(-1, 40 * scale)))
+#else
+            if (ImGui::Button("Open the download page", ImVec2(-1, 40 * scale)))
+#endif
                 updater.Download();
             ImGui::EndDisabled();
             if (busy)
@@ -464,6 +555,8 @@ namespace
         fs::path log;
 #ifdef _WIN32
         HANDLE proc = nullptr;
+#else
+        pid_t proc = -1;
 #endif
         double nextPoll = 0;
         int pct = 0;             // overall percent ("%% n" lines)
@@ -610,16 +703,25 @@ namespace
         }
         CloseHandle(pi.hThread);
         setup.proc = pi.hProcess;
+#else
+        std::vector<std::string> args = { "python3", "-I", "-u", (root / "tools" / "nexus_build.py").string(), "--game", v.id };
+        if (!setup.wbfs.empty())
+            args.insert(args.end(), { "--wbfs", setup.wbfs });
+        if (!setup.mod.empty())
+            args.insert(args.end(), { "--mod", setup.mod });
+        setup.proc = Spawn(args, root, setup.log, true);
+        if (setup.proc <= 0)
+        {
+            err = std::string("Could not start the build: ") + std::strerror(errno) + ".";
+            return false;
+        }
+#endif
         setup.step = 3;
         setup.progress = "Starting...";
         setup.pct = 0;
         setup.startTime = Now();
         setup.compileStart = 0;
         return true;
-#else
-        err = "Set up is Windows only for now.";
-        return false;
-#endif
     }
 
     // Updates progress / error from the log; true once the build process has exited (code = exit code).
@@ -649,7 +751,10 @@ namespace
         setup.proc = nullptr;
         code = int(c);
 #else
-        code = 1;
+        if (!Reaped(setup.proc, code))
+            return false;
+        if (code == 127 && setup.error.empty())
+            setup.error = "python3 is not installed (sudo apt-get install python3).";
 #endif
         return true;
     }
@@ -710,7 +815,8 @@ namespace
 #ifdef _WIN32
     HANDLE gameProcess = nullptr;
 #else
-    SDL_Process* gameProcess = nullptr;
+    pid_t gamePid = -1;
+    void* gameProcess = nullptr; // non-null while the game runs (the UI tests it like the Windows HANDLE)
 #endif
     int runningIndex = -1;
 
@@ -748,15 +854,14 @@ namespace
         CloseHandle(pi.hThread);
         gameProcess = pi.hProcess;
 #else
-        std::string exeStr = exe.string();
-        const char* args[] = { exeStr.c_str(), nullptr };
-        gameProcess = SDL_CreateProcess(args, false);
-        if (!gameProcess)
+        gamePid = Spawn({ exe.string() }, exe.parent_path(), log, false);
+        if (gamePid <= 0)
         {
-            err = std::string("Could not start the game: ") + SDL_GetError();
+            err = "Could not start " + exe.string() + ": " + std::strerror(errno) + ".";
             SDL_InitSubSystem(SDL_INIT_GAMEPAD);
             return false;
         }
+        gameProcess = &gamePid;
 #endif
         runningIndex = index;
         return true;
@@ -773,9 +878,8 @@ namespace
         CloseHandle(gameProcess);
         code = int(c);
 #else
-        if (!SDL_WaitProcess(gameProcess, false, &code))
+        if (!Reaped(gamePid, code))
             return false;
-        SDL_DestroyProcess(gameProcess);
 #endif
         gameProcess = nullptr;
         return true;
@@ -916,6 +1020,18 @@ namespace
         std::string path = std::string("C:/Windows/Fonts/") + file;
         if (fs::exists(path))
             return io.Fonts->AddFontFromFileTTF(path.c_str(), px);
+#else
+        // Segoe UI weights -> common Linux sans fonts (Noto, DejaVu, Liberation), first one present wins.
+        const bool heavy = std::string(file) != "segoeui.ttf";
+        static const char* const regular[] = { "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf" };
+        static const char* const bold[] = { "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/noto/NotoSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" };
+        for (const char* p : heavy ? bold : regular)
+            if (fs::exists(p))
+                return io.Fonts->AddFontFromFileTTF(p, px);
 #endif
         ImFontConfig cfg;
         cfg.SizePixels = px;
@@ -1211,6 +1327,7 @@ int main(int argc, char** argv)
 #ifdef _WIN32
         online.Poll();
         DrawOnline(onlineOpen, scale);
+#endif
         DrawUpdates(updatesOpen, scale, gameProcess != nullptr || setup.step == 3, quitForUpdate, status, statusError);
         bool openControls = false;
         DrawSettings(settingsOpen, scale, Missing(kVersions[settings.selected]).empty() && !gameProcess, openControls,
@@ -1222,6 +1339,7 @@ int main(int argc, char** argv)
         }
         if (quitForUpdate)
             running = false;
+#ifdef _WIN32
         // pm_net says GO: start that version as host or joiner (pm_net relays port 28100 over Steam).
         if (!online.goRole.empty())
         {
@@ -1334,7 +1452,6 @@ int main(int argc, char** argv)
             if (avail)
                 ImGui::PopStyleColor();
         }
-#ifdef _WIN32
         ImGui::SameLine(0, 16 * scale);
         if (ImGui::Button("Settings..."))
             settingsOpen = true, LoadMixer(); // the game's F10 menu may have changed settings.ini
@@ -1343,13 +1460,16 @@ int main(int argc, char** argv)
         {
             std::string err;
             if (CollectLogs(err))
+#ifdef _WIN32
                 status = "Saved ProjectNexus-logs.zip on your Desktop. Send it to the developer with what happened.", statusError = false;
+#else
+                status = "Saved ProjectNexus-logs.tar.gz (Desktop or home folder). Send it to the developer with what happened.", statusError = false;
+#endif
             else
                 status = err, statusError = true;
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Zips the game, set up and online logs onto your Desktop, for bug reports.");
-#endif
         ImGui::PopFont();
 
         const ImVec2 bs(230 * scale, 60 * scale);

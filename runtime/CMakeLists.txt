@@ -101,7 +101,14 @@ if(NOT WIN32)
         endif()
     endforeach()
     target_precompile_headers(projectm PRIVATE "${GENERATED}/ppc_recomp_shared.h")
-    return() # launcher, pm_net, aurora_quad: Windows only for now (docs/design_linux.md)
+    # Launcher: SDL3 (static, from source) + Dear ImGui from the Aurora build. Online panel (pm_net) Windows only.
+    add_executable(launcher launcher/launcher.cpp)
+    target_include_directories(launcher PRIVATE "${PM_ICON_DIR}" "${AURORA_BUILD}/_deps/tracy-src/profiler/src"
+        "${AURORA_BUILD}/_deps/imgui-src" "${AURORA_BUILD}/_deps/imgui-src/backends" ${AURORA_SDL_INC} "${AURORA_BUILD}/_deps/sdl-src/include")
+    target_link_libraries(launcher PRIVATE "${AURORA_BUILD}/extern/libimgui_backends.a" "${AURORA_BUILD}/extern/libimgui.a"
+        "${AURORA_BUILD}/_deps/sdl-build/libSDL3.a" "${AURORA_BUILD}/_deps/freetype-build/libfreetype.a"
+        "${AURORA_BUILD}/_deps/png-build/libpng16.a" z dl m pthread)
+    return() # pm_net, aurora_quad: Windows only for now (docs/design_linux.md)
 endif()
 file(GLOB_RECURSE AURORA_LIBS "${AURORA_BUILD}/*.lib")
 list(FILTER AURORA_LIBS EXCLUDE REGEX "glfw3|SDL3_test|aurora_main|imgui-src/examples")
