@@ -36,6 +36,7 @@ downloads below). The launcher builds each game on your own PC from your own fil
 | **Super Smash Bros. Brawl (USA) Rev 2** disc image (`.wbfs` or `.iso`, game ID `RSBE01`) | All three games | Dump it yourself from your own disc and Wii (e.g. with CleanRip). The launcher checks the files against the known Rev 2 hashes. |
 | **Project+ v3.2.1 (Wii)** `.zip` | Project+ | [Download (prepared for Project Nexus)](https://drive.google.com/file/d/1XZkUNBm3x1MMLc0WViCqLjaK71_63oQI/view?usp=drive_link). This is a modified copy of the Project+ team's release, set up so Project Nexus can build it. Project+ is made by the [Project+ team](https://projectplusgame.com/), all credit to them. |
 | **Super Smash REX 0½ Hotfix 1 (Wii)** `.zip` | REX | [Download (prepared for Project Nexus)](https://drive.google.com/file/d/164tmX1CAEVHbWLWwHiJTa6g712XsdzX/view?usp=drive_link). A modified copy of the REX Development Team's release, set up so Project Nexus can build it. Super Smash REX is made by the REX Development Team, all credit to them. |
+| **Build tools** (Microsoft C++ Build Tools + LLVM, free, about 3 GB) | All games (**required**) | Installed for you by the installer: keep "Install the build tools" checked. Without them SET UP cannot build any game. |
 | A Windows 10/11 PC (x64) | | About 10 GB free disk space per game while building (2 GB per built game afterwards), 8 GB RAM or more. |
 
 Vanilla Brawl only needs the disc image. Project+ and REX need the disc image **and** their mod download.
@@ -46,7 +47,8 @@ Vanilla Brawl only needs the disc image. Project+ and REX need the disc image **
    [releases page](https://git.8gramlabs.com/8gramlabs/Project-Nexus/releases).
 2. **Run it.** It installs for your user only, to `%LOCALAPPDATA%\Project Nexus` (no admin rights needed for
    the program itself).
-3. **Keep "Install the build tools" checked** on the first install. The games are compiled on your PC, so the
+3. **Keep "Install the build tools" checked** on the first install. **They are required**: without them SET UP
+   cannot build any game. The games are compiled on your PC, so the
    installer downloads and installs, from their makers' servers: the Visual C++ runtime, Microsoft C++ Build
    Tools (compiler, Windows SDK, CMake, Ninja) and LLVM/clang, about 3 GB. This step asks for admin rights once
    and skips what is already installed.
