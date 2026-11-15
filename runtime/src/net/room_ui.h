@@ -56,7 +56,11 @@ inline void DrawRooms(LobbyClient& c, float s)
         ImGui::EndDisabled();
         ImGui::BeginChild("##lobbies", ImVec2(0, 150 * s), ImGuiChildFlags_Borders);
         if (c.lobbies.empty() && !c.listing)
-            ImGui::TextDisabled("No public rooms for this game and version. Host one, or join a friend's with a code.");
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("No public rooms for this game and version. Host one, or join a friend's with a code.");
+            ImGui::PopStyleColor();
+        }
         for (const S::Lobby& l : c.lobbies)
         {
             ImGui::PushID(l.id.c_str());

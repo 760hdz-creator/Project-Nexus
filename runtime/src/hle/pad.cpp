@@ -320,7 +320,7 @@ PPC_FUNC(sub_802162A4) {}                     // PADControlMotor(chan, cmd)
 // (mirrored at 815250C0): 0 Group, 1 Solo, 2 Nintendo Wi-Fi Connection (found by RAM diffs, 2026-11-12). A on the
 // Wi-Fi tile opens our overlay instead of the game's WFC flow; while the overlay is open every port reads
 // neutral (its widgets take the pad through SDL/ImGui).
-namespace online { bool Open(); void OpenMenu(); }
+namespace online { bool Open(); void OpenMenu(); void FeedPad(uint16_t buttons, int8_t sx, int8_t sy); }
 namespace session { bool Enabled(); bool Spectating(); }
 
 // After GO (overlay) or a launcher-armed start (PM_NET), drive port 1 to the character select: A through the
@@ -466,6 +466,8 @@ static void OnlineMenuPads(uint32_t s)
     if (a && !prevA && !online::Open() && curScene == "muMenuMain" && onWifi)
         online::OpenMenu();
     prevA = a;
+    // Port 1 drives the Online screen (GameCube labels: A selects, B goes back), before the pads go neutral.
+    online::FeedPad(mem::Read16(s), int8_t(mem::Host(s)[2]), int8_t(mem::Host(s)[3]));
     // Neutral while the overlay is open and after it closes until every button is up (the B/Esc that closed
     // it, or the A on "Start match", must not reach the menu as a fresh press).
     static bool hold = false;
