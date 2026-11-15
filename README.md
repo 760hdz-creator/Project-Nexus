@@ -9,6 +9,20 @@ by our own recompiler and runs on a host runtime. Targets: Windows first, then L
 No game data is in this repository or in the installer. You need your own legally dumped disc (and the mod
 downloads below). The launcher builds each game on your own PC from your own files.
 
+> **Antivirus / Windows Defender warning.** Windows Defender or your antivirus may warn about the installer or
+> flag files while a game is being built. This is a **false positive**: the installer is new and not code-signed
+> yet, and SET UP compiles brand-new `.exe` files on your PC that no antivirus has seen before.
+>
+> - **SmartScreen ("Windows protected your PC"):** click **More info → Run anyway**.
+> - **Defender flags or deletes game files during SET UP:** run the installer again and check **"Exclude the
+>   Project Nexus folder from Microsoft Defender scans"**. It only excludes `%LOCALAPPDATA%\Project Nexus`, not
+>   your whole PC. Then run SET UP again.
+> - Only download the installer from the official [Forge](https://git.8gramlabs.com/8gramlabs/Project-Nexus/releases)
+>   or [GitLab](https://gitlab.com/octagram-labs-group/Project-Nexus/-/releases) release pages. All the source code
+>   is here, so you can check exactly what it does.
+>
+> Do not turn off your antivirus completely; the folder exclusion is enough.
+
 | Super Smash Bros. Brawl | Project+ v3.2.1 | Super Smash REX 0½ |
 |---|---|---|
 | ![Brawl character select](docs/screenshots/vanilla_css.png) | ![Project+ character select](docs/screenshots/pplus_css.png) | ![REX character select](docs/screenshots/rex_css.png) |
