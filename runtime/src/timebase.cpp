@@ -95,8 +95,12 @@ uint64_t ThreadReads(uint32_t thread)
 }
 
 // Frame `frame` starts: guest time = time at the first call + (frame - first frame) retraces.
+uint64_t g_frameSerial = 0; // SetFrame calls (the scheduler watches whether frames are running)
+uint64_t FrameSerial() { return g_frameSerial; }
+
 void SetFrame(uint32_t frame)
 {
+    ++g_frameSerial;
     if (!g_frameMode)
     {
         g_frameMode = true;

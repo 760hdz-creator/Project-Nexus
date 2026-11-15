@@ -139,6 +139,8 @@ namespace
 namespace audio { void RunFrame(); } // hle/audio.cpp
 namespace rollback { bool Active(); }
 namespace menulock { bool On(); }
+namespace session { bool MenuLockstep(); } // a lockstep scene is running (frames advance guest time)
+namespace timebase { uint64_t FrameSerial(); }
 namespace timebase { extern bool g_inInterrupt; } // timebase.cpp
 
 namespace sched
@@ -290,7 +292,14 @@ namespace sched
             // Menu lockstep (frame-locked time): alarms fire by guest time, i.e. at the first idle point of the
             // frame whose time reaches them, the same frame on every PC. By wall clock a logo or title timeout could
             // end a frame earlier on one side and the shared menus went apart (2026-11-14).
-            if (decArmed && (menulock::On() ? InterruptTime() >= decDeadlineTb : now >= decDeadline))
+            // Only while frames run: in a scene that sleeps without running frames (REX scStrap), at boot and between
+            // scenes frame time stands still and a sleeping thread never woke. No frame for 100 ms: wall clock.
+            static uint64_t lastSerial = 0;
+            static clock::time_point serialAt{};
+            if (const uint64_t sr = timebase::FrameSerial(); sr != lastSerial)
+                lastSerial = sr, serialAt = now;
+            const bool byFrame = menulock::On() && session::MenuLockstep() && now - serialAt < std::chrono::milliseconds(100);
+            if (decArmed && (byFrame ? InterruptTime() >= decDeadlineTb : now >= decDeadline))
             {
                 decArmed = false;
                 if (logSched) std::printf("[sched] decrementer fires\n");

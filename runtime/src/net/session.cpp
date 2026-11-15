@@ -1375,6 +1375,7 @@ bool MenuPump(int ms)
     return true;
 }
 
+bool LockstepScene(const std::string& scene);
 void MenuStop(const char* why)
 {
     if (!g_menuOn)
@@ -1393,12 +1394,17 @@ void MenuStop(const char* why)
                                             : "The other player left. You can keep playing offline.");
         }
     }
-    menulock::Set(g_bootSync);
+    menulock::Set(g_bootSync && LockstepScene(g_curScene));
 }
 
 // Boot-synced: every scene runs in lockstep (the strap screen, the boot save prompts, title, menus, results)
 // except scMemoryChange (loading; both sides get neutral pads, its length follows the load) and the match (the
 // rollback session). Two same-input games enter each scene at the same frame count from its start (2026-11-14).
+bool LockstepScene(const std::string& scene);
+} // namespace
+bool MenuLockstep() { return g_menuOn; }
+namespace
+{
 bool LockstepScene(const std::string& scene)
 {
     if (scene == "scSelctCharacter" || scene == "scSelStage")
@@ -1654,8 +1660,8 @@ void PreBoot(const std::filesystem::path& root)
         }
         _putenv_s("PM_NAND_DIR", tmp.string().c_str());
     }
-    g_bootSync = true;
-    menulock::Set(true);
+    g_bootSync = true; // frame-locked time starts with the first lockstep scene (MenuScene), not here: boot code
+                       // that waits on a timer before any frame runs never woke (P+ hung at boot)
     std::printf("[net] boot sync: linked, both start now (you are P%d; the host's save is used)\n", MyPort() + 1);
     std::fflush(stdout);
 }
