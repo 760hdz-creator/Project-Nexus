@@ -972,11 +972,6 @@ int main(int argc, char** argv)
                     playIndex = v;
     // GameCube adapter (WUP-028 on WinUSB) drives the launcher too. Only one program can hold it, so Launch()
     // shuts the gamepad subsystem down before starting the game and the main loop brings it back on exit.
-    // vJoy virtual joysticks (VID 0x1234 PID 0xBEAD): never opened. On the dev PC its driver crashed Windows
-    // while the game held it (2026-11-14); nobody plays on a vJoy device here.
-    SDL_SetHint(SDL_HINT_JOYSTICK_BLACKLIST_DEVICES, "0x1234/0xBEAD");
-    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "0x1234/0xBEAD");
-    SDL_SetHint(SDL_HINT_HIDAPI_IGNORE_DEVICES, "0x1234/0xBEAD");
     SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "1");
     SDL_SetHint("SDL_HIDAPI_LIBUSB_GAMECUBE", "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "1");
