@@ -4,8 +4,9 @@
   "Linux (preview)". Player-style test: tarball in ~/nexus-e2e -> SET UP vanilla in 3 min -> regress vanilla_match
   ok headless. Windows launcher/pm_net/projectm still build. Details: docs/design_linux.md "Player setup flow".
 - WSL user is now `dev` (passwordless sudo); `-u root` still works.
-- NEXT: (1) look at the Linux launcher on screen (WSLg) and click SET UP / PLAY once. (2) P+ and REX setup from
-  the tarball (mod unpack with 7zip on Linux). (3) Full Linux GPU regress with the window visible (old item 2).
+- DONE too: P+ and REX set up from the tarball (.rar needs 7zip-rar), prelink case-insensitive order fix (REX
+  STALE syringe on Linux). Test install with all 3 games: WSL ~/nexus-e2e/ProjectNexus (./ProjectNexus.sh).
+- NEXT: (1) look at the Linux launcher on screen (WSLg) and click SET UP / PLAY once. (3) Full Linux GPU regress with the window visible (old item 2).
   (4) Windows net_test for the scheduler change (old item 1). (5) Steam online on a real Linux PC / Steam Deck.
   (6) In-game Online overlay on Linux, Add to Steam on Linux, AppImage. Nothing pushed/released: user says "push".
 
