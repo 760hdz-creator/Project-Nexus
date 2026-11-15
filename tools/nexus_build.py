@@ -36,7 +36,8 @@ ARCHIVES = (".zip", ".rar", ".7z")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # never flash a console window
 PY = [sys.executable, "-I"]
 # Linux build packages (Ubuntu/Debian names; same list as tools/build_linux.sh deps minus the Aurora-only ones).
-APT_PACKAGES = "clang g++ cmake ninja-build python3 wit 7zip"  # g++: libstdc++ headers for clang
+# g++: libstdc++ headers for clang. 7zip-rar (multiverse): Debian's 7zip has no RAR codec; the mod downloads are .rar.
+APT_PACKAGES = "clang g++ cmake ninja-build python3 wit 7zip 7zip-rar"
 TOOLS_HINT = ("Run the Project Nexus setup again with 'Install the build tools' checked. "
               "If that failed, see %TEMP%\\ProjectNexus_toolchain.log." if IS_WIN else
               f"Install the build tools: sudo apt-get install {APT_PACKAGES} (Fedora/Arch: the same tools by "
@@ -243,7 +244,14 @@ def unpack(archive, dest):
     dest.mkdir(parents=True)
     exe = SEVENZIP if SEVENZIP.exists() else (shutil.which("7z") or shutil.which("7zz"))
     if exe:
-        run([exe, "x", "-y", "-bsp1", f"-o{dest}", archive], log=ROOT / "logs" / "build" / "unpack.log", phase="mod")
+        try:
+            run([exe, "x", "-y", "-bsp1", f"-o{dest}", archive], log=ROOT / "logs" / "build" / "unpack.log", phase="mod")
+        except SystemExit:
+            if not IS_WIN and archive.suffix.lower() == ".rar":
+                print("ERROR: could not unpack the .rar: Linux 7-Zip needs its RAR plugin. "
+                      "Run: sudo apt-get install 7zip-rar (Ubuntu: multiverse), or extract the download yourself "
+                      "and pick the extracted folder.", flush=True)
+            raise
     elif archive.suffix.lower() == ".zip":
         import zipfile
         with zipfile.ZipFile(archive) as z:

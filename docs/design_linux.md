@@ -33,7 +33,7 @@ final check). Android/ARM64 later: keep host code free of x86-only paths (genera
   tracked files + decomp config + Aurora build_linux static libs/headers + prebuilt `runtime/build_linux/launcher`
   and `recomp/build_linux/XenonRecomp/XenonRecomp` (+ PREBUILT marker) + `ProjectNexus.sh`. ~62 MB. Same
   FORBIDDEN safety net as Windows (+ `projectm`). All binaries static except libc/libstdc++/libz.
-- Player needs distro packages only: `clang g++ cmake ninja-build python3 wit 7zip` (nexus_build.py APT_PACKAGES,
+- Player needs distro packages only: `clang g++ cmake ninja-build python3 wit 7zip 7zip-rar` (nexus_build.py APT_PACKAGES,
   printed on failure; set up never runs sudo). No bundled wit/7-Zip/Python on Linux.
 - tools/nexus_build.py: Linux branch (build_linux* dirs, recomp/build_linux, system wit/7z, clang).
 - Verified: Linux XenonRecomp output = Windows output (365/366 identical, ppc_context.h CRLF only); Ubuntu wit

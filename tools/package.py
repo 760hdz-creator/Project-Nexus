@@ -71,7 +71,7 @@ def check_forbidden(out, extra=()):
 PREBUILT_LINUX = ["runtime/build_linux/launcher", "runtime/build_linux/pm_net", "runtime/build_linux/libsteam_api.so",
                   "recomp/build_linux/XenonRecomp/XenonRecomp"]
 LINUX_START = """#!/bin/sh
-# Project Nexus launcher (Linux). Needs: clang cmake ninja-build g++ python3 wit 7zip (see README).
+# Project Nexus launcher (Linux). Needs: clang g++ cmake ninja-build python3 wit 7zip 7zip-rar (see README).
 cd "$(dirname "$(readlink -f "$0")")" && exec ./runtime/build_linux/launcher "$@"
 """
 

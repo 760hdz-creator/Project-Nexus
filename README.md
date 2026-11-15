@@ -94,8 +94,9 @@ Tested on Ubuntu 24.04 (x86_64). Same files needed as above; the game is built o
 
 1. Install the build tools (Ubuntu/Debian; other distros: the same tools under their names there):
    ```
-   sudo apt-get install clang g++ cmake ninja-build python3 wit 7zip
+   sudo apt-get install clang g++ cmake ninja-build python3 wit 7zip 7zip-rar
    ```
+   (`7zip-rar` unpacks the `.rar` mod downloads; on Ubuntu it is in the multiverse repository.)
 2. Download `ProjectNexus-Linux-<version>.tar.gz` from the release page and unpack it where you want it:
    `tar xzf ProjectNexus-Linux-<version>.tar.gz`
 3. Start `ProjectNexus/ProjectNexus.sh`, then SET UP and PLAY as on Windows.
