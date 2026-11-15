@@ -25,4 +25,8 @@ final check). Android/ARM64 later: keep host code free of x86-only paths (genera
 - Launcher (WinHTTP updater, process start, Add to Steam), pm_net relay + lobby client (CreateProcess):
   online works only via PM_NET env (direct TCP) on Linux.
 - XInput fallback (SDL3 pads cover Linux). Installer/packaging (AppImage or tarball).
-- Untested: everything above has not been compiled on Linux yet (WSL distro install pending).
+## Status (2026-11-15, WSL2 Ubuntu 24.04, clang 18, cmake 3.28)
+- Aurora + runtime build clean (only link fix: system zlib). test_broadway passes.
+- Headless (PM_NO_GPU) vanilla boot -> scSelctCharacter with PM_AUTOPRESS; watchdog exit 4 OK.
+- WSLg window renders title/menus/CSS (~45 fps incl. boot; Dawn skips llvmpipe, picks the WSLg GPU adapter).
+- WSL: run as root (`wsl -d Ubuntu-24.04 -u root`), no Linux user created. Builds on /mnt/g are slow (9p).

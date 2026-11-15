@@ -93,7 +93,7 @@ if(NOT WIN32)
     list(TRANSFORM AURORA_SDL_INC REPLACE "/SDL3$" "")
     target_include_directories(projectm PRIVATE "${AURORA_ROOT}/include" ${AURORA_SDL_INC} "${AURORA_BUILD}/_deps/imgui-src"
         "${AURORA_BUILD}/_deps/sdl3-src/include")
-    target_link_libraries(projectm PRIVATE -Wl,--start-group ${AURORA_LIBS} -Wl,--end-group dl pthread)
+    target_link_libraries(projectm PRIVATE -Wl,--start-group ${AURORA_LIBS} -Wl,--end-group z dl pthread) # system zlib (libpng/freetype)
     set_target_properties(projectm PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
     foreach(so ${AURORA_LIBS})
         if(so MATCHES "\.so$")
