@@ -43,7 +43,10 @@ namespace
             p = p.substr(2);
         while (!p.empty() && (p[0] == '/' || p[0] == '\\'))
             p = p.substr(1);
-        return modpaths::SdRoot() / fs::path(p).make_preferred();
+        for (auto& c : p)
+            if (c == '\\')
+                c = '/'; // guest separators; a backslash is not one on POSIX hosts
+        return modpaths::ResolveCase(modpaths::SdRoot(), fs::path(p).make_preferred());
     }
 }
 
@@ -55,7 +58,11 @@ HLE(FAFopen)
         mode += 'b';
     if (mode[0] != 'r')
         fs::create_directories(p.parent_path());
+#ifdef _WIN32
     FILE* f = _wfopen(p.wstring().c_str(), std::wstring(mode.begin(), mode.end()).c_str());
+#else
+    FILE* f = std::fopen(p.c_str(), mode.c_str());
+#endif
     if (logSd)
         std::printf("[sd] open %s (%s) -> %s\n", p.string().c_str(), mode.c_str(), f ? "ok" : "missing");
     if (!f)

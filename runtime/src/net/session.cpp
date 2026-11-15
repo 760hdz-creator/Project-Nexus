@@ -1658,7 +1658,11 @@ void PreBoot(const std::filesystem::path& root)
                 fs::remove(tmp / name, ec); // the host has no save: neither do we (first-boot menus)
             p += n;
         }
+#ifdef _WIN32
         _putenv_s("PM_NAND_DIR", tmp.string().c_str());
+#else
+        setenv("PM_NAND_DIR", tmp.string().c_str(), 1);
+#endif
     }
     g_bootSync = true; // frame-locked time starts with the first lockstep scene (MenuScene), not here: boot code
                        // that waits on a timer before any frame runs never woke (P+ hung at boot)

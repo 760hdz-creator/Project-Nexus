@@ -24,8 +24,14 @@ else()
 endif()
 
 # Portable baseline (no -march): generated code must also build for ARM64 later.
-add_compile_options(-fno-strict-aliasing /fp:strict /Zi)
-add_link_options(/DEBUG)
+# Windows: clang-cl. Linux: clang (same flags in GCC-style spelling; -rdynamic names functions in crash reports).
+if(MSVC)
+    add_compile_options(-fno-strict-aliasing /fp:strict /Zi)
+    add_link_options(/DEBUG)
+else()
+    add_compile_options(-fno-strict-aliasing -ffp-model=strict -g)
+    add_link_options(-rdynamic)
+endif()
 
 # Recompiled Broadway code (recomp/ output from config/brawl_config.toml).
 file(GLOB PM_PPC_SOURCES CONFIGURE_DEPENDS "${GENERATED}/ppc_recomp.*.cpp")
@@ -47,20 +53,56 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/res/local/icon.ico" AND EXISTS "${CMAKE_C
 else()
     set(PM_ICON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res")
 endif()
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc" "1 ICON \"${PM_ICON_DIR}/icon.ico\"
+if(WIN32)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc" "1 ICON \"${PM_ICON_DIR}/icon.ico\"
 ")
-set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc" PROPERTIES OBJECT_DEPENDS "${PM_ICON_DIR}/icon.ico")
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc" PROPERTIES OBJECT_DEPENDS "${PM_ICON_DIR}/icon.ico")
+    set(PM_APP_ICON "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc")
+    set(PM_HOST_SOURCES src/memory_win.cpp src/host_diag_win.cpp)
+else()
+    set(PM_APP_ICON "")
+    set(PM_HOST_SOURCES src/memory_posix.cpp src/host_diag_posix.cpp)
+endif()
 
 # Runtime executable
 file(GLOB PM_HLE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/hle/*.cpp")
-add_executable(projectm src/main.cpp src/memory_win.cpp src/net/rollback.cpp src/net/session.cpp src/net/transport.cpp src/net/online_overlay.cpp src/controls_overlay.cpp src/settings_overlay.cpp src/loader.cpp src/timebase.cpp src/guest_call.cpp src/scheduler.cpp ${PM_HLE_SOURCES}
-    src/audio/axdsp.cpp src/audio/audio_out_sdl.cpp src/gpu/gx_bridge.cpp "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc")
+add_executable(projectm src/main.cpp ${PM_HOST_SOURCES} src/net/rollback.cpp src/net/session.cpp src/net/transport.cpp src/net/online_overlay.cpp src/controls_overlay.cpp src/settings_overlay.cpp src/loader.cpp src/timebase.cpp src/guest_call.cpp src/scheduler.cpp ${PM_HLE_SOURCES}
+    src/audio/axdsp.cpp src/audio/audio_out_sdl.cpp src/gpu/gx_bridge.cpp ${PM_APP_ICON})
 target_include_directories(projectm PRIVATE src "${PM_ICON_DIR}")
-target_link_libraries(projectm PRIVATE brawl_ppc winmm ws2_32)
+if(WIN32)
+    target_link_libraries(projectm PRIVATE brawl_ppc winmm ws2_32)
+else()
+    target_link_libraries(projectm PRIVATE brawl_ppc)
+endif()
 
-# Aurora (GX on WebGPU), prebuilt by tools/build_aurora_test.bat into external/aurora/build.
+# Aurora (GX on WebGPU), prebuilt into external/aurora/build (Windows: tools/build_aurora_test.bat) or
+# external/aurora/build_linux (tools/build_aurora_linux.sh).
 set(AURORA_ROOT "${PM_ROOT}/external/aurora")
-set(AURORA_BUILD "${AURORA_ROOT}/build")
+if(WIN32)
+    set(AURORA_BUILD "${AURORA_ROOT}/build")
+else()
+    set(AURORA_BUILD "${AURORA_ROOT}/build_linux")
+endif()
+if(NOT WIN32)
+    # Linux: Aurora's static libs + Dawn/SDL3 (shared or static) in one link group (static libs reference each
+    # other in no fixed order). Runtime .so files resolve next to the executable ($ORIGIN, copied post-build).
+    file(GLOB_RECURSE AURORA_LIBS "${AURORA_BUILD}/*.a" "${AURORA_BUILD}/*.so")
+    list(FILTER AURORA_LIBS EXCLUDE REGEX "glfw3|SDL3_test|aurora_main|imgui-src/examples|CMakeFiles")
+    file(GLOB_RECURSE AURORA_SDL_INC LIST_DIRECTORIES true "${AURORA_BUILD}/_deps/*/include/SDL3")
+    list(FILTER AURORA_SDL_INC INCLUDE REGEX "/include/SDL3$")
+    list(TRANSFORM AURORA_SDL_INC REPLACE "/SDL3$" "")
+    target_include_directories(projectm PRIVATE "${AURORA_ROOT}/include" ${AURORA_SDL_INC} "${AURORA_BUILD}/_deps/imgui-src"
+        "${AURORA_BUILD}/_deps/sdl3-src/include")
+    target_link_libraries(projectm PRIVATE -Wl,--start-group ${AURORA_LIBS} -Wl,--end-group dl pthread)
+    set_target_properties(projectm PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+    foreach(so ${AURORA_LIBS})
+        if(so MATCHES "\.so$")
+            add_custom_command(TARGET projectm POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${so}" "$<TARGET_FILE_DIR:projectm>")
+        endif()
+    endforeach()
+    target_precompile_headers(projectm PRIVATE "${GENERATED}/ppc_recomp_shared.h")
+    return() # launcher, pm_net, aurora_quad: Windows only for now (docs/design_linux.md)
+endif()
 file(GLOB_RECURSE AURORA_LIBS "${AURORA_BUILD}/*.lib")
 list(FILTER AURORA_LIBS EXCLUDE REGEX "glfw3|SDL3_test|aurora_main|imgui-src/examples")
 target_include_directories(projectm PRIVATE "${AURORA_ROOT}/include" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include" "${AURORA_BUILD}/_deps/imgui-src")
