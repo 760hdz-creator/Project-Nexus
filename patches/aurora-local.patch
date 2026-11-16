@@ -77,6 +77,22 @@ index 82e25ea..944c491 100644
      if (auto slot = g_stagingSlots.try_acquire()) {
        if (wait_for_staging_buffer(*slot)) {
          return *slot;
+diff --git a/lib/gfx/pipeline_cache.cpp b/lib/gfx/pipeline_cache.cpp
+index 46a9903..e820b58 100644
+--- a/lib/gfx/pipeline_cache.cpp
++++ b/lib/gfx/pipeline_cache.cpp
+@@ -1142,7 +1142,10 @@ void initialize_pipeline_cache() {
+   g_pipelineThreadEnd = false;
+   g_gpuCachePrunePending = false;
+ 
+-  if (webgpu::g_backendType == wgpu::BackendType::WebGPU) {
++  // Project Nexus: no worker on Dawn's GL backends either. Its context is per thread; building pipelines
++  // off the render thread failed at random under WSLg (eglMakeCurrent EGL_BAD_MATCH -> device error abort).
++  if (webgpu::g_backendType == wgpu::BackendType::WebGPU || webgpu::g_backendType == wgpu::BackendType::OpenGL ||
++      webgpu::g_backendType == wgpu::BackendType::OpenGLES) {
+     g_hasPipelineThread = false;
+   } else {
+     g_hasPipelineThread = true;
 diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
 index e846a89..81224d5 100644
 --- a/lib/gx/command_processor.cpp

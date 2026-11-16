@@ -12,7 +12,12 @@
 - CROSS-OS NETPLAY RISK: Linux and Windows builds of one version share the lobby tag (game:v<ver>) but come from
   other compilers/libm; untested together. Run a TCP net_test WSL <-> Windows, or make the tag OS-specific
   (lobby_client.h MakeTag) before a Linux release.
-- LINUX GPU HANG (top item): with the real renderer (WSLg, no PM_NO_GPU) every case stops at scSelctCharacter
+- LINUX GPU "HANG" SOLVED 2026-11-15 late: not a hang. Pads read, retraces and alarms run at the CSS (PM_PERF
+  "[perf] frame ends" line now also counts PollStarved skips). The pad alarm reads at 60 Hz wall clock while WSLg
+  frames run slower, so the script's stick holds moved the CSS hand fewer frames: it picked Ike at CSS+556 and never
+  reached scMelee. regress.sh now runs every case with PM_MENU_LOCK=1 (one pad read per game frame): vanilla_match
+  reaches scMelee GPU and headless. Old analysis below kept for reference (the watchdog lr was just a sample).
+- (old) LINUX GPU HANG: with the real renderer (WSLg, no PM_NO_GPU) every case stops at scSelctCharacter
   (read 964): frames keep rendering ([gx] frame 3600) but the guest main thread waits in gfFileIOManager
   fn_80023ECC (watchdog lr=80023FE4, r3=CC010000) forever: a file load never completes. Headless the same
   package build passes all cases. vsync off (gfx_vsync=0) same. rex_classic passed on retry once. Suspect the

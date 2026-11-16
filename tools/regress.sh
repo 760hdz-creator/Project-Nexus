@@ -26,6 +26,8 @@ fail=0
 run() # name build seconds expected [env...]
 {
     name=$1 build=$2 secs=$3 want=$4
+    # PM_REGRESS_TIME_SCALE=<n> (slow hosts, e.g. WSLg GPU at ~35 fps with frame-locked pads): n x the watchdog.
+    secs=$((secs * ${PM_REGRESS_TIME_SCALE:-1}))
     shift 4
     for c in $CASES; do [ "$c" = "$name" ] && break; done
     [ "$c" = "$name" ] || return 0
@@ -39,7 +41,9 @@ run() # name build seconds expected [env...]
         exe="runtime/$build/projectm.exe"
         # PM_REGRESS_LINUX=1 (run inside Linux/WSL): runtime/build_linux[_pplus|_rex]/projectm
         [ -n "$PM_REGRESS_LINUX" ] && exe="runtime/$(echo "$build" | sed 's/^build/build_linux/')/projectm"
-        env PM_WATCHDOG="$secs" PM_NO_AUDIO=1 PM_NAND_DIR="$nand" PM_INPUT_SCRIPT="$script" "$@" "$exe" > "$log" 2>&1
+        # Frame-locked pads (PM_MENU_LOCK=1): one pad read per game frame, so script read counts do not drift when
+        # frames run slower than the 60 Hz pad alarm (Linux/WSLg GPU: stick holds moved the CSS hand less, wrong pick).
+        env PM_WATCHDOG="$secs" PM_NO_AUDIO=1 PM_MENU_LOCK=1 PM_NAND_DIR="$nand" PM_INPUT_SCRIPT="$script" "$@" "$exe" > "$log" 2>&1
         rc=$?
         last=$(grep -a '^\[pad\] scene' "$log" | tail -1)
         # "*** " = runtime fatal lines (main.cpp); the game itself prints bare "*****" banners.

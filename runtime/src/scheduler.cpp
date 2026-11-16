@@ -342,13 +342,24 @@ namespace sched
     void PollStarved()
     {
         static const bool off = std::getenv("PM_POLL_STARVED") && std::atoi(std::getenv("PM_POLL_STARVED")) == 0; // A/B test
+        // PM_PERF: why frame ends did not poll (every 600 frame ends).
+        static uint64_t calls = 0, bailMode = 0, bailCtx = 0, bailLock = 0, bailTime = 0;
+        if (perf && ++calls % 600 == 0)
+        {
+            std::printf("[perf] frame ends %llu: polled %llu, skipped mode %llu ctx %llu lock %llu early %llu\n",
+                        (unsigned long long)calls, (unsigned long long)starvedPolls, (unsigned long long)bailMode,
+                        (unsigned long long)bailCtx, (unsigned long long)bailLock, (unsigned long long)bailTime);
+            std::fflush(stdout);
+        }
         if (off || rollback::Active() || menulock::On())
-            return;
+            return void(++bailMode);
         const uint32_t cur = Read32(OS_CURRENT_THREAD);
-        if (!cur || Read32(OS_CURRENT_CONTEXT) != cur || int32_t(Read32(G_RESCHEDULE)) > 0)
-            return; // not a plain running thread (interrupt, idle, scheduler locked)
+        if (!cur || Read32(OS_CURRENT_CONTEXT) != cur)
+            return void(++bailCtx); // not a plain running thread (interrupt, idle)
+        if (int32_t(Read32(G_RESCHEDULE)) > 0)
+            return void(++bailLock); // scheduler locked
         if (clock::now() < nextRetrace + std::chrono::milliseconds(4))
-            return;
+            return void(++bailTime);
         static uint64_t polls = 0;
         ++starvedPolls;
         if (++polls == 1 || logSched)
