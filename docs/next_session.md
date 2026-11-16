@@ -12,7 +12,18 @@
 - CROSS-OS NETPLAY RISK: Linux and Windows builds of one version share the lobby tag (game:v<ver>) but come from
   other compilers/libm; untested together. Run a TCP net_test WSL <-> Windows, or make the tag OS-specific
   (lobby_client.h MakeTag) before a Linux release.
-- NEXT: (1) look at the Linux launcher on screen (WSLg; zenity installed for the pickers) and click SET UP / PLAY once. (3) Full Linux GPU regress with the window visible (old item 2).
+- LINUX GPU HANG (top item): with the real renderer (WSLg, no PM_NO_GPU) every case stops at scSelctCharacter
+  (read 964): frames keep rendering ([gx] frame 3600) but the guest main thread waits in gfFileIOManager
+  fn_80023ECC (watchdog lr=80023FE4, r3=CC010000) forever: a file load never completes. Headless the same
+  package build passes all cases. vsync off (gfx_vsync=0) same. rex_classic passed on retry once. Suspect the
+  async load path vs Present timing on Linux (PollStarved / scheduler, docs: sched::PollStarved). Repro:
+  ~/nexus-e2e/ProjectNexus, `PM_REGRESS_LINUX=1 PM_REGRESS_OUT=regress_out/gpu sh tools/regress.sh vanilla_match`.
+  Next: PM_PERF=1 (poll counts, "[pad] read N"), compare DVD/ARQ/DI completion logs GPU vs headless; try a native
+  Linux PC to rule out WSLg.
+- Cross-OS netplay (Linux host headless in WSL, Windows joiner): no lag 33/33; rollback+PM_NET_LAG=40 3 of 4 runs
+  clean, 1 run 2 DESYNC (not caught with dumps; scratchpad scripts xos_host.sh/xos_join.sh, PM_NET_DUMP ready).
+- NEXT: (1) the GPU hang above. (2) look at the Linux launcher on screen (WSLg; zenity installed) and click SET UP /
+  PLAY once. (3) Full Linux GPU regress with the window visible (old item 2).
   (4) Windows net_test for the scheduler change (old item 1). (5) Steam online on a real Linux PC / Steam Deck.
   (6) In-game Online overlay on Linux, Add to Steam on Linux, AppImage. Nothing pushed/released: user says "push".
 
