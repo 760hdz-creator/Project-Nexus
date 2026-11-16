@@ -614,12 +614,37 @@ namespace
         aurora_initialize(1, argv, &cfg);
         std::printf("[gfx] backend %s, msaa %d, aniso %d, vsync %d, window %dx%d\n", gfx.backend.c_str(), gfx.msaa, gfx.aniso,
                     int(gfx.vsync), gfx.width, gfx.height);
-        // Windowed start: centered on the primary display.
+        // Windowed start: centered on the primary display, or on the display PM_DISPLAY names
+        // ("secondary" = the first non-primary display, or a 1-based index into SDL's display list).
+        // Test runs use it to keep game windows off the main monitor. Unknown or missing display: primary.
+        SDL_DisplayID target = 0;
+        if (const char* want = std::getenv("PM_DISPLAY"))
+        {
+            int count = 0;
+            if (SDL_DisplayID* displays = SDL_GetDisplays(&count))
+            {
+                if (!std::strcmp(want, "secondary"))
+                {
+                    const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+                    for (int i = 0; i < count && !target; i++)
+                        if (displays[i] != primary)
+                            target = displays[i];
+                }
+                else if (int n = std::atoi(want); n >= 1 && n <= count)
+                    target = displays[n - 1];
+                SDL_free(displays);
+            }
+        }
         int windows = 0;
         if (SDL_Window** list = SDL_GetWindows(&windows))
         {
             if (windows > 0 && !cfg.startFullscreen)
-                SDL_SetWindowPosition(list[0], SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+            {
+                const int pos = target ? int(SDL_WINDOWPOS_CENTERED_DISPLAY(target)) : int(SDL_WINDOWPOS_CENTERED);
+                SDL_SetWindowPosition(list[0], pos, pos);
+                if (target)
+                    std::printf("[gfx] window on display %u (PM_DISPLAY=%s)\n", unsigned(target), std::getenv("PM_DISPLAY"));
+            }
             SDL_free(list);
         }
 #ifdef _WIN32

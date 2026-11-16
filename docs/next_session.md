@@ -1,4 +1,20 @@
-# Resume here (2026-11-15 night): LINUX PORT, player flow done
+# Resume here (2026-11-16 evening): LINUX PORT
+- Windows regress 12/12 confirmed (4 REX cases rerun after the pause: regress_out/win_fix2).
+- Linux launcher on screen (WSLg): all 3 games READY; `--play brawl` (ids: brawl | pplus | rex; an unknown id just
+  opens the launcher) boots to the save prompt. The game's main thread is named "Main thread": find it with
+  `pgrep -f build_linux/projectm`, not `pgrep -x projectm`.
+- FIXED: launcher swallowed SDL_EVENT_QUIT while a game ran (SIGTERM/logout left it hanging); now it leaves once
+  the game exits. Linux game stdout is line-buffered (launcher logs lagged 4 KB; a crash lost its tail).
+- NEW: PM_DISPLAY=secondary|<n> centers the game window on that display (Windows + WSLg); regress.sh defaults to
+  secondary. The user wants every test window on the second monitor.
+- NEW: Linux lobby tag gets ":linux" (lobby_client.h MakeTag) -> Linux and Windows players do not meet until
+  cross-OS rollback is proven deterministic (1 of 4 cross-OS PM_NET_LAG=40 runs desynced).
+- TODO: setup build logs are huge (logs/build/runtime_rex.build.log 590 MB, pplus 395 MB): warning spam
+  (u8path deprecation etc.); add -w or filter in nexus_build.py before release.
+- NEXT: (3) full Linux GPU regress with the window visible (on monitor 2 now), (4) Windows net_test for the
+  scheduler change, then the build-log size, then release prep (VERSION bump, both artifacts).
+
+# Earlier (2026-11-15 night): LINUX PORT, player flow done
 - DONE: Linux setup flow (nexus_build.py Linux branch, distro wit/7zip), Linux launcher, pm_net + lobby client
   ported, package `python -I tools/package.py --linux` -> dist/ProjectNexus-Linux-<ver>.tar.gz (63 MB), README
   "Linux (preview)". Player-style test: tarball in ~/nexus-e2e -> SET UP vanilla in 3 min -> regress vanilla_match

@@ -1160,6 +1160,7 @@ int main(int argc, char** argv)
     bool running = true;
     bool onlineOpen = false;
     bool updatesOpen = false, quitForUpdate = false, settingsOpen = false;
+    bool quitAfterGame = false;
     // Controller: the main screen reads pad buttons itself (up/down game, A play, X settings, Y online, Back updates,
     // B closes a panel); inside panels D-pad/stick and A become arrow keys and Space for ImGui keyboard navigation.
     std::vector<int> padButtons;
@@ -1176,9 +1177,13 @@ int main(int argc, char** argv)
             {
                 SDL_Delay(100);
                 SDL_Event e;
-                while (SDL_PollEvent(&e)) {} // keep the (hidden) window responsive
+                while (SDL_PollEvent(&e)) // keep the (hidden) window responsive
+                    if (e.type == SDL_EVENT_QUIT)
+                        quitAfterGame = true; // SIGTERM/SIGINT/logout: the game gets it too; leave once it is gone
                 continue;
             }
+            if (quitAfterGame)
+                break;
             const Version& v = kVersions[runningIndex];
             if (code == 0)
                 status.clear(), statusError = false;

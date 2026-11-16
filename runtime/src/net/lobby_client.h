@@ -96,9 +96,17 @@ struct LobbyClient
     // (nexus_version.txt next to the exe, from tools/nexus_build.py). The C++ is generated identically from
     // the same disc + mod hashes, so the same version plays the same game. Dev builds (no stamp) keep
     // the exe hash.
+    // Linux builds add ":linux": another compiler and libm can round floats differently, and a cross-OS
+    // rollback test (PM_NET_LAG=40) desynced in 1 of 4 runs. Windows keeps the old tag, so Windows players
+    // of one version still match each other. Drop the suffix once cross-OS play is proven deterministic.
     static std::string MakeTag(const char* gameId, const std::filesystem::path& exe)
     {
-        char t[64];
+#ifdef _WIN32
+        const char* os = "";
+#else
+        const char* os = ":linux";
+#endif
+        char t[80];
         std::ifstream f(exe.parent_path() / "nexus_version.txt");
         std::string v;
         if (std::getline(f, v))
@@ -107,7 +115,7 @@ struct LobbyClient
                 v.pop_back();
         }
         if (!v.empty())
-            std::snprintf(t, sizeof(t), "%s:v%s", gameId, v.c_str());
+            std::snprintf(t, sizeof(t), "%s:v%s%s", gameId, v.c_str(), os);
         else
             std::snprintf(t, sizeof(t), "%s:%016llx", gameId, (unsigned long long)FileHash(exe));
         return t;

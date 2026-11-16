@@ -106,6 +106,11 @@ static std::filesystem::path FindRoot(const char* argv0)
 namespace session { void PreBoot(const std::filesystem::path& root); }
 int main(int argc, char** argv)
 {
+#ifndef _WIN32
+    // The launcher sends stdout/stderr to logs/<id>.log. glibc fully buffers a file stdout, so the log lagged
+    // by up to 4 KB and a crash or kill lost its last lines. Line-buffer it (stderr is unbuffered already).
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+#endif
     host::InstallCrashHandlers();
 
     auto root = argc > 1 ? std::filesystem::path(argv[1]) : FindRoot(argv[0]);
