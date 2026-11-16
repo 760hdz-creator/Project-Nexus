@@ -58,6 +58,7 @@ run() # name build seconds expected [env...]
         fi
         # Scene not reached: the input script missed a menu slot (CSS timing varies with async loads); retry once.
         echo "   miss (attempt $attempt) last: $last"
+        cp "$log" "$log.$attempt" # kept: the retry overwrites the log
     done
     fail=1
 }

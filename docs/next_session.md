@@ -17,6 +17,14 @@
   frames run slower, so the script's stick holds moved the CSS hand fewer frames: it picked Ike at CSS+556 and never
   reached scMelee. regress.sh now runs every case with PM_MENU_LOCK=1 (one pad read per game frame): vanilla_match
   reaches scMelee GPU and headless. Old analysis below kept for reference (the watchdog lr was just a sample).
+- FIXED: P+ boot stall ~1 in 10 under PM_MENU_LOCK (the regress "miss (attempt 1) last: <empty>" lines). Frame-lock
+  time only moves per main-loop frame; the Syringe plugin load sleeps in OSSleepTicks before frames run, so the
+  alarm never came due (tb frozen). Scheduler RunDue: offline menu lock + no frame for 100 ms -> EndFrameMode (wall
+  time; next frame resumes frame time). 20/20 boots clean. PM_SUSPEND_LOG=1 traces OSSuspend/ResumeThread.
+  regress.sh keeps a missed attempt's log as <case>.log.<n>.
+- PAUSED 2026-11-16 night. With both fixes: Linux GPU regress (PM_REGRESS_TIME_SCALE=2) 12/12 first try; Windows
+  regress was 7/7 first try when paused (rest still running -> check regress_out/win_fix/*.log for scene lines).
+  NEXT: confirm Windows 12/12, then the list below from (2) (Linux launcher on screen) on.
 - (old) LINUX GPU HANG: with the real renderer (WSLg, no PM_NO_GPU) every case stops at scSelctCharacter
   (read 964): frames keep rendering ([gx] frame 3600) but the guest main thread waits in gfFileIOManager
   fn_80023ECC (watchdog lr=80023FE4, r3=CC010000) forever: a file load never completes. Headless the same

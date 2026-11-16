@@ -140,7 +140,7 @@ namespace audio { void RunFrame(); } // hle/audio.cpp
 namespace rollback { bool Active(); }
 namespace menulock { bool On(); }
 namespace session { bool MenuLockstep(); } // a lockstep scene is running (frames advance guest time)
-namespace timebase { uint64_t FrameSerial(); }
+namespace timebase { uint64_t FrameSerial(); void EndFrameMode(); }
 namespace timebase { extern bool g_inInterrupt; } // timebase.cpp
 
 namespace sched
@@ -300,6 +300,11 @@ namespace sched
         if (const uint64_t sr = timebase::FrameSerial(); sr != lastSerial)
             lastSerial = sr, serialAt = now;
         const bool byFrame = menulock::On() && session::MenuLockstep() && now - serialAt < std::chrono::milliseconds(100);
+        // Offline menu lock (PM_MENU_LOCK=1, regress): guest time is frame time, so a sleep while no frame runs never
+        // came due (P+ boot stalled ~1 in 10 in OSSleepTicks during the Syringe plugin load, time frozen). No frame
+        // for 100 ms: back to wall time; the next frame resumes frame time from there (never backwards).
+        if (menulock::On() && !session::MenuLockstep() && now - serialAt >= std::chrono::milliseconds(100))
+            timebase::EndFrameMode();
         if (decArmed && (byFrame ? InterruptTime() >= decDeadlineTb : now >= decDeadline))
         {
             decArmed = false;
@@ -481,6 +486,25 @@ HLE(OSCreateThread)
         threads.erase(it);
     }
     HLE_ORIG(OSCreateThread)(ctx, base);
+}
+
+// PM_SUSPEND_LOG=1: trace OSSuspendThread/OSResumeThread (target, caller thread, lr, suspend count before).
+HLE_DECLARE_ORIG(OSSuspendThread);
+HLE_DECLARE_ORIG(OSResumeThread);
+static const bool g_suspendLog = std::getenv("PM_SUSPEND_LOG") != nullptr;
+HLE(OSSuspendThread)
+{
+    if (g_suspendLog)
+        std::printf("[suspend] %08X by %08X lr %08X (count %d)\n", ctx.r3.u32, Read32(OS_CURRENT_THREAD), uint32_t(ctx.lr),
+                    int32_t(Read32(ctx.r3.u32 + 0x2CC)));
+    HLE_ORIG(OSSuspendThread)(ctx, base);
+}
+HLE(OSResumeThread)
+{
+    if (g_suspendLog)
+        std::printf("[resume] %08X by %08X lr %08X (count %d)\n", ctx.r3.u32, Read32(OS_CURRENT_THREAD), uint32_t(ctx.lr),
+                    int32_t(Read32(ctx.r3.u32 + 0x2CC)));
+    HLE_ORIG(OSResumeThread)(ctx, base);
 }
 
 HLE_DECLARE_ORIG(OSSleepThread);
