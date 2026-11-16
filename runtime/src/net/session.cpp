@@ -850,7 +850,9 @@ bool WaitPresenting(net::Message& m, int timeoutMs)
 {
     online::SetWaiting("Waiting for the other player...");
     bool got = false;
-    for (int waited = 0; waited < timeoutMs && net::Connected(); waited += 16)
+    // Real time, not 16 ms per pass: headless (PM_NO_GPU) PresentIdle returns at once.
+    const auto until = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (Clock::now() < until && net::Connected())
     {
         if (WaitNext(m, 16))
         {
@@ -936,7 +938,8 @@ void MatchSetup()
         const bool got = WaitType(m, MSG_MELEE, 300000, true); // answers the host's pings meanwhile
         if (!got || m.type != MSG_MELEE || m.data.size() < kHead || m.data.size() > kHead + 2)
         {
-            std::printf("[net] match setup: no rules from the host (offline match)\n");
+            std::printf("[net] match setup: no rules from the host (offline match; got %d, type %u, %zu bytes, connected %d)\n",
+                        int(got), unsigned(m.type), m.data.size(), int(net::Connected()));
             g_ended = true;
             return;
         }
@@ -953,9 +956,11 @@ void MatchSetup()
         std::map<int, std::vector<uint8_t>> picks; // port -> record
         while (int(picks.size()) < g_players - 1)
         {
-            if (!WaitType(m, MSG_PICK, 300000, true) || m.type != MSG_PICK || m.data.size() != kRecord)
+            const bool got = WaitType(m, MSG_PICK, 300000, true);
+            if (!got || m.type != MSG_PICK || m.data.size() != kRecord)
             {
-                std::printf("[net] match setup: no pick from a joiner (offline match)\n");
+                std::printf("[net] match setup: no pick from a joiner (offline match; got %d, type %u, %zu bytes, "
+                            "connected %d)\n", int(got), unsigned(m.type), m.data.size(), int(net::Connected()));
                 g_ended = true;
                 return;
             }

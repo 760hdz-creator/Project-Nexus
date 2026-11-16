@@ -284,8 +284,12 @@ bool Wait(Message& out, int timeoutMs)
     g_cv.wait_until(l, end, [] { return !g_queue.empty() || !g_connected; });
     if (g_queue.empty())
         return false;
-    if (g_due.front() > end)
+    if (g_due.front() > end) // held back by PM_NET_LAG past our window: still take the whole timeout (returned
+    {                        // at once before: callers that count timeouts per call spun through theirs)
+        l.unlock();
+        std::this_thread::sleep_until(end);
         return false;
+    }
     const auto due = g_due.front();
     l.unlock();
     std::this_thread::sleep_until(due);
