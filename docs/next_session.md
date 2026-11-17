@@ -25,8 +25,13 @@
 - DONE: in-game Online screen on Linux (online_overlay.cpp: no _WIN32 guards; exe via /proc/self/exe, pm_net from
   runtime/build_linux). WSL test (PM_ONLINE_OPEN=1 opens it at muMenuMain): pm_net starts, "Steam not available"
   (no Steam client in WSL), as expected.
-- NEXT: release prep (VERSION bump, both artifacts, README glibc note). (5) Steam online on a real Linux PC /
-  Steam Deck (also covers the in-game Online screen). (6) Add to Steam on Linux, AppImage.
+- DONE: Add to Steam on Linux (launcher Settings): steam_shortcut.h finds native (~/.steam/steam,
+  ~/.local/share/Steam) or Flatpak Steam, checks /proc/*/comm == "steam", runs `steam -shutdown` / `steam`
+  (or `flatpak run com.valvesoftware.Steam`); the shortcut runs ProjectNexus.sh with runtime/res/icon.png.
+  Tested against a fake HOME (scratchpad sc_test.cpp): entry written once, art copied, account 0 skipped.
+  Not tried with a real Steam client yet (none in WSL).
+- NEXT: release prep (VERSION bump, both artifacts, README glibc note). (5) Steam online + Add to Steam on a
+  real Linux PC / Steam Deck. (6) AppImage.
 
 # Earlier (2026-11-15 night): LINUX PORT, player flow done
 - DONE: Linux setup flow (nexus_build.py Linux branch, distro wit/7zip), Linux launcher, pm_net + lobby client

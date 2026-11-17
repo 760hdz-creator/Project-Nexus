@@ -1,11 +1,18 @@
 // "Add to Steam": a non-Steam game shortcut for the launcher in every local Steam account's
 // userdata/<id>/config/shortcuts.vdf (binary KeyValues), plus library art in config/grid.
 // Steam only reads that file at start and rewrites it when it exits, so Steam is shut down first
-// (steam.exe -shutdown) and started again afterwards. Windows only.
+// (steam -shutdown) and started again afterwards. Windows and Linux (native or Flatpak Steam).
 #pragma once
 #ifdef _WIN32
 #include <windows.h>
 #include <tlhelp32.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <cstdlib>
+extern char** environ;
+#endif
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -24,6 +31,7 @@ inline std::string U8(const fs::path& p)
     return std::string(s.begin(), s.end());
 }
 
+#ifdef _WIN32
 inline fs::path SteamDir()
 {
     wchar_t buf[MAX_PATH];
@@ -32,6 +40,8 @@ inline fs::path SteamDir()
         return fs::path(buf);
     return {};
 }
+
+inline bool SteamInstalled(const fs::path& steam) { return !steam.empty() && fs::exists(steam / "steam.exe"); }
 
 inline bool SteamRunning()
 {
@@ -44,6 +54,79 @@ inline bool SteamRunning()
     CloseHandle(snap);
     return found;
 }
+
+// shutdown = true: "steam -shutdown"; false: start Steam (detached).
+inline void RunSteam(const fs::path& steam, bool shutdown)
+{
+    STARTUPINFOW si{ sizeof(si) };
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = L"\"" + (steam / "steam.exe").wstring() + L"\"" + (shutdown ? L" -shutdown" : L"");
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, shutdown ? 0 : DETACHED_PROCESS, nullptr,
+                       shutdown ? nullptr : steam.c_str(), &si, &pi))
+        CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+}
+#else
+inline fs::path Home()
+{
+    const char* h = std::getenv("HOME");
+    return h ? fs::path(h) : fs::path();
+}
+
+inline fs::path FlatpakSteamDir() { return Home() / ".var/app/com.valvesoftware.Steam/.local/share/Steam"; }
+
+// Native Steam (~/.steam/steam is a link to the real dir; ~/.local/share/Steam on most distros), else Flatpak.
+inline fs::path SteamDir()
+{
+    std::error_code ec;
+    for (const fs::path& d : { Home() / ".steam/steam", Home() / ".local/share/Steam", FlatpakSteamDir() })
+        if (fs::is_directory(d / "userdata", ec))
+            return fs::canonical(d, ec);
+    return {};
+}
+
+inline bool SteamInstalled(const fs::path& steam) { return !steam.empty(); }
+
+// The client process is named "steam" (also on a Steam Deck and in the Flatpak).
+inline bool SteamRunning()
+{
+    std::error_code ec;
+    for (const auto& p : fs::directory_iterator("/proc", ec))
+    {
+        std::ifstream f(p.path() / "comm");
+        std::string name;
+        if (f && std::getline(f, name) && name == "steam")
+            return true;
+    }
+    return false;
+}
+
+inline void RunSteam(const fs::path& steam, bool shutdown)
+{
+    std::error_code ec;
+    const bool flatpak = fs::equivalent(steam, FlatpakSteamDir(), ec);
+    std::vector<std::string> args = flatpak ? std::vector<std::string>{ "flatpak", "run", "com.valvesoftware.Steam" }
+                                            : std::vector<std::string>{ "steam" };
+    if (shutdown)
+        args.push_back("-shutdown");
+    std::vector<char*> argv;
+    for (std::string& a : args)
+        argv.push_back(a.data());
+    argv.push_back(nullptr);
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    if (!shutdown)
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID); // Steam outlives the launcher
+    pid_t pid = 0;
+    if (posix_spawnp(&pid, argv[0], nullptr, &attr, argv.data(), environ) == 0)
+    {
+        if (shutdown)
+            waitpid(pid, nullptr, 0); // "-shutdown" only signals the running client and returns
+        else
+            std::thread([pid] { waitpid(pid, nullptr, 0); }).detach(); // no zombie when it exits
+    }
+    posix_spawnattr_destroy(&attr);
+}
+#endif
 
 inline uint32_t Crc32(const std::string& s)
 {
@@ -125,16 +208,12 @@ inline std::string AddToSteam(const std::string& name, const fs::path& exe, cons
                               const std::vector<std::pair<fs::path, std::string>>& art)
 {
     const fs::path steam = SteamDir();
-    if (steam.empty() || !fs::exists(steam / "steam.exe"))
+    if (!SteamInstalled(steam))
         return "Steam is not installed.";
     const bool wasRunning = SteamRunning();
     if (wasRunning)
     {
-        STARTUPINFOW si{ sizeof(si) };
-        PROCESS_INFORMATION pi{};
-        std::wstring cmd = L"\"" + (steam / "steam.exe").wstring() + L"\" -shutdown";
-        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
-            CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+        RunSteam(steam, true);
         for (int i = 0; i < 300 && SteamRunning(); i++) // up to 30 s
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if (SteamRunning())
@@ -158,17 +237,10 @@ inline std::string AddToSteam(const std::string& name, const fs::path& exe, cons
         ++accounts;
     }
     if (wasRunning)
-    {
-        STARTUPINFOW si{ sizeof(si) };
-        PROCESS_INFORMATION pi{};
-        std::wstring cmd = L"\"" + (steam / "steam.exe").wstring() + L"\"";
-        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, steam.c_str(), &si, &pi))
-            CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
-    }
+        RunSteam(steam, false);
     if (!accounts)
         return "No Steam account found on this PC (sign in to Steam once first).";
     return "Added to Steam" + std::string(wasRunning ? " (Steam restarted)" : "") +
            ". It is in your library as \"" + name + "\".";
 }
 }
-#endif

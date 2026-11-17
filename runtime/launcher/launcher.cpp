@@ -50,6 +50,7 @@
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "steam_shortcut.h"
 #endif
 
 namespace fs = std::filesystem;
@@ -399,7 +400,6 @@ namespace
         ImGui::EndDisabled();
         if (!canPlay)
             ImGui::TextDisabled("Set up the selected game first.");
-#ifdef _WIN32
         ImGui::Spacing();
         ImGui::TextUnformatted("Steam");
         ImGui::Separator();
@@ -415,8 +415,13 @@ namespace
             {
                 adding = true;
                 std::thread([r = root] {
-                    std::string msg = steamsc::AddToSteam("Project Nexus", r / "runtime" / "build" / "launcher.exe",
-                        r / "runtime" / "res" / "icon.ico",
+#ifdef _WIN32
+                    const fs::path target = r / "runtime" / "build" / "launcher.exe", icon = r / "runtime" / "res" / "icon.ico";
+#else
+                    // The start script (sets the working dir, then runs runtime/build_linux/launcher).
+                    const fs::path target = r / "ProjectNexus.sh", icon = r / "runtime" / "res" / "icon.png";
+#endif
+                    std::string msg = steamsc::AddToSteam("Project Nexus", target, icon,
                         { { r / "installer" / "art" / "background.jpg", "_hero" }, { r / "installer" / "art" / "logo.jpg", "_logo" },
                           { r / "runtime" / "res" / "launcher_bg.jpg", "" } });
                     std::lock_guard<std::mutex> g(resultLock);
@@ -429,7 +434,6 @@ namespace
             if (!result.empty())
                 ImGui::TextDisabled("%s", result.c_str());
         }
-#endif
         ImGui::Spacing();
         ImGui::TextUnformatted("Remove a game");
         ImGui::Separator();
