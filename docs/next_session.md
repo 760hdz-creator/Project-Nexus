@@ -9,10 +9,12 @@
   secondary. The user wants every test window on the second monitor.
 - NEW: Linux lobby tag gets ":linux" (lobby_client.h MakeTag) -> Linux and Windows players do not meet until
   cross-OS rollback is proven deterministic (1 of 4 cross-OS PM_NET_LAG=40 runs desynced).
-- TODO: setup build logs are huge (logs/build/runtime_rex.build.log 590 MB, pplus 395 MB): warning spam
-  (u8path deprecation etc.); add -w or filter in nexus_build.py before release.
-- NEXT: (3) full Linux GPU regress with the window visible (on monitor 2 now), (4) Windows net_test for the
-  scheduler change, then the build-log size, then release prep (VERSION bump, both artifacts).
+- FIXED: setup build logs were huge (REX 590 MB): 975k -Wdeprecated-volatile in generated code; brawl_ppc now
+  builds with -Wno-deprecated-volatile (Linux vanilla rebuild: 0 warnings, 37 KB log).
+- Linux GPU regress with visible windows: 12/12 first try (regress_out/linux_gpu2, PM_REGRESS_TIME_SCALE=2).
+- NEXT: (4) Windows net_test for the scheduler change, then release prep (VERSION bump, both artifacts,
+  cross-check README glibc note). (5) Steam online on a real Linux PC / Steam Deck. (6) Online overlay on Linux,
+  Add to Steam on Linux, AppImage.
 
 # Earlier (2026-11-15 night): LINUX PORT, player flow done
 - DONE: Linux setup flow (nexus_build.py Linux branch, distro wit/7zip), Linux launcher, pm_net + lobby client

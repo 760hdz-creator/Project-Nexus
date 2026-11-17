@@ -38,7 +38,9 @@ file(GLOB PM_PPC_SOURCES CONFIGURE_DEPENDS "${GENERATED}/ppc_recomp.*.cpp")
 add_library(brawl_ppc STATIC ${PM_PPC_SOURCES} "${GENERATED}/ppc_func_mapping.cpp")
 target_include_directories(brawl_ppc PUBLIC "${GENERATED}" "${RECOMP_ROOT}/thirdparty/simde")
 target_precompile_headers(brawl_ppc PRIVATE "${GENERATED}/ppc_recomp_shared.h")
-target_compile_options(brawl_ppc PRIVATE -Wno-unused-label -Wno-unused-variable)
+# -Wno-deprecated-volatile: the recompiler's volatile compound assignments (C++20 deprecation) made ~975k warnings,
+# a 590 MB setup build log for REX on Linux.
+target_compile_options(brawl_ppc PRIVATE -Wno-unused-label -Wno-unused-variable -Wno-deprecated-volatile)
 target_compile_definitions(brawl_ppc PRIVATE PPC_GUEST_TIMEBASE) # mftb = Wii 60.75 MHz timebase (src/timebase.cpp)
 
 # Unit tests (ctest)
