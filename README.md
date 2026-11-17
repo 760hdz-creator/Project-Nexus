@@ -104,7 +104,13 @@ same way. The file pickers in SET UP use your desktop's portal (GNOME/KDE have o
 3. Start `ProjectNexus/ProjectNexus.sh`, then SET UP and PLAY as on Windows.
 
 Updates: the launcher tells you when a new version is out and opens the download page; unpack the new
-tarball over the old folder (your builds and saves stay). Online over Steam is built but not tested on Linux yet.
+tarball over the old folder (your builds and saves stay).
+
+What works on Linux: all three games, the launcher (SET UP, PLAY, settings, controls), the in-game Online
+screen and **Settings > Add to Steam** (native or Flatpak Steam; the shortcut starts `ProjectNexus.sh`).
+All 12 scripted regression runs pass on Ubuntu 24.04 (WSL2) with the window on screen.
+Not tested yet: online over Steam on a real Linux PC or a Steam Deck. For now Linux players are matched only
+with other Linux players (Windows and Linux builds are not yet proven to stay in sync with each other).
 
 ## The launcher
 
@@ -215,10 +221,11 @@ Online works in all three games (Brawl, Project+ and REX), for **2 to 4 players*
 - The players' ports are always human: the CPU toggle on the character select has no effect online.
 
 Known issues (beta): a rare desync with 3-4 players (only sound data differs, the match itself stays the same),
-a menu screen that can briefly go out of step at boot (it lines up again on the next screen), and no test yet
-over the internet between different PCs.
+a rare REX match desync (about 1 in 8 test runs), a menu screen that can briefly go out of step at boot (it
+lines up again on the next screen), and no test yet over the internet between different PCs. Windows and Linux
+players do not see each other's rooms yet.
 
-## Status (2026-11-15, version 0.1.9)
+## Status (2026-11-16, version 0.1.11)
 
 | Area | State |
 |---|---|
@@ -234,7 +241,7 @@ over the internet between different PCs.
 | Launcher + installer | Done (see above) |
 | Online | **Beta**: 2-4 players + spectators, all 3 games, Steam rooms (public/private codes, invites, kick), boot sync, shared menus, rollback. Tested on one PC only |
 | Regression gate | `sh tools/regress.sh`: 12 scripted runs; `sh tools/net_test.sh` (online, `PLAYERS=3|4`) |
-| Portability | Host-OS code isolated (fibers, memory map, crash handler); Linux backend next |
+| Linux | **Preview** (x86_64, glibc 2.38+): all 3 games, launcher, setup from the tarball, online screen, Add to Steam; regression 12/12. Steam online not tested on a real Linux PC yet |
 
 ## How Project+ works here
 
@@ -301,6 +308,10 @@ Requirements: VS 2022 Build Tools, LLVM (clang-cl), CMake, Ninja, Python 3.
 5. Installer: `python -I tools/package.py`, then Inno Setup 6 on `installer\nexus.iss`
    (`docs/design_installer.md`).
 6. After any runtime or recompiler change: `sh tools/regress.sh` (about 30 minutes) and `sh tools/net_test.sh`.
+   Test windows open on a second monitor if there is one (`PM_DISPLAY=secondary|<n>`).
+7. Linux (Ubuntu 24.04 or WSL2): `sh tools/build_linux.sh deps` once, then `sh tools/build_linux.sh vanilla|pplus|rex`
+   (reuses `generated*/` from the Windows recompiler run); regression with `PM_REGRESS_LINUX=1 sh tools/regress.sh`;
+   tarball with `python -I tools/package.py --linux`.
 
 ## Legal
 
