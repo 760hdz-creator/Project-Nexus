@@ -1,4 +1,7 @@
 # Resume here (2026-11-16 evening): LINUX PORT
+- RELEASED v0.1.11 on forge + GitLab (Setup exe + ProjectNexus-Linux-0.1.11.tar.gz), README updated. The
+  "RELEASE TRAP" note below is done. Open: REX match desync, real-Steam Linux test, AppImage (questionable:
+  setup builds into the install dir, an AppImage is read-only).
 - Windows regress 12/12 confirmed (4 REX cases rerun after the pause: regress_out/win_fix2).
 - Linux launcher on screen (WSLg): all 3 games READY; `--play brawl` (ids: brawl | pplus | rex; an unknown id just
   opens the launcher) boots to the save prompt. The game's main thread is named "Main thread": find it with
