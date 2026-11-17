@@ -1,4 +1,26 @@
-# Resume here (2026-11-16 evening): LINUX PORT
+# Resume here (2026-11-16 night, PAUSED): REX ONLINE MATCH DESYNC (user asked to fix it)
+- Repro: `NET_DUMP=1 BUILD=build_rex sh tools/net_test.sh 110 PM_RB_HEAPS=1 PM_NET_CHECK_EVERY=10` in a loop
+  (scratchpad scripts are gone after a reboot; the loop just reruns until "checkpoint differs"). Rate: ~1 in 10 at
+  CHECK_EVERY=120, ~6 in 14 at CHECK_EVERY=10 (the extra hashing seems to change timing). Fighters are the same
+  every run (P1 Ness slot 11, P2 Mythra slot 137, created at gameframe 2 / 92 on both sides).
+- Evidence (regress_out/desync_rex10, desync_rex; dumps nd_*.N, .raw, .mem1/.mem2): frame 0 page hashes are
+  identical; by frame 10 the JOINER alone has rewritten 25 pages the host never touched: CommonResource
+  80F9F000-80FC2000 (pointer words: host 014Exxxx, joiner 8054xxxx, constant delta 0x7F0603E0, i.e. the field points
+  at a different object; the bytes at both targets are equal on both sides), OverlayCommon 80AD7/80B88/80B89 (float
+  param tables), OverlayFighter1 81061000/810A1000 (149 words), 80588000, 83EEA000. Host-changed pages
+  (80B87, 80B8A, 805A9, 80621, 935F0) also end up different. So: a one-shot write on the joiner right after the
+  start state, not drift.
+- RULED OUT: queued I/O replies at session::Begin (tried draining sched::DeferIo/RunDeferred before the hashes:
+  the drain never found anything pending and desyncs continued; reverted, not committed).
+- Next ideas: (a) find the writer: PM_NET_CHECK_EVERY=1 to get the exact frame, then a guest write watch on
+  80FAED00 (a "[watch]" HLE store hook or a rollback.cpp page-protect trick) on the joiner; (b) state that is not
+  in the transferred set but drives these writes (host-side runtime state: gfx/GX bridge, Aurora readback into
+  guest RAM, sound streams, locked cache, thread contexts outside the heaps, REX/BrawlEx/Syringe globals in DOL
+  .bss 0x8054xxxx-0x805Axxxx); compare what ran on the joiner between the state apply and frame 1
+  (PM_SUSPEND_LOG, [sched] logs). Check whether 0x80540EE0 (joiner's target) is an object in DOL .bss that
+  only the joiner initialised (e.g. a BrawlEx per-fighter config cache keyed by load order).
+
+# Earlier (2026-11-16 evening): LINUX PORT
 - RELEASED v0.1.11 on forge + GitLab (Setup exe + ProjectNexus-Linux-0.1.11.tar.gz), README updated. The
   "RELEASE TRAP" note below is done. Open: REX match desync, real-Steam Linux test, AppImage (questionable:
   setup builds into the install dir, an AppImage is read-only).
