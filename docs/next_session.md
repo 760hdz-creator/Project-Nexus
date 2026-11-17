@@ -12,9 +12,18 @@
 - FIXED: setup build logs were huge (REX 590 MB): 975k -Wdeprecated-volatile in generated code; brawl_ppc now
   builds with -Wno-deprecated-volatile (Linux vanilla rebuild: 0 warnings, 37 KB log).
 - Linux GPU regress with visible windows: 12/12 first try (regress_out/linux_gpu2, PM_REGRESS_TIME_SCALE=2).
-- NEXT: (4) Windows net_test for the scheduler change, then release prep (VERSION bump, both artifacts,
-  cross-check README glibc note). (5) Steam online on a real Linux PC / Steam Deck. (6) Online overlay on Linux,
-  Add to Steam on Linux, AppImage.
+- Windows net_test (loopback, PM_DISPLAY=secondary): vanilla 33 in sync, P+ 24, REX 16 of 18 runs clean.
+- FIXED: REX online joiner hung at scStrap (1 in ~9 runs): the Syringe/BrawlEx loader sleeps with the main thread
+  suspended while guest time is frame time (online lockstep), so the sleep never came due; the host gave up after
+  60 s ("no input from the other side"). session::MenuWatch (called by sched::Pump): a lockstep scene with no frame
+  and no peer wait for 3 s sends MSG_MENU_LEAVE (the other side frees the scene: "went apart"), frees it here and
+  goes back to wall time; both relink from the next screen. Seen once in 10 runs after the fix
+  ("[net] scStrap: no frame for 3 s"), match in sync. STATE open item (3) "CSS script hang ~2/10" may be this.
+- OPEN (pre-existing): REX loopback match desync ~2 of 17 runs: frame 0 in sync after the state transfer, then
+  "checkpoint differs at frame 120" (same fighters every run: slot 11 vs 137). Logs regress_out/rexloop_5,
+  fix_rex5. Next time: NET_DUMP=1 loop to catch raw dumps, compare pages (tools/net_rawdiff.py).
+- NEXT: release prep (VERSION bump, both artifacts, README glibc note). (5) Steam online on a real Linux PC /
+  Steam Deck. (6) Online overlay on Linux, Add to Steam on Linux, AppImage.
 
 # Earlier (2026-11-15 night): LINUX PORT, player flow done
 - DONE: Linux setup flow (nexus_build.py Linux branch, distro wit/7zip), Linux launcher, pm_net + lobby client

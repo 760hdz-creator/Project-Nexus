@@ -140,6 +140,7 @@ namespace audio { void RunFrame(); } // hle/audio.cpp
 namespace rollback { bool Active(); }
 namespace menulock { bool On(); }
 namespace session { bool MenuLockstep(); } // a lockstep scene is running (frames advance guest time)
+namespace session { void MenuWatch(uint64_t frameSerial); } // net/session.cpp: leaves a stalled lockstep scene
 namespace timebase { uint64_t FrameSerial(); void EndFrameMode(); }
 namespace timebase { extern bool g_inInterrupt; } // timebase.cpp
 
@@ -299,6 +300,9 @@ namespace sched
         static clock::time_point serialAt{};
         if (const uint64_t sr = timebase::FrameSerial(); sr != lastSerial)
             lastSerial = sr, serialAt = now;
+        // Online lockstep scene with no frame for 3 s: leave its lockstep (frame time stands still there).
+        if (menulock::On() && session::MenuLockstep() && !rollback::Active())
+            session::MenuWatch(timebase::FrameSerial());
         const bool byFrame = menulock::On() && session::MenuLockstep() && now - serialAt < std::chrono::milliseconds(100);
         // Offline menu lock (PM_MENU_LOCK=1, regress): guest time is frame time, so a sleep while no frame runs never
         // came due (P+ boot stalled ~1 in 10 in OSSleepTicks during the Syringe plugin load, time frozen). No frame

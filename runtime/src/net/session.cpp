@@ -1406,8 +1406,45 @@ void MenuStop(const char* why)
 // except scMemoryChange (loading; both sides get neutral pads, its length follows the load) and the match (the
 // rollback session). Two same-input games enter each scene at the same frame count from its start (2026-11-14).
 bool LockstepScene(const std::string& scene);
+Clock::time_point g_menuAlive; // last sign of life in the lockstep scene: a frame, its start, or a peer wait ending
 } // namespace
 bool MenuLockstep() { return g_menuOn; }
+
+// Scheduler (each Pump): a lockstep scene that runs no frame for 3 s is stalled. Guest time is frame time there, so
+// a thread that sleeps while no frame runs never wakes: REX scStrap's Syringe/BrawlEx loader sleeps with the main
+// thread suspended (joiner hung at scStrap frame 6, 1 of 2 loopback runs, 2026-11-16). Leave the scene's lockstep
+// the way a scene that went apart does: MSG_MENU_LEAVE lets the other side free it too, both link up again from the
+// next screen, and this side goes back to wall time so the sleep comes due. Waiting for the peer's inputs (MenuPads)
+// does not count: it refreshes g_menuAlive when it ends.
+void MenuWatch(uint64_t frameSerial)
+{
+    static uint64_t lastSerial = 0;
+    static uint32_t lastTag = 0;
+    if (!g_menuOn)
+        return;
+    const auto now = Clock::now();
+    if (frameSerial != lastSerial || g_menuTag != lastTag)
+    {
+        lastSerial = frameSerial, lastTag = g_menuTag, g_menuAlive = now;
+        return;
+    }
+    if (now - g_menuAlive < std::chrono::seconds(3))
+        return;
+    std::printf("[net] %s: no frame for 3 s (tag %u frame %u), lockstep again from the next screen\n", g_curScene.c_str(),
+                g_menuTag, g_menuFrame);
+    std::fflush(stdout);
+    std::vector<uint8_t> d;
+    Put(d, uint8_t(g_myPort)), Put(d, g_menuTag), Put(d, g_menuFrame);
+    net::Send(MSG_MENU_LEAVE, d.data(), d.size());
+    if (g_bootSync)
+    {
+        g_menuOn = false;
+        g_sceneFree = true;
+        menulock::Set(false); // wall time until the next scene
+    }
+    else
+        MenuStop("no frame for 3 s");
+}
 namespace
 {
 bool LockstepScene(const std::string& scene)
@@ -1485,6 +1522,7 @@ void MenuScene(const std::string& scene)
         mem::Write32(0x805A00BCu, g_menuSeed[g_menuTag]);
     }
     g_menuOn = true;
+    g_menuAlive = Clock::now();
     menulock::Set(true);
     std::printf("[net] shared CSS: %s lockstep (tag %u, delay %d, you are P%d)\n", scene.c_str(), g_menuTag, g_menuDelay, MyPort() + 1);
     std::fflush(stdout);
@@ -1561,6 +1599,7 @@ void MenuPads(uint8_t* base, uint32_t status)
         }
         if (waiting)
             online::SetWaiting(nullptr);
+        g_menuAlive = Clock::now(); // a long wait for the peer is not a stall (MenuWatch)
         for (int q = 0; q < g_players; ++q)
             if (Remote(q))
                 if (auto it = g_menuRemote[q].find(key); it != g_menuRemote[q].end())
