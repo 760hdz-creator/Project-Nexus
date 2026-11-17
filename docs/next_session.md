@@ -22,8 +22,11 @@
 - OPEN (pre-existing): REX loopback match desync ~2 of 17 runs: frame 0 in sync after the state transfer, then
   "checkpoint differs at frame 120" (same fighters every run: slot 11 vs 137). Logs regress_out/rexloop_5,
   fix_rex5. Next time: NET_DUMP=1 loop to catch raw dumps, compare pages (tools/net_rawdiff.py).
+- DONE: in-game Online screen on Linux (online_overlay.cpp: no _WIN32 guards; exe via /proc/self/exe, pm_net from
+  runtime/build_linux). WSL test (PM_ONLINE_OPEN=1 opens it at muMenuMain): pm_net starts, "Steam not available"
+  (no Steam client in WSL), as expected.
 - NEXT: release prep (VERSION bump, both artifacts, README glibc note). (5) Steam online on a real Linux PC /
-  Steam Deck. (6) Online overlay on Linux, Add to Steam on Linux, AppImage.
+  Steam Deck (also covers the in-game Online screen). (6) Add to Steam on Linux, AppImage.
 
 # Earlier (2026-11-15 night): LINUX PORT, player flow done
 - DONE: Linux setup flow (nexus_build.py Linux branch, distro wit/7zip), Linux launcher, pm_net + lobby client

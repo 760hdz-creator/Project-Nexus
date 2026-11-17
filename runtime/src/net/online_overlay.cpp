@@ -24,9 +24,7 @@ namespace online
 {
 namespace
 {
-#ifdef _WIN32
 net::LobbyClient g_client;
-#endif
 bool g_open = false;
 bool g_armed = false;
 std::string g_armedText;
@@ -39,19 +37,31 @@ bool g_back = false, g_padPrimed = false;
 uint16_t g_prevButtons = 0;
 int g_stickX = 0, g_stickY = 0;
 
-std::filesystem::path ExeDir()
+std::filesystem::path ExePath()
 {
 #ifdef _WIN32
     wchar_t p[MAX_PATH];
     GetModuleFileNameW(nullptr, p, MAX_PATH);
-    return std::filesystem::path(p).parent_path();
+    return std::filesystem::path(p);
 #else
-    return ".";
+    std::error_code ec;
+    const auto p = std::filesystem::read_symlink("/proc/self/exe", ec);
+    return ec ? std::filesystem::absolute("projectm") : p;
 #endif
 }
+std::filesystem::path ExeDir() { return ExePath().parent_path(); }
 
-// runtime/<build>/projectm.exe -> <root>; pm_net.exe lives in runtime/build (built with the vanilla runtime).
+// runtime/<build>/projectm(.exe) -> <root>; pm_net lives in the vanilla build dir (runtime/build on Windows,
+// runtime/build_linux on Linux), built with the vanilla runtime.
 std::filesystem::path Root() { return ExeDir().parent_path().parent_path(); }
+std::filesystem::path PmNet()
+{
+#ifdef _WIN32
+    return Root() / "runtime" / "build" / net::kPmNetName;
+#else
+    return Root() / "runtime" / "build_linux" / net::kPmNetName;
+#endif
+}
 
 // Where to pick: vanilla's top tile is Group (> Brawl), P+/REX open their CSS from Versus.
 #if defined(PM_PPLUS) || defined(PM_REX)
@@ -86,16 +96,10 @@ void OpenMenu()
 {
     g_open = true;
     g_padPrimed = false; // the A that opened the screen is not a press inside it
-#ifdef _WIN32
     if (g_client.tag.empty())
-    {
-        wchar_t p[MAX_PATH];
-        GetModuleFileNameW(nullptr, p, MAX_PATH);
-        g_client.tag = net::LobbyClient::MakeTag(GameId(), p);
-    }
+        g_client.tag = net::LobbyClient::MakeTag(GameId(), ExePath());
     if (g_client.state == net::LobbyClient::Off && !g_armed)
-        g_client.Start(Root() / "runtime" / "build" / "pm_net.exe", Root() / "logs" / "pm_net.log");
-#endif
+        g_client.Start(PmNet(), Root() / "logs" / "pm_net.log");
     std::printf("[online] menu opened\n");
     std::fflush(stdout);
 }
@@ -157,7 +161,6 @@ void Draw()
         return true;
     }();
     (void)fromEnv;
-#ifdef _WIN32
     g_client.Poll();
     if (!g_client.goRole.empty())
     {
@@ -174,7 +177,6 @@ void Draw()
         g_client.goRole.clear();
         g_open = false;
     }
-#endif
     ImGuiIO& io = ImGui::GetIO();
     // Nav only while the menu is open: keyboard nav makes ImGui capture the keyboard (Aurora then keeps it from
     // the game's keyboard pad).
@@ -272,7 +274,6 @@ void Draw()
         }
         else
         {
-#ifdef _WIN32
             using S = net::LobbyClient;
             S& c = g_client;
             ImGui::TextWrapped("1 vs 1 rollback netplay over Steam rooms (public, or private with a code). Both players need the same build. B or Esc closes.");
@@ -280,7 +281,7 @@ void Draw()
             if (c.state == S::Off)
             {
                 if (ImGui::Button("Connect to Steam"))
-                    c.Start(Root() / "runtime" / "build" / "pm_net.exe", Root() / "logs" / "pm_net.log");
+                    c.Start(PmNet(), Root() / "logs" / "pm_net.log");
             }
             else if (c.state == S::Starting)
                 ImGui::TextUnformatted("Starting Steam...");
@@ -295,9 +296,6 @@ void Draw()
                 ImGui::TextWrapped("%s", c.message.c_str());
                 ImGui::PopStyleColor();
             }
-#else
-            ImGui::TextUnformatted("Online play is Windows-only for now.");
-#endif
         }
     }
     ImGui::End();

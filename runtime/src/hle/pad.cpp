@@ -476,6 +476,10 @@ static void OnlineMenuPads(uint32_t s)
                     mem::Read32(0x8153105C), mem::Read32(0x815313A0));
     if (a && !prevA && !online::Open() && curScene == "muMenuMain" && onWifi)
         online::OpenMenu();
+    // Test: PM_ONLINE_OPEN=1 opens the Online screen once when the main menu first shows (no menu navigation).
+    static bool autoOpen = std::getenv("PM_ONLINE_OPEN") != nullptr;
+    if (autoOpen && curScene == "muMenuMain")
+        autoOpen = false, online::OpenMenu();
     prevA = a;
     // Port 1 drives the Online screen (GameCube labels: A selects, B goes back), before the pads go neutral.
     online::FeedPad(mem::Read16(s), int8_t(mem::Host(s)[2]), int8_t(mem::Host(s)[3]));
