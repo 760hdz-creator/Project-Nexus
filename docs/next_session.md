@@ -14,7 +14,15 @@
 - #8 Deck logs on 0.1.12 (brawl/pplus/rex): pipewire 44100 Hz 1024-frame, NO underrun lines -> cushion works.
   Reporter wrote "sounds is gone completely": asked whether crackle gone or no sound at all. Dropped frames are only
   logged with underruns, so a stalled device would look the same: if "no sound", log dropped frames too.
-  pplus.log: "X connection to :1 broken" then SIGSEGV in vkQueueSubmit (display gone first, exit-time crash).
+  pplus.log: "X connection to :1 broken" then SIGSEGV in vkQueueSubmit (display gone first, exit-time crash;
+  reporter: switched to Game Mode mid-run).
+- v0.1.15: #8 reporter confirmed NO GAME SOUND at all on 0.1.12+ (Deck). ROOT CAUSE: 0.1.12 top-up AX frames
+  (extra RunFrame while device < 40 ms, back to back with the wall-clock one) -> guest sound engine outputs mostly
+  silence. Repro in WSL: SDL_AUDIO_DRIVER=disk (drains in real time; WSLg sink does not) + PM_AUDIO_WAV +
+  PM_AUTOPRESS=1 PM_WATCHDOG=40: 0.1.12 pacing rms 672 / 17% nonzero vs no cushion 3046 / 72%. Spaced top-up
+  (>= 1 ms) still lost half on 2 cores (taskset -c 0,1). FIX: AX frames by wall clock only, 40 ms silence prefill kept
+  (rms 2998 vs 3194 all cores, 2847 vs 2948 on 2 cores, 0 underruns). Always-on log every 10 s of audio:
+  "[audio] at N s: U underruns, D frames dropped, sound in P% of frames" (a silent game is now visible in logs).
 
 # 2026-11-17: forge issues #5-#8: fixes RELEASED in v0.1.12 (forge + GitLab); replies drafted in regress_out/issue_replies_2026-11-17.md, not posted
 - #7 (and #2) MSAA: Dawn accepts sampleCount 1 or 4 only, on every GPU/backend (tested d3d12 + vulkan: 2/8 abort

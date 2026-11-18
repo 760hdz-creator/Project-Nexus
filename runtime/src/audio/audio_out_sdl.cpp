@@ -85,14 +85,18 @@ namespace audio_out
             SDL_PutAudioStreamData(stream, frames, int(count * 4));
         else
             dropped += count;
-        // Always in the log (Collect logs): new underruns, at most one line per 10 s of audio.
-        static uint64_t loggedUnderruns = 0, loggedAt = 0;
-        if (underruns != loggedUnderruns && submitted - loggedAt >= RATE * 10)
+        // Always in the log (Collect logs), one line per 10 s of audio: underruns, drops and the share of non-silent
+        // frames. forge #8: a game that made no sound left no trace (only underruns were logged).
+        static uint64_t loggedAt = 0, loud = 0; // loud: frames in blocks with any sample above +-64
+        for (size_t i = 0; i < count * 2; i++)
+            if (frames[i] > 64 || frames[i] < -64) { loud += count; break; }
+        if (stream && submitted - loggedAt >= RATE * 10) // no device (PM_NO_AUDIO, regress): every frame "dropped"
         {
-            std::printf("[audio] %llu underruns, %llu frames dropped (at %llu s)\n", (unsigned long long)underruns,
-                (unsigned long long)dropped, (unsigned long long)(submitted / RATE));
+            std::printf("[audio] at %llu s: %llu underruns, %llu frames dropped, sound in %llu%% of frames\n",
+                (unsigned long long)(submitted / RATE), (unsigned long long)underruns, (unsigned long long)dropped,
+                (unsigned long long)(loud * 100 / (submitted - loggedAt)));
             std::fflush(stdout);
-            loggedUnderruns = underruns, loggedAt = submitted;
+            loggedAt = submitted, loud = 0;
         }
         static const bool log = std::getenv("PM_AUDIO_LOG") != nullptr;
         if (log && submitted % (RATE * 5) < count)

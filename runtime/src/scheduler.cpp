@@ -15,7 +15,6 @@
 extern "C" uint64_t PpcGuestTimebase();
 void PmArmWatchPage(uint32_t retrace); // main.cpp
 #include "memory.h"
-#include "audio/audio_out.h"
 
 #include "fiber.h"
 
@@ -57,7 +56,6 @@ namespace
     constexpr auto RETRACE_PERIOD = std::chrono::nanoseconds(16683350); // 59.94 Hz
     constexpr auto AUDIO_PERIOD = std::chrono::microseconds(3000);      // one AX frame: 96 samples @ 32 kHz
     clock::time_point nextAudio;
-    constexpr size_t AUDIO_LOW = audio_out::CUSHION_FRAMES; // 40 ms queued on the device: top up below this
     // PM_SCHED_LOG=1 logs from boot; PM_SCHED_LOG=<n> > 1 starts at VI retrace n.
     const long logSchedFrom = std::getenv("PM_SCHED_LOG") ? std::atol(std::getenv("PM_SCHED_LOG")) : -1;
     bool logSched = logSchedFrom == 1;
@@ -282,31 +280,20 @@ namespace sched
                 nextRetrace = now + RETRACE_PERIOD; // fell behind (load, debugger): no burst
             checked("retrace", [] { RunRetrace(); });
         }
-        // Device-paced cushion: wall-clock AX frames alone kept the device queue near empty (each frame played
-        // right after it was made), so one slow game frame starved the device: crackle on the Steam Deck, worst
-        // in REX (forge #8). audio_out::Init queues AUDIO_LOW of silence; then one extra AX frame per pass while
-        // fewer than AUDIO_LOW are queued (never a burst: guest sound threads run between frames). Wall-clock frames
-        // always run, even when the device stalls (THP movies wait on AX frames); audio_out drops past 200 ms.
-        // No device (PM_NO_AUDIO) or PM_AUDIO_NO_CUSHION=1: wall clock only.
-        const size_t queued = audio_out::Open() && audio_out::Cushion() ? audio_out::QueuedFrames() : AUDIO_LOW;
-        int axFrames = 0;
+        // AX frames by wall clock only. The cushion is the silence audio_out::Init queues (40 ms reserve). 0.1.12 also
+        // ran extra AX frames while the device held < 40 ms: the guest sound engine then produced mostly silence, and
+        // nothing at all on the Steam Deck (forge #8). Reproduced with SDL_AUDIO_DRIVER=disk + PM_AUDIO_WAV; spacing
+        // the extra frames >= 1 ms apart still lost half the sound on 2 cores. Guest sound needs real-time AX frames.
         if (now >= nextAudio)
         {
             nextAudio += AUDIO_PERIOD;
             if (nextAudio < now - std::chrono::milliseconds(50))
                 nextAudio = now + AUDIO_PERIOD; // fell far behind: resync instead of bursting
-            axFrames = 1;
-        }
-        if (queued < AUDIO_LOW)
-            axFrames++;
-        if (axFrames)
-        {
             // PM_NO_AX=1 (rollback sync-test diagnosis): no AX frames at all, so no guest audio callbacks.
             // While rollback runs, AX frames are frame-locked (net/rollback.cpp RunSoundFrame), not wall clock.
             static const bool noAx = std::getenv("PM_NO_AX") != nullptr;
             if (!noAx && !rollback::Active() && !menulock::On()) // menu lockstep: AX per frame (rollback.cpp)
-                for (int i = 0; i < axFrames; i++)
-                    checked("audio", [] { audio::RunFrame(); });
+                checked("audio", [] { audio::RunFrame(); });
         }
         // Menu lockstep (frame-locked time): alarms fire by guest time, i.e. at the first idle point of the
         // frame whose time reaches them, the same frame on every PC. By wall clock a logo or title timeout could
