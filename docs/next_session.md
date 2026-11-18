@@ -1,4 +1,4 @@
-# 2026-11-17: forge issues #5-#8 (fixes local, NOT released; replies drafted, not posted)
+# 2026-11-17: forge issues #5-#8: fixes RELEASED in v0.1.12 (forge + GitLab); replies drafted in regress_out/issue_replies_2026-11-17.md, not posted
 - #7 (and #2) MSAA: Dawn accepts sampleCount 1 or 4 only, on every GPU/backend (tested d3d12 + vulkan: 2/8 abort
   rc 5 "Multisample count (8) is not supported"). Settings/launcher/F10 offer Off/4x; gfx_settings.h maps old 2/8
   to 4x with a "[gfx] gfx_msaa=N is not supported" line. Windows regress with gfx_msaa=4: 11/12 (regress_out/
@@ -13,7 +13,7 @@
   SteamOS updates do not break a built game. nexus_build.py find_toolchain_linux: header probe + SteamOS pacman
   hint (glibc linux-api-headers gcc clang cmake ninja; wit on Arch is AUR, unverified).
 - #5 D-pad movement: not done; belongs to sideways Wii Remote (docs/design_wpad.md).
-- Replies: drafted for the user (session scratchpad); post + release only when the user says "push".
+- Replies: post only when the user approves; ask reporters to retest on 0.1.12.
 
 # Resume here (2026-11-16 night, PAUSED): REX ONLINE MATCH DESYNC (user asked to fix it)
 - Repro: `NET_DUMP=1 BUILD=build_rex sh tools/net_test.sh 110 PM_RB_HEAPS=1 PM_NET_CHECK_EVERY=10` in a loop
