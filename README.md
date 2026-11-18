@@ -108,9 +108,12 @@ same way. The file pickers in SET UP use your desktop's portal (GNOME/KDE have o
    sudo steamos-readonly disable
    sudo pacman-key --init
    sudo pacman-key --populate archlinux holo
-   sudo pacman -S --needed glibc linux-api-headers gcc clang cmake ninja
+   sudo pacman -S --needed gcc clang cmake ninja
+   sudo pacman -S glibc linux-api-headers
    sudo steamos-readonly enable
    ```
+   The second `pacman` line has no `--needed` on purpose: SteamOS lists `glibc` and `linux-api-headers` as
+   installed but removes their header files, and reinstalling them puts the headers back.
    A SteamOS update removes these packages again. A game you already built keeps working; only setting up a
    new Project Nexus version needs them back.
 

@@ -362,9 +362,11 @@ def find_toolchain_linux(need_7z=False):
     elif "ID=steamos" in os_release:
         # SteamOS: read-only system without compiler or headers (forge #6). A SteamOS update removes the packages
         # again; the built game only needs base libraries (libc, libstdc++, libm, libz) and keeps working.
+        # glibc/linux-api-headers show as installed but SteamOS strips /usr/include: reinstall them without --needed.
         hint = ("SteamOS ships without build tools. In Desktop Mode open Konsole and run: sudo steamos-readonly disable; "
                 "sudo pacman-key --init; sudo pacman-key --populate archlinux holo; "
-                "sudo pacman -S --needed glibc linux-api-headers gcc clang cmake ninja; sudo steamos-readonly enable. "
+                "sudo pacman -S --needed gcc clang cmake ninja; sudo pacman -S glibc linux-api-headers; "
+                "sudo steamos-readonly enable. "
                 "Then press the button again. A SteamOS update removes these packages: the game you built keeps "
                 "working, only setting up a new version needs them again.")
     missing = [t for t in ("clang", "clang++", "cmake", "ninja") if not shutil.which(t)]
@@ -417,6 +419,16 @@ def cmake_build(src, build, extra, env, jobs, target, log, phase):
     # CMCLDEPS_RC=0: some cmake installs ship no cmcldeps.exe; the RC rule then runs "RC <args>" = rc.exe RC1107.
     cc = ["-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl", "-DCMAKE_NINJA_CMCLDEPS_RC=0"] if IS_WIN \
         else ["-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]
+    # Install folder moved (forge #6): cmake refuses a cache made in another directory. Drop only the cache, never
+    # the folder (runtime/build_linux also holds the prebuilt launcher); ninja then rebuilds everything.
+    cache = Path(build) / "CMakeCache.txt"
+    if cache.exists():
+        made_in = next((l.split("=", 1)[1].strip() for l in cache.read_text(errors="ignore").splitlines()
+                        if l.startswith("CMAKE_CACHEFILE_DIR:")), "")
+        if made_in and Path(made_in).resolve() != Path(build).resolve():
+            print(f"Install folder moved (build cache from {made_in}): configuring again", flush=True)
+            cache.unlink()
+            shutil.rmtree(Path(build) / "CMakeFiles", ignore_errors=True)
     run(["cmake", "-S", src, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *cc, *extra],
         env=env, log=log)
     run(["cmake", "--build", build, "--config", "Release", "--target", target, "--", f"-j{jobs}"], env=env,

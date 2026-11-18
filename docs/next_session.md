@@ -8,6 +8,13 @@
   (external/wit/wit-v3.05a-r8638-x86_64, local, from wit.wiimm.de; package.py WIT_LINUX, mode 755); WIT prefers it.
   Preflight runs before the disc extract and lists every missing tool (clang/clang++/cmake/ninja/wit/7z for mods).
 - #8 waits on reporter logs; #5 parked (Wii Remote).
+- v0.1.14 (same day, #6 replies): SteamOS hint reinstalls glibc + linux-api-headers WITHOUT --needed (SteamOS
+  lists them installed but strips /usr/include). cmake_build drops a CMakeCache.txt made in another folder (moved
+  install: "CMakeCache.txt directory ... is different"; reproduced + fixed in WSL; build dir kept, launcher lives there).
+- #8 Deck logs on 0.1.12 (brawl/pplus/rex): pipewire 44100 Hz 1024-frame, NO underrun lines -> cushion works.
+  Reporter wrote "sounds is gone completely": asked whether crackle gone or no sound at all. Dropped frames are only
+  logged with underruns, so a stalled device would look the same: if "no sound", log dropped frames too.
+  pplus.log: "X connection to :1 broken" then SIGSEGV in vkQueueSubmit (display gone first, exit-time crash).
 
 # 2026-11-17: forge issues #5-#8: fixes RELEASED in v0.1.12 (forge + GitLab); replies drafted in regress_out/issue_replies_2026-11-17.md, not posted
 - #7 (and #2) MSAA: Dawn accepts sampleCount 1 or 4 only, on every GPU/backend (tested d3d12 + vulkan: 2/8 abort
