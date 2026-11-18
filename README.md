@@ -99,6 +99,17 @@ same way. The file pickers in SET UP use your desktop's portal (GNOME/KDE have o
    sudo apt-get install clang g++ cmake ninja-build python3 wit 7zip 7zip-rar
    ```
    (`7zip-rar` unpacks the `.rar` mod downloads; on Ubuntu it is in the multiverse repository.)
+
+   SteamOS (Steam Deck, ROG Ally) ships without compiler headers. In Desktop Mode, open Konsole and run:
+   ```
+   sudo steamos-readonly disable
+   sudo pacman-key --init
+   sudo pacman-key --populate archlinux holo
+   sudo pacman -S --needed glibc linux-api-headers gcc clang cmake ninja
+   sudo steamos-readonly enable
+   ```
+   A SteamOS update removes these packages again. A game you already built keeps working; only setting up a
+   new Project Nexus version needs them back.
 2. Download `ProjectNexus-Linux-<version>.tar.gz` from the release page and unpack it where you want it:
    `tar xzf ProjectNexus-Linux-<version>.tar.gz`
 3. Start `ProjectNexus/ProjectNexus.sh`, then SET UP and PLAY as on Windows.
@@ -150,7 +161,7 @@ the controller).
 | Section | What it does |
 |---|---|
 | **Volume** | Master, Music, and Sound effects and voices sliders (0-100%), plus Reset to 100%. Applies the next time a game starts; works in all three games and online (only your own speakers change). |
-| **Graphics** | Window resolution, Anti-aliasing (MSAA), Anisotropic filtering, Graphics API (Automatic, Direct3D 12, Vulkan, Direct3D 11) and VSync. In a game, F10 or L3+R3 opens the same settings. |
+| **Graphics** | Window resolution, Anti-aliasing (MSAA: Off or 4x), Anisotropic filtering, Graphics API (Automatic, Direct3D 12, Vulkan, Direct3D 11) and VSync. In a game, F10 or L3+R3 opens the same settings. |
 | **Controls** | Rebind buttons, sticks and triggers for players 1-4 (keyboard or any controller, GameCube adapter included). "Open controls" starts the selected game with its controls window open (the game must be set up first). |
 | **Steam** | **Add to Steam** adds Project Nexus to your Steam library (Big Picture, Steam Deck-style controller setup, launching from Steam). Steam closes and reopens if it is running. |
 | **Remove a game** | Deletes a game's build from this PC (about 1-2 GB). Your saves and settings stay; SET UP builds it again. |
