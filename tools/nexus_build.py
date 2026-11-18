@@ -27,8 +27,11 @@ DECOMP = ROOT / "external" / "brawl-decomp" / "config" / "RSBE01_02"
 RECORDS = ROOT / "records"
 IS_WIN = os.name == "nt"
 EXE = ".exe" if IS_WIN else ""
-# Windows ships wit + 7-Zip in external/; Linux uses the distro packages (wit, 7zip) from PATH.
-WIT = ROOT / "external" / "wit" / "wit-v3.05a-r8638-cygwin64" / "bin" / "wit.exe" if IS_WIN else shutil.which("wit")
+# Windows ships wit + 7-Zip in external/. Linux ships wit too (official static x86_64 build: no distro package on
+# SteamOS/Arch/Fedora, forge #6/#9) with a PATH fallback, and takes 7-Zip from the distro.
+_WIT_LINUX = ROOT / "external" / "wit" / "wit-v3.05a-r8638-x86_64" / "bin" / "wit"
+WIT = ROOT / "external" / "wit" / "wit-v3.05a-r8638-cygwin64" / "bin" / "wit.exe" if IS_WIN else \
+    (str(_WIT_LINUX) if os.access(_WIT_LINUX, os.X_OK) else shutil.which("wit"))
 RECOMP_BUILD = ROOT / "recomp" / ("build" if IS_WIN else "build_linux")
 RECOMP_EXE = RECOMP_BUILD / "XenonRecomp" / ("XenonRecomp" + EXE)
 SEVENZIP = ROOT / "external" / "7zip" / "7z.exe"  # 7-Zip 25.01 (LGPL + unRAR license): unpacks mod downloads
@@ -37,11 +40,18 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # never flash a console 
 PY = [sys.executable, "-I"]
 # Linux build packages (Ubuntu/Debian names; same list as tools/build_linux.sh deps minus the Aurora-only ones).
 # g++: libstdc++ headers for clang. 7zip-rar (multiverse): Debian's 7zip has no RAR codec; the mod downloads are .rar.
-APT_PACKAGES = "clang g++ cmake ninja-build python3 wit 7zip 7zip-rar"
+APT_PACKAGES = "clang g++ cmake ninja-build python3 7zip 7zip-rar"
 TOOLS_HINT = ("Run the Project Nexus setup again with 'Install the build tools' checked. "
               "If that failed, see %TEMP%\\ProjectNexus_toolchain.log." if IS_WIN else
-              f"Install the build tools: sudo apt-get install {APT_PACKAGES} (Fedora/Arch: the same tools by "
-              "their names there), then press the button again.")
+              f"Install the build tools: sudo apt-get update && sudo apt-get install {APT_PACKAGES} (Fedora/Arch: "
+              "the same tools by their names there), then press the button again.")
+# Bazzite, Fedora Atomic and other image-based systems: no apt, system packages need a reboot to layer. Build in a
+# Distrobox instead (Bazzite ships it). Ubuntu 24.04 box: glibc 2.39, older than these hosts, so the built game also
+# runs outside the box (Add to Steam, Gaming Mode).
+DISTROBOX_HINT = ("This system is image-based (Bazzite, Fedora Atomic): build inside a Distrobox. In a terminal run: "
+                  "distrobox create -n nexus -i ubuntu:24.04; distrobox enter nexus; then inside the box: "
+                  f"sudo apt-get update && sudo apt-get install -y {APT_PACKAGES} zenity; then start ProjectNexus.sh "
+                  "from that box and press the button again. See the README, section Linux.")
 FIXED = "27=8070A940:80B84DC0,1=806BB480:80708C40,11=806B08C0:806BB380,18=806A3A60:806B07E0," \
         "10=80682800:806A3960,17=80680C40:80682720,16=80673FA0:80680AA0"
 
@@ -300,10 +310,10 @@ def install_mod(game, pick):
 
 # ---------------------------------------------------------------- toolchain
 
-def find_toolchain():
+def find_toolchain(game="brawl"):
     """Environment with MSVC (vcvars64) + clang-cl + cmake + ninja on PATH (Linux: clang + cmake + ninja)."""
     if not IS_WIN:
-        return find_toolchain_linux()
+        return find_toolchain_linux(need_7z=game != "brawl")
     vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
     if not vswhere.exists():
         fail("Visual Studio Build Tools are not installed. " + TOOLS_HINT)
@@ -340,11 +350,16 @@ def find_toolchain():
     return env
 
 
-def find_toolchain_linux():
-    """clang/clang++ + cmake + ninja from PATH, and the prebuilt Aurora libs (external/aurora/build_linux)."""
+def find_toolchain_linux(need_7z=False):
+    """clang/clang++ + cmake + ninja from PATH, wit, 7-Zip (mods), the prebuilt Aurora libs
+    (external/aurora/build_linux) and the system headers. Runs before the disc extract and reports everything
+    missing at once (forge #6)."""
     os_release = Path("/etc/os-release").read_text(errors="ignore") if Path("/etc/os-release").exists() else ""
     hint = TOOLS_HINT
-    if "ID=steamos" in os_release:
+    if Path("/run/ostree-booted").exists():
+        # rpm-ostree/bootc host (forge #9, Bazzite). Inside a Distrobox /run is the box's own, so this stays quiet there.
+        hint = DISTROBOX_HINT
+    elif "ID=steamos" in os_release:
         # SteamOS: read-only system without compiler or headers (forge #6). A SteamOS update removes the packages
         # again; the built game only needs base libraries (libc, libstdc++, libm, libz) and keeps working.
         hint = ("SteamOS ships without build tools. In Desktop Mode open Konsole and run: sudo steamos-readonly disable; "
@@ -353,6 +368,10 @@ def find_toolchain_linux():
                 "Then press the button again. A SteamOS update removes these packages: the game you built keeps "
                 "working, only setting up a new version needs them again.")
     missing = [t for t in ("clang", "clang++", "cmake", "ninja") if not shutil.which(t)]
+    if not WIT:
+        missing.append("wit")
+    if need_7z and not (shutil.which("7z") or shutil.which("7zz")):
+        missing.append("7z")
     if missing:
         fail(f"{', '.join(missing)} not found. " + hint)
     if not (ROOT / "external" / "aurora" / "build_linux" / "libaurora_core.a").exists():
@@ -451,11 +470,12 @@ def build(game, wbfs, mod, jobs):
     logs = ROOT / "logs" / "build"
     logs.mkdir(parents=True, exist_ok=True)
     step(f"Building {g['name']}")
+    # Tools first: a missing tool fails in seconds with the full list, not after the 1-3 min disc extract.
+    step("Finding build tools")
+    env = find_toolchain(game)
     extract_disc(wbfs)
     if game != "brawl":
         install_mod(game, mod)
-    step("Finding build tools")
-    env = find_toolchain()
     jobs = jobs or default_jobs()
     # Always (incremental: seconds when nothing changed; an update may bring a new recompiler).
     # Installs ship one prebuilt recompiler (recomp/build/PREBUILT): the same file on every PC, so a

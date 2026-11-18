@@ -6,7 +6,8 @@ Then: iscc installer/nexus.iss  (Inno Setup 6) -> dist/ProjectNexus-Setup-<ver>.
 
 Linux: python -I tools/package.py --linux  (from Windows or WSL, after sh tools/build_linux.sh and the launcher
 + recompiler builds in runtime/build_linux, recomp/build_linux) -> dist/ProjectNexus-Linux-<ver>.tar.gz.
-No wit/7-Zip/Python inside: the setup uses the distro packages (tools/nexus_build.py APT_PACKAGES).
+wit inside (official static x86_64 build in external/wit; SteamOS/Arch/Fedora have no package). No 7-Zip/Python
+inside: the setup uses the distro packages (tools/nexus_build.py APT_PACKAGES).
 """
 import fnmatch
 import shutil
@@ -70,8 +71,11 @@ def check_forbidden(out, extra=()):
 # Linux: prebuilt launcher + recompiler (the player's PC builds only projectm).
 PREBUILT_LINUX = ["runtime/build_linux/launcher", "runtime/build_linux/pm_net", "runtime/build_linux/libsteam_api.so",
                   "recomp/build_linux/XenonRecomp/XenonRecomp"]
+# wit (GPLv2, Wiimms ISO Tools) 3.05a static x86_64 from https://wit.wiimm.de/download/wit-v3.05a-r8638-x86_64.tar.gz
+# (sha256 df95a14f...8933f). nexus_build.py prefers it over a wit on PATH.
+WIT_LINUX = "external/wit/wit-v3.05a-r8638-x86_64"
 LINUX_START = """#!/bin/sh
-# Project Nexus launcher (Linux). Needs: clang g++ cmake ninja-build python3 wit 7zip 7zip-rar (see README).
+# Project Nexus launcher (Linux). Needs: clang g++ cmake ninja-build python3 7zip 7zip-rar (see README).
 cd "$(dirname "$(readlink -f "$0")")" && exec ./runtime/build_linux/launcher "$@"
 """
 
@@ -94,13 +98,16 @@ def package_linux(out):
         copy(lic, out / "licenses" / f"{lic.parent.name.removesuffix('-src')}-{lic.name}")
     for p in PREBUILT_LINUX:
         copy(ROOT / p, out / p)
+    for p in ("bin/wit", "gpl-2.0.txt"):
+        copy(ROOT / WIT_LINUX / p, out / WIT_LINUX / p)
+    (out / "external/wit/SOURCE.txt").write_text("wit 3.05a by Wiimm, GPLv2. Source: https://wit.wiimm.de/download.html\n")
     (out / "recomp/build_linux/PREBUILT").write_text("XenonRecomp ships prebuilt (tools/nexus_build.py does not rebuild it)\n")
     (out / "ProjectNexus.sh").write_text(LINUX_START, newline="\n")
     check_forbidden(out, ["projectm"])
     # tar.gz with Unix modes (works from Windows too): executables 755, the rest 644; top folder ProjectNexus/.
     ver = (ROOT / "VERSION").read_text().strip() if (ROOT / "VERSION").exists() else "dev"
     tgz = out.parent / f"ProjectNexus-Linux-{ver}.tar.gz"
-    exe = {*PREBUILT_LINUX, "ProjectNexus.sh"}
+    exe = {*PREBUILT_LINUX, "ProjectNexus.sh", WIT_LINUX + "/bin/wit"}
 
     def mode(ti):
         rel = ti.name.split("/", 1)[1] if "/" in ti.name else ""

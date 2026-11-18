@@ -96,11 +96,14 @@ same way. The file pickers in SET UP use your desktop's portal (GNOME/KDE have o
 
 1. Install the build tools (Ubuntu/Debian; other distros: the same tools under their names there):
    ```
-   sudo apt-get install clang g++ cmake ninja-build python3 wit 7zip 7zip-rar
+   sudo apt-get update
+   sudo apt-get install clang g++ cmake ninja-build python3 7zip 7zip-rar
    ```
-   (`7zip-rar` unpacks the `.rar` mod downloads; on Ubuntu it is in the multiverse repository.)
+   (`7zip-rar` unpacks the `.rar` mod downloads; on Ubuntu it is in the multiverse repository. `wit`, the disc
+   reader, ships with Project Nexus.)
 
-   SteamOS (Steam Deck, ROG Ally) ships without compiler headers. In Desktop Mode, open Konsole and run:
+   **SteamOS only** (Steam Deck, ROG Ally with SteamOS; not Bazzite or ChimeraOS). SteamOS ships without compiler
+   headers. In Desktop Mode, open Konsole and run:
    ```
    sudo steamos-readonly disable
    sudo pacman-key --init
@@ -110,6 +113,21 @@ same way. The file pickers in SET UP use your desktop's portal (GNOME/KDE have o
    ```
    A SteamOS update removes these packages again. A game you already built keeps working; only setting up a
    new Project Nexus version needs them back.
+
+   **Bazzite, Fedora Atomic (Silverblue, Kinoite) and other image-based systems.** `apt-get` does not exist there
+   and the system folders are read-only. Build inside a Distrobox (Bazzite has it already) with Ubuntu 24.04:
+   ```
+   distrobox create -n nexus -i ubuntu:24.04
+   distrobox enter nexus
+   sudo apt-get update
+   sudo apt-get install -y clang g++ cmake ninja-build python3 7zip 7zip-rar zenity
+   ```
+   Then, still inside the box, start `ProjectNexus.sh` (step 3) and press SET UP. The box shares your home folder
+   and has an older glibc than the host, so the built game also starts outside it (Add to Steam, Gaming Mode). Next time, run
+   `distrobox enter nexus` before you set up a new Project Nexus version.
+
+   Build on each device. A game built on one PC does not start on a device with an older glibc
+   (error ``version `GLIBC_2.xx' not found``).
 2. Download `ProjectNexus-Linux-<version>.tar.gz` from the release page and unpack it where you want it:
    `tar xzf ProjectNexus-Linux-<version>.tar.gz`
 3. Start `ProjectNexus/ProjectNexus.sh`, then SET UP and PLAY as on Windows.

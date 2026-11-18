@@ -1,3 +1,14 @@
+# 2026-11-18: forge #9 (Bazzite) + #6 follow-up -> v0.1.13; replies in regress_out/issue_replies_2026-11-18.md
+- #9: Bazzite = image-based (rpm-ostree): no apt, read-only /usr. find_toolchain_linux shows DISTROBOX_HINT when
+  /run/ostree-booted exists (Distrobox ubuntu:24.04 + APT_PACKAGES + zenity; README section). Tested: package list
+  in stock ubuntu:24.04 docker (7zip-rar resolves, Rar codec present), preflight passes in the box; fedora:45 with
+  /run/ostree-booted prints the hint; Ubuntu-built projectm/launcher need only libc/libstdc++/libm/libgcc_s/libz
+  (all on Fedora 45, glibc 2.44). NOT tested on real Bazzite or Distrobox on SteamOS.
+- #6: wit has no SteamOS/Arch/Fedora package -> Linux tarball ships wit 3.05a static x86_64
+  (external/wit/wit-v3.05a-r8638-x86_64, local, from wit.wiimm.de; package.py WIT_LINUX, mode 755); WIT prefers it.
+  Preflight runs before the disc extract and lists every missing tool (clang/clang++/cmake/ninja/wit/7z for mods).
+- #8 waits on reporter logs; #5 parked (Wii Remote).
+
 # 2026-11-17: forge issues #5-#8: fixes RELEASED in v0.1.12 (forge + GitLab); replies drafted in regress_out/issue_replies_2026-11-17.md, not posted
 - #7 (and #2) MSAA: Dawn accepts sampleCount 1 or 4 only, on every GPU/backend (tested d3d12 + vulkan: 2/8 abort
   rc 5 "Multisample count (8) is not supported"). Settings/launcher/F10 offer Off/4x; gfx_settings.h maps old 2/8
