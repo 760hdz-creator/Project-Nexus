@@ -342,12 +342,30 @@ def find_toolchain():
 
 def find_toolchain_linux():
     """clang/clang++ + cmake + ninja from PATH, and the prebuilt Aurora libs (external/aurora/build_linux)."""
+    os_release = Path("/etc/os-release").read_text(errors="ignore") if Path("/etc/os-release").exists() else ""
+    hint = TOOLS_HINT
+    if "ID=steamos" in os_release:
+        # SteamOS: read-only system without compiler or headers (forge #6). A SteamOS update removes the packages
+        # again; the built game only needs base libraries (libc, libstdc++, libm, libz) and keeps working.
+        hint = ("SteamOS ships without build tools. In Desktop Mode open Konsole and run: sudo steamos-readonly disable; "
+                "sudo pacman-key --init; sudo pacman-key --populate archlinux holo; "
+                "sudo pacman -S --needed glibc linux-api-headers gcc clang cmake ninja; sudo steamos-readonly enable. "
+                "Then press the button again. A SteamOS update removes these packages: the game you built keeps "
+                "working, only setting up a new version needs them again.")
     missing = [t for t in ("clang", "clang++", "cmake", "ninja") if not shutil.which(t)]
     if missing:
-        fail(f"{', '.join(missing)} not found. " + TOOLS_HINT)
+        fail(f"{', '.join(missing)} not found. " + hint)
     if not (ROOT / "external" / "aurora" / "build_linux" / "libaurora_core.a").exists():
         fail("The graphics library (external/aurora/build_linux) is missing. Dev tree: sh tools/build_linux.sh; "
              "release: download Project Nexus for Linux again.")
+    # Compiler present but system headers missing (SteamOS: ninja died on 'linux/limits.h' file not found). Probe
+    # once here so the player gets the fix instead of a failed build log.
+    probe = subprocess.run(["clang++", "-std=gnu++20", "-fsyntax-only", "-x", "c++", "-"],
+                           input="#include <climits>\n#include <cstdio>\n#include <string>\n#include <sys/mman.h>\n",
+                           capture_output=True, text=True)
+    if probe.returncode != 0:
+        err = next((l for l in probe.stderr.splitlines() if "error" in l), probe.stderr.strip()[:200])
+        fail(f"The C++ compiler cannot find the system headers ({err.strip()}). " + hint)
     env = dict(os.environ)
     env["CC"], env["CXX"] = "clang", "clang++"
     return env

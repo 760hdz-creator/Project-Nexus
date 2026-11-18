@@ -353,8 +353,8 @@ namespace
             // The game renders at the window's resolution (fullscreen: the display's). WebGPU on D3D12 / Vulkan /
             // D3D11: the same options on AMD, NVIDIA and Intel.
             static const char* const sizes[] = { "1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160" };
-            static const int msaa[] = { 1, 2, 4, 8 }, aniso[] = { 1, 2, 4, 8, 16 };
-            static const char* const msaaN[] = { "Off", "2x", "4x", "8x" };
+            static const int msaa[] = { 1, 4 }, aniso[] = { 1, 2, 4, 8, 16 }; // Dawn: MSAA 1 or 4 only
+            static const char* const msaaN[] = { "Off", "4x" };
             static const char* const anisoN[] = { "Off", "2x", "4x", "8x", "16x" };
 #ifdef _WIN32
             static const char* const apis[] = { "auto", "d3d12", "vulkan", "d3d11" };
@@ -377,10 +377,10 @@ namespace
                 ImGui::EndCombo();
             }
             int m = 0, a = 0, b = 0;
-            for (int i = 0; i < 4; i++) m = msaa[i] == gfx.msaa ? i : m;
+            for (int i = 0; i < 2; i++) m = msaa[i] == gfx.msaa ? i : m;
             for (int i = 0; i < 5; i++) a = aniso[i] == gfx.aniso ? i : a;
             for (int i = 0; i < kApis; i++) b = gfx.backend == apis[i] ? i : b;
-            if (ImGui::Combo("Anti-aliasing (MSAA)", &m, msaaN, 4)) gfx.msaa = msaa[m], g = true;
+            if (ImGui::Combo("Anti-aliasing (MSAA)", &m, msaaN, 2)) gfx.msaa = msaa[m], g = true;
             if (ImGui::Combo("Anisotropic filtering", &a, anisoN, 5)) gfx.aniso = aniso[a], g = true;
             if (ImGui::Combo("Graphics API", &b, apiN, kApis)) gfx.backend = apis[b], g = true;
             g |= ImGui::Checkbox("VSync", &gfx.vsync);

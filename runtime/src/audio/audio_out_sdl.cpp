@@ -13,6 +13,7 @@ namespace
     SDL_AudioStream* stream = nullptr;
 
     FILE* wav = nullptr;
+    uint64_t submitted = 0, dropped = 0, underruns = 0; // underrun: the device had played everything we sent
     uint32_t wavFrames = 0;
 
     void WriteWavHeader()
@@ -52,6 +53,10 @@ namespace audio_out
             std::fprintf(stderr, "[audio] SDL_OpenAudioDeviceStream failed (%s); running silent\n", SDL_GetError());
             return false;
         }
+        // Start with a cushion so one slow game frame does not starve the device (scheduler.cpp keeps it filled).
+        static const int16_t silence[CUSHION_FRAMES * 2] = {};
+        if (Cushion())
+            SDL_PutAudioStreamData(stream, silence, int(sizeof(silence)));
         SDL_ResumeAudioStreamDevice(stream);
         SDL_AudioSpec dev{};
         int devFrames = 0;
@@ -72,17 +77,28 @@ namespace audio_out
             if ((wavFrames & 0x3FFF) < count)
                 WriteWavHeader(); // keep the file valid if the process is killed
         }
-        static uint64_t submitted = 0, dropped = 0;
         submitted += count;
-        if (stream && QueuedFrames() < MAX_QUEUED_FRAMES)
+        const size_t queued = QueuedFrames();
+        if (stream && queued == 0)
+            underruns++; // the device played everything we had: an audible gap
+        if (stream && queued < MAX_QUEUED_FRAMES)
             SDL_PutAudioStreamData(stream, frames, int(count * 4));
         else
             dropped += count;
+        // Always in the log (Collect logs): new underruns, at most one line per 10 s of audio.
+        static uint64_t loggedUnderruns = 0, loggedAt = 0;
+        if (underruns != loggedUnderruns && submitted - loggedAt >= RATE * 10)
+        {
+            std::printf("[audio] %llu underruns, %llu frames dropped (at %llu s)\n", (unsigned long long)underruns,
+                (unsigned long long)dropped, (unsigned long long)(submitted / RATE));
+            std::fflush(stdout);
+            loggedUnderruns = underruns, loggedAt = submitted;
+        }
         static const bool log = std::getenv("PM_AUDIO_LOG") != nullptr;
         if (log && submitted % (RATE * 5) < count)
         {
-            std::printf("[audio] %llu s submitted, %llu frames dropped, queued %zu\n", (unsigned long long)(submitted / RATE),
-                (unsigned long long)dropped, QueuedFrames());
+            std::printf("[audio] %llu s submitted, %llu frames dropped, %llu underruns, queued %zu\n",
+                (unsigned long long)(submitted / RATE), (unsigned long long)dropped, (unsigned long long)underruns, QueuedFrames());
             std::fflush(stdout);
         }
     }
@@ -94,6 +110,9 @@ namespace audio_out
         int bytes = SDL_GetAudioStreamQueued(stream);
         return bytes > 0 ? size_t(bytes) / 4 : 0;
     }
+
+    bool Open() { return stream != nullptr; }
+    bool Cushion() { static const bool on = std::getenv("PM_AUDIO_NO_CUSHION") == nullptr; return on; }
 
     void Shutdown()
     {

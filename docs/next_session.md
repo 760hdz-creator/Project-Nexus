@@ -1,3 +1,20 @@
+# 2026-11-17: forge issues #5-#8 (fixes local, NOT released; replies drafted, not posted)
+- #7 (and #2) MSAA: Dawn accepts sampleCount 1 or 4 only, on every GPU/backend (tested d3d12 + vulkan: 2/8 abort
+  rc 5 "Multisample count (8) is not supported"). Settings/launcher/F10 offer Off/4x; gfx_settings.h maps old 2/8
+  to 4x with a "[gfx] gfx_msaa=N is not supported" line. Windows regress with gfx_msaa=4: 11/12 (regress_out/
+  issues_win); rex_classic crashed once (guest write 0xD0 in sub_801AAFF0 after "Open failed
+  /menu/intro/enter/chr0089.brres": random Classic opponent without intro data, pre-existing REX data gap),
+  3/3 ok on rerun. Linux GPU regress subset with msaa 4 (vanilla_match, pplus_training, rex_training): 3/3 ok (regress_out/issues_linux).
+- #8 Steam Deck crackle: audio cushion (scheduler.cpp): 40 ms silence queued at device open + one extra AX frame
+  per Pump while < 40 ms queued (no bursts; wall-clock frames always run, THP waits on AX). PM_AUDIO_NO_CUSHION=1
+  = old behavior. Underruns logged always ("[audio] N underruns"). ROOT CAUSE UNCONFIRMED: Windows A/B (even
+  one core) shows ~0 underruns either way; WSLg RDP sink does not drain (useless repro). Need reporter logs.
+- #6 SteamOS: no system headers (linux/limits.h). Game binaries need only libc/libstdc++/libm/libgcc_s/libz, so
+  SteamOS updates do not break a built game. nexus_build.py find_toolchain_linux: header probe + SteamOS pacman
+  hint (glibc linux-api-headers gcc clang cmake ninja; wit on Arch is AUR, unverified).
+- #5 D-pad movement: not done; belongs to sideways Wii Remote (docs/design_wpad.md).
+- Replies: drafted for the user (session scratchpad); post + release only when the user says "push".
+
 # Resume here (2026-11-16 night, PAUSED): REX ONLINE MATCH DESYNC (user asked to fix it)
 - Repro: `NET_DUMP=1 BUILD=build_rex sh tools/net_test.sh 110 PM_RB_HEAPS=1 PM_NET_CHECK_EVERY=10` in a loop
   (scratchpad scripts are gone after a reboot; the loop just reruns until "checkpoint differs"). Rate: ~1 in 10 at

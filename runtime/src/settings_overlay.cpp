@@ -31,8 +31,8 @@ namespace
     GfxSettings g_gfx, g_gfxStart; // g_gfxStart: what this run started with (restart-only options)
     bool g_gfxLoaded = false;
     const char* const kSizes[] = { "1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160" };
-    const int kMsaa[] = { 1, 2, 4, 8 };
-    const char* const kMsaaNames[] = { "Off", "2x", "4x", "8x" };
+    const int kMsaa[] = { 1, 4 }; // Dawn: 1 or 4 only (gfx_settings.h)
+    const char* const kMsaaNames[] = { "Off", "4x" };
     const int kAniso[] = { 1, 2, 4, 8, 16 };
     const char* const kAnisoNames[] = { "Off", "2x", "4x", "8x", "16x" };
     const char* const kBackends[] = { "auto", "d3d12", "vulkan", "d3d11" };
@@ -198,7 +198,7 @@ void Draw()
             UpdateIni(g_root / "settings.ini", { { "gfx_vsync", g_gfx.vsync ? "1" : "0" } });
         }
         int m = IndexOf(kMsaa, g_gfx.msaa);
-        if (ImGui::Combo("Anti-aliasing (MSAA)", &m, kMsaaNames, 4))
+        if (ImGui::Combo("Anti-aliasing (MSAA)", &m, kMsaaNames, 2))
             g_gfx.msaa = kMsaa[m], UpdateIni(g_root / "settings.ini", { { "gfx_msaa", std::to_string(g_gfx.msaa) } });
         int a = IndexOf(kAniso, g_gfx.aniso);
         if (ImGui::Combo("Anisotropic filtering", &a, kAnisoNames, 5))
