@@ -1,6 +1,7 @@
 // Host audio sink over SDL3 (all platforms; SDL converts 32 kHz s16 stereo to the device format).
 // PM_AUDIO_WAV=<path> also dumps everything submitted to a WAV file (headless verification).
 #include "audio_out.h"
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <SDL3/SDL.h>
@@ -10,11 +11,49 @@ namespace
     constexpr int RATE = 32000;
     constexpr size_t MAX_QUEUED_FRAMES = RATE / 5; // 200 ms: past this the device fell behind, drop
 
+    constexpr size_t GROW_FRAMES = RATE / 50;     // 20 ms: reserve added per underrun while playing
+    constexpr size_t GROW_MAX_FRAMES = 3 * GROW_FRAMES; // 60 ms: most reserve ever added (latency cap, 100 ms total)
+
     SDL_AudioStream* stream = nullptr;
 
     FILE* wav = nullptr;
-    uint64_t submitted = 0, dropped = 0, underruns = 0; // underrun: the device had played everything we sent
+    uint64_t submitted = 0, dropped = 0;
     uint32_t wavFrames = 0;
+    // Set on SDL's audio thread (OnPull). underruns: pulls the queue could not fill (SDL played silence there).
+    std::atomic<uint64_t> underruns{0}, grown{0};
+    std::atomic<uint64_t> lastSubmitMs{0};
+
+    void PutSilence(SDL_AudioStream* s, size_t bytes)
+    {
+        static const uint8_t zeros[4096] = {};
+        while (bytes)
+        {
+            const size_t n = bytes < sizeof(zeros) ? bytes : sizeof(zeros);
+            SDL_PutAudioStreamData(s, zeros, int(n));
+            bytes -= n;
+        }
+    }
+
+    // The device pulls a whole period (17-23 ms on the Steam Deck) at once. When a slow game frame left less than
+    // that queued, SDL fills the rest with silence: the crackle of forge #8 (live capture: 6.6 gaps/s of 17-20 ms,
+    // while PM_AUDIO_WAV was clean). Fill the shortfall ourselves and add 20 ms of reserve each time, so the next slow
+    // frame is covered. Extra AX frames would refill it too, but the guest sound engine goes silent on those (0.1.12).
+    void SDLCALL OnPull(void*, SDL_AudioStream* s, int additional, int)
+    {
+        if (additional <= 0 || SDL_GetTicks() - lastSubmitMs.load() > 100)
+            return; // not playing (menu lock, rollback, loading): SDL plays silence; Submit primes again on resume
+        underruns++;
+        static const bool refill = std::getenv("PM_AUDIO_NO_REFILL") == nullptr; // A/B tests
+        if (!refill)
+            return;
+        size_t bytes = size_t(additional + 3) & ~size_t(3);
+        if (grown.load() + GROW_FRAMES <= GROW_MAX_FRAMES)
+        {
+            bytes += GROW_FRAMES * 4;
+            grown += GROW_FRAMES;
+        }
+        PutSilence(s, bytes);
+    }
 
     void WriteWavHeader()
     {
@@ -53,10 +92,10 @@ namespace audio_out
             std::fprintf(stderr, "[audio] SDL_OpenAudioDeviceStream failed (%s); running silent\n", SDL_GetError());
             return false;
         }
-        // Start with a cushion so one slow game frame does not starve the device (scheduler.cpp keeps it filled).
-        static const int16_t silence[CUSHION_FRAMES * 2] = {};
+        // Start with a cushion so one slow game frame does not starve the device; OnPull rebuilds it after underruns.
         if (Cushion())
-            SDL_PutAudioStreamData(stream, silence, int(sizeof(silence)));
+            PutSilence(stream, CUSHION_FRAMES * 4);
+        SDL_SetAudioStreamGetCallback(stream, OnPull, nullptr);
         SDL_ResumeAudioStreamDevice(stream);
         SDL_AudioSpec dev{};
         int devFrames = 0;
@@ -77,10 +116,13 @@ namespace audio_out
             if ((wavFrames & 0x3FFF) < count)
                 WriteWavHeader(); // keep the file valid if the process is killed
         }
+        static const uint64_t startMs = SDL_GetTicks(); // wall time vs audio time in the log: AX frames lost when slow
         submitted += count;
+        if (stream)
+            lastSubmitMs = SDL_GetTicks();
         const size_t queued = QueuedFrames();
-        if (stream && queued == 0)
-            underruns++; // the device played everything we had: an audible gap
+        if (stream && queued == 0 && Cushion())
+            PutSilence(stream, CUSHION_FRAMES * 4); // resuming after a pause: prime the reserve again
         if (stream && queued < MAX_QUEUED_FRAMES)
             SDL_PutAudioStreamData(stream, frames, int(count * 4));
         else
@@ -92,9 +134,12 @@ namespace audio_out
             if (frames[i] > 64 || frames[i] < -64) { loud += count; break; }
         if (stream && submitted - loggedAt >= RATE * 10) // no device (PM_NO_AUDIO, regress): every frame "dropped"
         {
-            std::printf("[audio] at %llu s: %llu underruns, %llu frames dropped, sound in %llu%% of frames\n",
-                (unsigned long long)(submitted / RATE), (unsigned long long)underruns, (unsigned long long)dropped,
-                (unsigned long long)(loud * 100 / (submitted - loggedAt)));
+            std::printf("[audio] at %llu s (wall %llu s): %llu underruns, %llu frames dropped, sound in %llu%% of frames, "
+                "reserve +%llu ms, queued %zu ms\n",
+                (unsigned long long)(submitted / RATE), (unsigned long long)((SDL_GetTicks() - startMs) / 1000),
+                (unsigned long long)underruns.load(), (unsigned long long)dropped,
+                (unsigned long long)(loud * 100 / (submitted - loggedAt)), (unsigned long long)(grown.load() * 1000 / RATE),
+                QueuedFrames() * 1000 / RATE);
             std::fflush(stdout);
             loggedAt = submitted, loud = 0;
         }
@@ -102,7 +147,7 @@ namespace audio_out
         if (log && submitted % (RATE * 5) < count)
         {
             std::printf("[audio] %llu s submitted, %llu frames dropped, %llu underruns, queued %zu\n",
-                (unsigned long long)(submitted / RATE), (unsigned long long)dropped, (unsigned long long)underruns, QueuedFrames());
+                (unsigned long long)(submitted / RATE), (unsigned long long)dropped, (unsigned long long)underruns.load(), QueuedFrames());
             std::fflush(stdout);
         }
     }

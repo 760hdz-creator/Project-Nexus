@@ -284,10 +284,14 @@ namespace sched
         // ran extra AX frames while the device held < 40 ms: the guest sound engine then produced mostly silence, and
         // nothing at all on the Steam Deck (forge #8). Reproduced with SDL_AUDIO_DRIVER=disk + PM_AUDIO_WAV; spacing
         // the extra frames >= 1 ms apart still lost half the sound on 2 cores. Guest sound needs real-time AX frames.
-        if (now >= nextAudio)
+        // Overdue frames are different: run all of them (up to 100 ms). One per call lost most AX frames whenever a
+        // game frame was slower than a retrace (PollStarved calls RunDue once per frame end): the Deck's live capture
+        // missed up to 39% of each second during matches (forge #8 crackle). PM_AX_CATCHUP=1: the old pacing (A/B).
+        static const int axCatchup = std::getenv("PM_AX_CATCHUP") ? std::atoi(std::getenv("PM_AX_CATCHUP")) : 34;
+        for (int k = 0; k < axCatchup && now >= nextAudio; ++k)
         {
             nextAudio += AUDIO_PERIOD;
-            if (nextAudio < now - std::chrono::milliseconds(50))
+            if (nextAudio < now - std::chrono::milliseconds(100))
                 nextAudio = now + AUDIO_PERIOD; // fell far behind: resync instead of bursting
             // PM_NO_AX=1 (rollback sync-test diagnosis): no AX frames at all, so no guest audio callbacks.
             // While rollback runs, AX frames are frame-locked (net/rollback.cpp RunSoundFrame), not wall clock.

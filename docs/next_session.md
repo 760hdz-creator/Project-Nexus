@@ -23,6 +23,23 @@
   (>= 1 ms) still lost half on 2 cores (taskset -c 0,1). FIX: AX frames by wall clock only, 40 ms silence prefill kept
   (rms 2998 vs 3194 all cores, 2847 vs 2948 on 2 cores, 0 underruns). Always-on log every 10 s of audio:
   "[audio] at N s: U underruns, D frames dropped, sound in P% of frames" (a silent game is now visible in logs).
+- v0.1.16: #8 "no sound" on 0.1.15 was the Deck's WirePlumber stream-restore muting media.role=game streams
+  (sinkinputs: Mute: yes, sink-input-by-media-role:game); reporter unmuted. CRACKLE remained: PM_AUDIO_WAV clean,
+  parec capture of the speaker monitor 6.6 gaps/s of 17-20 ms, up to 386 ms missing per second in match action.
+  Old underrun count (queued == 0 at Submit) was blind. CAUSES: (1) RunDue ran ONE AX frame per call; a frame slower
+  than a retrace only reaches RunDue once per frame end (PollStarved) -> AX frames lost (1 core WSL: 10 s audio in
+  45 s wall). (2) jitter > the 40 ms reserve. FIX: RunDue runs all overdue AX frames (cap 34, resync 100 ms;
+  PM_AX_CATCHUP=1 = old) + SDL get callback OnPull counts real underruns and fills them + 20 ms reserve each (cap
+  +60 ms, so up to ~100 ms latency; PM_AUDIO_NO_REFILL=1 = off); Submit re-primes 40 ms after a pause. Log line adds
+  wall s (from first Submit), reserve, queued.
+  WSL A/B (disk driver, 1024-frame period; noisy, base1 gave 105 and 22 gaps in two runs):
+  all cores 0 gap ms vs 1881 base (1 run each). 1 core x3: fix 0.20/0.36/0.39 gaps/s vs base 0.81/0.75/0.39
+  (gap ms ~equal, 714 vs 740). 2 cores x3: both ~0. 2 cores + busy-loop hog: no gain (217 vs 209 gaps; stalls
+  > 50 ms, production 30 s audio in 36-38 s wall either way). An earlier 1-core run had fix worse (781 vs 179 ms).
+  Submitted rms equal in all (guest sound engine fine with overdue catch-up, unlike 0.1.12's ahead-of-clock frames).
+  In the final runs WSL no longer fell behind real time, so the Deck's lost-frame case was NOT reproduced; the disk
+  driver drains slightly slow (queue climbs to 200 ms, drops: WSL-only). Windows regress 12/12 (cases reached
+  further: pplus_sse pad read 15513 vs 8678). Not tested on a real Deck: asked reporter for a new parec capture.
 
 # 2026-11-17: forge issues #5-#8: fixes RELEASED in v0.1.12 (forge + GitLab); replies drafted in regress_out/issue_replies_2026-11-17.md, not posted
 - #7 (and #2) MSAA: Dawn accepts sampleCount 1 or 4 only, on every GPU/backend (tested d3d12 + vulkan: 2/8 abort
