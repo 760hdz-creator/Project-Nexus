@@ -1,3 +1,9 @@
+# 2026-11-20: v0.1.17 controllers 2-4 (reddit report: GC adapter, P2-P4 could not bind)
+- Aurora starts port preferences {auto, none, none, none}: only P1 got a controller, F1 window fell back to keyboard
+  targets for P2-P4. hle/pad_aurora.cpp: ports saved "none" -> auto at PAD init; "[pad] ports:" log on change;
+  PM_TEST_VIRTUAL_PADS=<n> attaches SDL virtual gamepads (verified: GC adapter pad P1 + 3 virtual P2-P4).
+  Regress vanilla_match, pplus_vs, rex_vs ok; Linux projectm compiles (WSL). No real 4-pad adapter test.
+
 # 2026-11-18: forge #9 (Bazzite) + #6 follow-up -> v0.1.13; replies in regress_out/issue_replies_2026-11-18.md
 - #9: Bazzite = image-based (rpm-ostree): no apt, read-only /usr. find_toolchain_linux shows DISTROBOX_HINT when
   /run/ostree-booted exists (Distrobox ubuntu:24.04 + APT_PACKAGES + zenity; README section). Tested: package list
