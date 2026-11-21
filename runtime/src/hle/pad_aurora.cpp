@@ -6,6 +6,10 @@
 #include <aurora/pad.hpp>
 #include <aurora/binding.hpp>
 #include <SDL3/SDL_scancode.h>
+#include <SDL3/SDL_joystick.h>
+#include <SDL3/SDL_error.h>
+#include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 namespace gxbridge { bool Ready(); }
@@ -49,10 +53,50 @@ bool PmPadReadAurora(void* status4)
     static bool init = false;
     if (!init)
     {
+        // Test hook: PM_TEST_VIRTUAL_PADS=<n> attaches n SDL virtual gamepads (multi-controller check
+        // without the hardware; see the "[pad] ports:" line).
+        if (const char* v = std::getenv("PM_TEST_VIRTUAL_PADS"))
+            for (int i = 0, n = std::atoi(v); i < n && i < 4; ++i)
+            {
+                SDL_VirtualJoystickDesc desc;
+                SDL_INIT_INTERFACE(&desc);
+                desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+                desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+                desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+                desc.name = "Virtual test pad";
+                if (!SDL_AttachVirtualJoystick(&desc))
+                    std::printf("[pad] virtual pad %d: %s\n", i, SDL_GetError());
+            }
         PADInit();
         SetKeyboardDefaults();
+        // Aurora starts ports 2-4 as "none" (only port 1 auto-assigns), so a second controller or the
+        // GameCube adapter's ports 2-4 never reached the game and the Controls window could not bind
+        // them. Nothing in Nexus sets a port to "none" on purpose: auto-assign every empty port.
+        for (uint32_t p = 1; p < 4; ++p)
+            if (aurora::pad::port_preference(p).state == aurora::pad::PortAssignment::None)
+                aurora::pad::set_port_auto(p);
         init = true;
     }
     PADRead(static_cast<PADStatus*>(status4));
+    // Log the controller on each port whenever the assignment changes (Collect logs).
+    static aurora::input::SourceId last[4] = { 1, 1, 1, 1 };
+    bool changed = false;
+    for (uint32_t p = 0; p < 4; ++p)
+    {
+        const auto src = aurora::pad::port_controller(p);
+        changed |= src != last[p];
+        last[p] = src;
+    }
+    if (changed)
+    {
+        std::printf("[pad] ports:");
+        for (uint32_t p = 0; p < 4; ++p)
+        {
+            const auto id = last[p] ? aurora::pad::controller_identity(last[p]) : std::nullopt;
+            std::printf(" P%u=%s", p + 1, !last[p] ? "-" : id ? id->name.c_str() : "?");
+        }
+        std::printf("\n");
+        std::fflush(stdout);
+    }
     return true;
 }
