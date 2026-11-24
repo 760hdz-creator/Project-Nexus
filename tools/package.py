@@ -10,6 +10,7 @@ wit, 7-Zip and the prebuilt runtimes inside; the player needs python3 only.
 """
 import fnmatch
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -84,6 +85,41 @@ LINUX_START = """#!/bin/sh
 # Project Nexus launcher (Linux). Needs python3 (see README).
 cd "$(dirname "$(readlink -f "$0")")" && exec ./runtime/build_linux/launcher "$@"
 """
+
+
+def pe_imports(path):
+    """DLL names a Windows program needs (imports + delay imports)."""
+    b = path.read_bytes()
+    if b[:2] != b"MZ":
+        return []
+    pe = struct.unpack_from("<I", b, 60)[0]
+    sections, opt = struct.unpack_from("<H", b, pe + 6)[0], struct.unpack_from("<H", b, pe + 20)[0]
+    dirs = pe + 24 + (112 if struct.unpack_from("<H", b, pe + 24)[0] == 0x20B else 96)
+    table = [struct.unpack_from("<IIII", b, pe + 24 + opt + i * 40 + 8) for i in range(sections)]
+
+    def off(rva):
+        return next(rva - va + raw for vsize, va, rsize, raw in table if va <= rva < va + max(vsize, rsize))
+    out = []
+    for index, size, name in ((1, 20, 12), (13, 32, 4)):
+        rva = struct.unpack_from("<I", b, dirs + index * 8)[0]
+        o = off(rva) if rva else 0
+        while o and (n := struct.unpack_from("<I", b, o + name)[0]):
+            s = off(n)
+            out.append(b[s:b.index(b"\0", s)].decode().lower())
+            o += size
+    return out
+
+
+def check_dlls(out):
+    """A clean PC has no VC++ runtime: every DLL a program needs lies next to it or belongs to Windows."""
+    bad = []
+    for p in out.rglob("*"):
+        if p.suffix.lower() in (".exe", ".dll", ".pyd"):
+            here = {x.name.lower() for x in p.parent.iterdir()}
+            bad += [f"{p.relative_to(out)} needs {n}" for n in pe_imports(p) if n not in here and not n.startswith(("api-ms-", "ext-ms-"))
+                    and ("140" in n or not (Path(r"C:\Windows\System32") / n).exists())]
+    if bad:
+        sys.exit("missing DLLs:\n  " + "\n  ".join(bad))
 
 
 def strip_runtimes(out):
@@ -167,7 +203,8 @@ def main():
     # Microsoft's license; no admin install).
     crt = next(Path(r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC").glob("14.*/x64/Microsoft.VC143.CRT"))
     for d in BUILD_DIRS:
-        for dll in [*aurora_dlls, *(crt / n for n in ["msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140.dll",
+        for dll in [*aurora_dlls, *(crt / n for n in ["msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+                                                      "vcruntime140.dll",
                                                       "vcruntime140_1.dll"])]:
             copy(dll, out / "runtime" / d / dll.name)
     # Embedded Python for the build scripts; ._pth adds ../tools so sibling imports work.
@@ -182,6 +219,7 @@ def main():
     pth.write_text(pth.read_text() + "../tools\n")
     # Safety net.
     check_forbidden(out)
+    check_dlls(out)
     size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     print(f"staged {n} tracked files + third party -> {out} ({size / 2**20:.0f} MB)")
 
