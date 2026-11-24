@@ -24,7 +24,7 @@ PY_URL = f"https://www.python.org/ftp/python/{PY_VER}/python-{PY_VER}-embed-amd6
 
 # Tracked files that do not ship (dev-only, or pictures of game content).
 SKIP_TRACKED = ["docs/screenshots/*", "tools/regress/*", "tools/regress.sh", "tools/net_test.sh",
-                "tools/rex_cpu_sweep.sh", ".gitignore", "CLAUDE.md", "STATE.md"]
+                "tools/rex_cpu_sweep.sh", "tools/tests_*.py", ".gitignore", "CLAUDE.md", "STATE.md"]
 AURORA = ROOT / "external" / "aurora"
 AURORA_LIB_SKIP = ["glfw3", "SDL3_test", "aurora_main", "imgui-src/examples"]
 # Prebuilt by us; the player's PC builds only game.dll (tools/game_lib.py).

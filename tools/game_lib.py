@@ -7,7 +7,9 @@ pre-expanded header, runtime/game/linux_prelude.h from tools/gen_linux_prelude.s
 come from projectm at load. Used by tools/nexus_build.py; dev box: python -I tools/game_lib.py <game>
 """
 import concurrent.futures
+import errno
 import hashlib
+import http.client
 import os
 import re
 import shutil
@@ -71,8 +73,10 @@ def _download(url, dst, want, report):
                 got += len(chunk)
                 if total:
                     report(got / total)
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
         tmp.unlink(missing_ok=True)
+        if getattr(e, "errno", 0) == errno.ENOSPC:
+            raise  # nexus_build.main: the disk is full
         raise BuildError(f"could not download the compiler ({e}). Check the internet connection and press the button again.")
     if h.hexdigest() != want:
         tmp.unlink()
@@ -84,7 +88,8 @@ def compiler(step=print, report=lambda f: None):
     """Path of clang++ (fetched on first use)."""
     exe = "clang++.exe" if IS_WIN else "clang++"
     d = toolchain_dir() / LLVM_MINGW_DIR
-    if not (d / "ok").exists() and not (os.environ.get("PM_TOOLCHAIN_DIR") and (d / "bin" / exe).exists()):
+    # The program itself too: antivirus can remove it after the unpack.
+    if not (d / "bin" / exe).exists() or not ((d / "ok").exists() or os.environ.get("PM_TOOLCHAIN_DIR")):
         d.parent.mkdir(parents=True, exist_ok=True)
         z = d.with_name(LLVM_MINGW_FILE)
         step(f"Downloading the compiler (LLVM-MinGW, about {LLVM_MINGW_MB} MB, only once)")

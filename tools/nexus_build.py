@@ -13,12 +13,14 @@ Usage (from anywhere; paths are relative to the install root):
 Output: runtime/<build dir>/game.dll (Linux: build_linux*/game.so), loaded by the prebuilt projectm there. Launcher reads "## <step>", "%% <percent>"
 and "ERROR: <text>" lines from our stdout.
 """
+import errno
 import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I leaves our folder out
@@ -55,15 +57,36 @@ GAMES = {
             "sd": "REX Release 0\u00bd Hotfix 1 - Wii/REX Release 0\u00bd Hotfix 1 - Wii", "mod": "rex_"},
 }
 GAME_EXE = "projectm" + EXE
+BLOCKED = ("Windows Security blocked {} (a false positive on a freshly built program). "
+           "Allow it in Windows Security > Virus & threat protection > Protection history, then press SET UP again.")
 
 
 def step(msg):
     print("## " + msg, flush=True)
 
 
+def disk_full():
+    try:
+        return shutil.disk_usage(ROOT).free < 200 << 20
+    except OSError:
+        return False
+
+
 def fail(msg):
+    if disk_full():  # wit, 7-Zip and clang only say that they failed
+        msg += " The disk is full: free some space and press the button again."
     print("ERROR: " + msg, flush=True)
     sys.exit(1)
+
+
+def fail_os(e):
+    """A file or program error nothing handled: the launcher shows the ERROR line, the log keeps the traceback."""
+    traceback.print_exc()
+    if e.errno == errno.ENOSPC and not disk_full():
+        fail("The disk is full: free some space and press the button again.")
+    if getattr(e, "winerror", 0) == 225:  # ERROR_VIRUS_INFECTED
+        fail(BLOCKED.format("a build program"))
+    fail(f"{e}. Close other programs that use this folder (or allow it in your antivirus) and press the button again.")
 
 
 def sha1(p):
@@ -111,8 +134,7 @@ def run(cmd, env=None, cwd=ROOT, log=None, phase=None):
                              stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     except OSError as e:
         if getattr(e, "winerror", 0) == 225:  # ERROR_VIRUS_INFECTED: Defender blocked our freshly built tool
-            fail(f"Windows Security blocked {Path(str(cmd[0])).name} (a false positive on a freshly built program). "
-                 "Allow it in Windows Security > Virus & threat protection > Protection history, then press SET UP again.")
+            fail(BLOCKED.format(Path(str(cmd[0])).name))
         raise
     buf = b""
     while True:
@@ -507,7 +529,10 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         fail("Another game build is already running in this folder. Wait for it to finish, then press the button again.")
-    build(game, opt("--wbfs"), opt("--mod"), int(opt("--jobs") or 0))
+    try:
+        build(game, opt("--wbfs"), opt("--mod"), int(opt("--jobs") or 0))
+    except OSError as e:
+        fail_os(e)
 
 
 if __name__ == "__main__":

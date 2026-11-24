@@ -117,10 +117,14 @@ namespace
 
     std::string Missing(const Version& v)
     {
-        if (!fs::exists(root / "assets" / (std::string(v.image) + ".elf")) || !fs::exists(GameLib(v)))
+        const bool haveLib = fs::exists(root / "assets" / (std::string(v.image) + ".elf")) && fs::exists(GameLib(v));
+        const std::string built = BuiltVersion(v);
+        // Updated from 0.1.17 or older (whole game in one exe): no game library yet, but it was set up before.
+        if (!haveLib && !built.empty() && built != appVersion && HaveDisc() && HaveMod(v))
+            return "Updated to " + appVersion + ": press UPDATE GAME to rebuild (a few minutes; downloads the compiler once).";
+        if (!haveLib)
             return !HaveDisc() ? "Set up: needs your Brawl (USA) disc image." :
                    !HaveMod(v) ? std::string("Set up: needs ") + v.dataLabel + "." : "Set up: ready to build.";
-        std::string built = BuiltVersion(v);
         if (!built.empty() && built != appVersion) // updated launcher: rebuild with the new runtime
             return "Updated to " + appVersion + ": press UPDATE GAME to rebuild (only changed parts, a few minutes).";
         return {};
@@ -1122,6 +1126,14 @@ int main(int argc, char** argv)
             appVersion.pop_back();
         if (appVersion.empty())
             appVersion = "dev";
+        // --status: what each game's card says (install tests; no window).
+        if (argc > 1 && std::string(argv[1]) == "--status")
+        {
+            std::ofstream out(root / "logs" / "status.txt");
+            for (const Version& v : kVersions)
+                out << v.id << ": " << (Missing(v).empty() ? "READY" : Missing(v)) << std::endl;
+            return 0;
+        }
         updater.current = appVersion;
         if (appVersion != "dev")
             updater.Check(); // quiet check at start; the Updates button turns green when one exists
@@ -1411,7 +1423,8 @@ int main(int argc, char** argv)
             dl->AddText(fonts.body, fonts.body->FontSize, ImVec2(tx, ty), IM_COL32(178, 184, 200, 255), state == 0 ? v.desc : missing.c_str());
 
             // status pill
-            std::string pillText = state == 2 && setup.step == 3 ? "SETTING UP  " + std::to_string(setup.pct) + "%" : kStatusLabel[state];
+            std::string pillText = state == 2 && setup.step == 3 ? "SETTING UP  " + std::to_string(setup.pct) + "%" :
+                state == 1 && missing.rfind("Updated to", 0) == 0 ? "UPDATE" : kStatusLabel[state];
             const char* label = pillText.c_str();
             if (state == 2 && setup.step == 3)
             {
