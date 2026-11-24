@@ -67,6 +67,7 @@ target_include_directories(projectm PRIVATE src "${PM_ICON_DIR}" "${GENERATED}" 
 target_compile_definitions(projectm PRIVATE PM_RUNTIME)
 if(WIN32)
     target_link_libraries(projectm PRIVATE winmm ws2_32)
+    target_sources(projectm PRIVATE res/utf8.manifest) # UTF-8 paths
 endif()
 
 # Aurora (GX on WebGPU), prebuilt into external/aurora/build (Windows: tools/build_aurora_test.bat) or
@@ -140,7 +141,7 @@ target_link_libraries(aurora_quad PRIVATE ${AURORA_LIBS} imm32 version setupapi 
 # Launcher (launcher/launcher.cpp): picks Brawl / Project+ / REX and starts runtime/<build>/projectm.
 # SDL3 + Dear ImGui from the Aurora build; lives next to the vanilla projectm.exe (SDL3.dll is copied there).
 set(IMGUI_SRC "${AURORA_BUILD}/_deps/imgui-src")
-add_executable(launcher WIN32 launcher/launcher.cpp "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc")
+add_executable(launcher WIN32 launcher/launcher.cpp res/utf8.manifest "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc")
 target_include_directories(launcher PRIVATE "${PM_ICON_DIR}" "${AURORA_BUILD}/_deps/tracy-src/profiler/src" "${IMGUI_SRC}" "${IMGUI_SRC}/backends" "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/include")
 target_link_libraries(launcher PRIVATE winhttp shell32 ole32 "${AURORA_BUILD}/extern/imgui.lib" "${AURORA_BUILD}/extern/imgui_backends.lib"
     "${AURORA_BUILD}/_deps/sdl3_prebuilt-src/lib/SDL3.lib" "${AURORA_BUILD}/_deps/freetype-build/freetype.lib"
@@ -150,7 +151,7 @@ target_link_libraries(launcher PRIVATE winhttp shell32 ole32 "${AURORA_BUILD}/ex
 # Steam (SteamNetworkingMessages, app 480) or TCP. Steamworks SDK is user-supplied in external/steamworks
 # (public/ + redistributable_bin/, not in git); without it pm_net builds TCP-only. steam_api64.dll is
 # delay-loaded and copied next to pm_net.exe.
-add_executable(pm_net netrelay/relay.cpp)
+add_executable(pm_net netrelay/relay.cpp res/utf8.manifest)
 target_link_libraries(pm_net PRIVATE ws2_32)
 set(PM_STEAM_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../external/steamworks" CACHE PATH "Steamworks SDK (public/, redistributable_bin/)")
 if(EXISTS "${PM_STEAM_SDK}/public/steam/steam_api.h")

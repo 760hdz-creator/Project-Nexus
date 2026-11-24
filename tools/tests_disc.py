@@ -18,6 +18,7 @@ def setup(d, content):
     nb.disc_entries = lambda: [(Path("sys/main.dol"), hashlib.sha1(GOOD).hexdigest())]
 
     def fake_run(cmd, **kw):
+        assert not nb.IS_WIN or kw["env"]["LC_ALL"] == "en_US.UTF-8"  # paths with accents
         f = Path(cmd[-1]) / "sys/main.dol"
         f.parent.mkdir(parents=True)
         f.write_bytes(content)

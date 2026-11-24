@@ -215,8 +215,9 @@ def extract_disc(wbfs):
     step(f"Extracting {wbfs.name} (1-3 min)")
     tmp = ROOT / "Disc" / "_extract"
     shutil.rmtree(tmp, ignore_errors=True)
+    # The Windows wit is a Cygwin program: without a UTF-8 locale it garbles paths with accents or other scripts.
     run([WIT, "extract", "--psel", "DATA", "--overwrite", "--progress", wbfs, tmp],
-        log=ROOT / "logs" / "build" / "extract.log", phase="extract")
+        env={**os.environ, "LC_ALL": "en_US.UTF-8"} if IS_WIN else None, log=ROOT / "logs" / "build" / "extract.log", phase="extract")
     # wit puts the partition either straight into tmp or into tmp/DATA.
     src = tmp if (tmp / "sys" / "main.dol").exists() else tmp / "DATA"
     if not (src / "sys" / "main.dol").exists():
@@ -437,7 +438,8 @@ def build(game, wbfs, mod, jobs):
                 time.sleep(3)
     gen.mkdir()
     try:
-        run([RECOMP_EXE, ROOT / "config" / cfg, ROOT / "recomp/XenonUtils/ppc_context.h"], log=logs / f"recomp_{game}.log",
+        # Relative to ROOT (cwd): XenonRecomp cannot open a path outside the PC's code page.
+        run([RECOMP_EXE, "config/" + cfg, "recomp/XenonUtils/ppc_context.h"], log=logs / f"recomp_{game}.log",
             phase="recomp")
     except BaseException:  # failed or blocked (e.g. antivirus): put the previous generated code back
         shutil.rmtree(gen, ignore_errors=True)
