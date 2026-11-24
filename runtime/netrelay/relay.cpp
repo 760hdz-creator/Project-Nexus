@@ -59,6 +59,8 @@ inline int closesocket(int s) { return close(s); }
 #include <thread>
 #include <vector>
 
+#include "log_privacy.h"
+
 #ifdef PM_HAVE_STEAM
 #include "steam/steam_api.h"
 #include "steam/isteamnetworkingmessages.h"
@@ -81,11 +83,14 @@ void Log(const char* fmt, ...)
 {
     va_list a;
     va_start(a, fmt);
-    std::fprintf(stderr, "[pm_net] ");
-    std::vfprintf(stderr, fmt, a);
-    std::fprintf(stderr, "\n");
-    std::fflush(stderr);
+    char buf[2048];
+    std::vsnprintf(buf, sizeof buf, fmt, a);
     va_end(a);
+    const std::string line = logprivacy::Scrub(buf); // logs get shared: no Steam names or full IDs
+    if (line.empty() && buf[0])
+        return;
+    std::fprintf(stderr, "[pm_net] %s\n", line.c_str());
+    std::fflush(stderr);
 }
 
 bool SendAll(SOCKET s, const uint8_t* p, size_t n)

@@ -12,6 +12,7 @@
 #include "../src/net/lobby_client.h" // Windows: winsock2.h before updater.h's windows.h
 #include "../src/net/room_ui.h"
 #include "../src/gpu/gfx_settings.h"
+#include "../netrelay/log_privacy.h"
 #include "updater.h"
 
 #include <algorithm>
@@ -124,6 +125,26 @@ namespace
 
     upd::Updater updater;
 
+    // Collect logs sends pm_net.log as a copy without Steam names and full IDs (logs get attached to public
+    // issues; Steam's own lines and logs from older versions have them).
+    void WriteSharedNetLog()
+    {
+        const fs::path from = root / "logs" / "pm_net.log", to = root / "logs" / "pm_net.shared.log";
+        std::error_code ec;
+        fs::remove(to, ec);
+        std::ifstream in(from, std::ios::binary);
+        if (!in)
+            return;
+        std::ofstream o(to, std::ios::binary);
+        std::string line;
+        while (std::getline(in, line))
+        {
+            const std::string s = logprivacy::Scrub(line);
+            if (!s.empty())
+                o << s << '\n';
+        }
+    }
+
 #ifndef _WIN32
     // POSIX child process: stdout+stderr to `log` (truncated), working dir `cwd`, optional lower priority.
     // Returns the pid, or -1 (errno set) when fork fails; exec errors exit the child with 127.
@@ -181,7 +202,8 @@ namespace
             dir = home;
         const fs::path out = dir / "ProjectNexus-logs.tar.gz";
         fs::remove(out, ec);
-        pid_t p = Spawn({ "tar", "czf", out.string(), "--ignore-failed-read", "logs", "VERSION" }, root, {}, false);
+        WriteSharedNetLog();
+        pid_t p = Spawn({ "tar", "czf", out.string(), "--ignore-failed-read", "--exclude=logs/pm_net.log", "logs", "VERSION" }, root, {}, false);
         int st = 0;
         if (p <= 0 || waitpid(p, &st, 0) != p || !fs::exists(out))
             return err = "Could not create " + out.string() + " (is tar installed?).", false;
@@ -211,6 +233,7 @@ namespace
         GetTempPathW(MAX_PATH, tmp);
         // Staged copy: build logs reach hundreds of MB (a 900 MB set outlasted the 30 s wait and the zip came out
         // truncated, game log missing). Files over 2 MB keep only their last 2 MB (where errors are).
+        WriteSharedNetLog();
         const fs::path stage = fs::path(tmp) / "ProjectNexus-logs";
         fs::remove_all(stage, ec);
         constexpr uintmax_t kKeep = 2u << 20;
@@ -230,7 +253,7 @@ namespace
             o << in.rdbuf();
         };
         for (auto it = fs::recursive_directory_iterator(root / "logs", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
-            if (it->is_regular_file(ec))
+            if (it->is_regular_file(ec) && it->path().filename() != "pm_net.log")
                 stageFile(it->path(), stage / "logs" / fs::relative(it->path(), root / "logs", ec));
         stageFile(root / "VERSION", stage / "VERSION");
         stageFile(fs::path(tmp) / "ProjectNexus_toolchain.log", stage / "ProjectNexus_toolchain.log");
