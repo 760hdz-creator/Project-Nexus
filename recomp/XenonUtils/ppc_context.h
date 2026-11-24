@@ -84,8 +84,15 @@ inline float ppcXenosHalfToFloat(uint16_t value)
 #endif
 
 // Rollback netplay (docs/design_online.md): one byte per 4 KB physical guest page, set by every guest
-// store (0x80/0xC0 MEM1 and 0x90/0xD0 MEM2 mirrors share an entry). The runtime defines and clears it.
+// store (0x80/0xC0 MEM1 and 0x90/0xD0 MEM2 mirrors share an entry). Defined in the game library (runtime/game);
+// the runtime (PM_RUNTIME) reads and clears it through a pointer.
+#ifdef PM_RUNTIME
+extern "C" uint8_t (*g_ppcDirtyPagesPtr)[0x40000];
+#undef g_ppcDirtyPages
+#define g_ppcDirtyPages (*g_ppcDirtyPagesPtr)
+#else
 extern "C" uint8_t g_ppcDirtyPages[0x40000];
+#endif
 #define PPC_DIRTY(x) (g_ppcDirtyPages[(uint32_t(x) & 0x3FFFFFFFu) >> 12] = 1)
 #define PPC_DIRTY_N(x, n) (PPC_DIRTY(x), PPC_DIRTY(uint32_t(x) + (n) - 1))
 

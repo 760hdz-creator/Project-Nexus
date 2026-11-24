@@ -154,6 +154,8 @@ namespace
 
 namespace host
 {
+    void SymbolsChanged() {} // backtrace_symbols reads the loaded libraries when it prints
+
     void InstallCrashHandlers()
     {
         // Alternate signal stack: a guest-thread fiber that overflows its stack still gets a report.

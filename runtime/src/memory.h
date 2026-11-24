@@ -3,7 +3,9 @@
 #include <cstdint>
 #include <cstring>
 
-extern "C" uint8_t g_ppcDirtyPages[0x40000]; // net/rollback.cpp (ppc_context.h PPC_DIRTY)
+extern "C" uint8_t (*g_ppcDirtyPagesPtr)[0x40000]; // game_lib.cpp; the map lives in the game library (ppc_context.h PPC_DIRTY)
+#undef g_ppcDirtyPages
+#define g_ppcDirtyPages (*g_ppcDirtyPagesPtr)
 
 // Guest address space (docs/design_runtime.md). One 4 GB reservation; MEM1/MEM2 have uncached mirrors.
 namespace mem

@@ -248,6 +248,8 @@ static void PrintCurrentStack(const char* why)
 
 namespace host
 {
+    void SymbolsChanged() { SymRefreshModuleList(GetCurrentProcess()); }
+
     void InstallCrashHandlers()
     {
         SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);

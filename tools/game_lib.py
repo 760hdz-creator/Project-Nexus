@@ -1,0 +1,181 @@
+"""Compile the recompiled game code (generated*/) into the game library (game.dll / game.so) that the prebuilt runtime
+loads (runtime/src/game_abi.h). Needs only a portable compiler: no Visual Studio, no Windows SDK, no admin rights.
+
+Windows: llvm-mingw (clang + lld + mingw-w64, UCRT) from github.com/mstorsjo/llvm-mingw, pinned by SHA-256, unpacked to
+<root>/toolchain (or PM_TOOLCHAIN_DIR). Used by tools/nexus_build.py; dev box: python -I tools/game_lib.py <game>
+"""
+import concurrent.futures
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+IS_WIN = os.name == "nt"
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # never flash a console window
+LIB = "game.dll" if IS_WIN else "game.so"
+
+LLVM_MINGW_VER = "20261104"
+LLVM_MINGW_DIR = f"llvm-mingw-{LLVM_MINGW_VER}-ucrt-x86_64"
+LLVM_MINGW_URL = f"https://github.com/mstorsjo/llvm-mingw/releases/download/{LLVM_MINGW_VER}/{LLVM_MINGW_DIR}.zip"
+LLVM_MINGW_SHA = "552191b5754c49a5a20723276a6fc56541ea1922c4c50b7b669022333fc1b40f"
+
+# Same code generation choices as the runtime: strict floating point (online play needs identical results), portable
+# baseline (no -march). gcodeview + line tables: crash reports name the recompiled function and its PPC line.
+FLAGS = ["-std=c++20", "-O2", "-DNDEBUG", "-fno-strict-aliasing", "-ffp-model=strict", "-fno-threadsafe-statics",
+         "-DPPC_GUEST_TIMEBASE", "-w"]
+FLAGS += ["-gcodeview", "-gline-tables-only"] if IS_WIN else ["-g1", "-fPIC", "-fvisibility=hidden"]
+LINK = ["-shared", "-static", "-Wl,--exclude-all-symbols", "-Wl,--pdb="] if IS_WIN else ["-shared", "-Wl,-Bsymbolic"]
+
+
+class BuildError(Exception):
+    pass
+
+
+def toolchain_dir():
+    return Path(os.environ.get("PM_TOOLCHAIN_DIR") or ROOT / "toolchain")
+
+
+def _download(url, dst, want, report):
+    tmp = dst.with_suffix(".part")
+    h = hashlib.sha256()
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
+            total, got = int(r.headers.get("Content-Length") or 0), 0
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+                h.update(chunk)
+                got += len(chunk)
+                if total:
+                    report(got / total)
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        raise BuildError(f"could not download the compiler ({e}). Check the internet connection and press the button again.")
+    if h.hexdigest() != want:
+        tmp.unlink()
+        raise BuildError("the downloaded compiler does not match its checksum. Press the button again.")
+    os.replace(tmp, dst)
+
+
+def compiler(step=print, report=lambda f: None):
+    """Path of clang++ (fetched on first use on Windows)."""
+    if not IS_WIN:
+        cxx = shutil.which("clang++")
+        if not cxx:
+            raise BuildError("clang++ not found")
+        return Path(cxx)
+    d = toolchain_dir() / LLVM_MINGW_DIR
+    if not (d / "ok").exists() and not (os.environ.get("PM_TOOLCHAIN_DIR") and (d / "bin/clang++.exe").exists()):
+        d.parent.mkdir(parents=True, exist_ok=True)
+        z = d.with_suffix(".zip")
+        step("Downloading the compiler (LLVM-MinGW, about 190 MB, only once)")
+        _download(LLVM_MINGW_URL, z, LLVM_MINGW_SHA, report)
+        step("Unpacking the compiler")
+        shutil.rmtree(d, ignore_errors=True)
+        with zipfile.ZipFile(z) as f:
+            # Only what an x64 build needs: no other-architecture runtimes, no debugger.
+            f.extractall(d.parent, [n for n in f.namelist() if not re.search(
+                r"/(aarch64|arm64ec|armv7|i686)-w64-mingw32/|/bin/(aarch64|arm64ec|armv7|i686)-|/lldb|liblldb|/python/", n)])
+        z.unlink()
+        (d / "ok").write_text("unpacked\n")
+    return d / "bin" / "clang++.exe"
+
+
+def _run(cmd):
+    r = subprocess.run([str(c) for c in cmd], cwd=ROOT, capture_output=True, text=True, errors="replace",
+                       stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    return r.returncode, r.stdout + r.stderr
+
+
+def build(game, gen, out_dir, jobs, log, step=print, report=lambda f: None, dl_report=lambda f: None):
+    """generated code in `gen` -> out_dir/game.dll|so. Objects are kept in out_dir/gameobj and reused when nothing that
+    goes into them changed. report(0..1) = compile progress."""
+    cxx = compiler(step, dl_report)
+    obj = out_dir / "gameobj"
+    obj.mkdir(parents=True, exist_ok=True)
+    hooks = ROOT / "records" / f"hooks_{game}.txt"
+    inc = "".join(f"PM_{k}({a})\n" for k, a in (l.split() for l in hooks.read_text().splitlines() if l.strip()))
+    if not (obj / "game_hooks.inc").exists() or (obj / "game_hooks.inc").read_text() != inc:
+        (obj / "game_hooks.inc").write_text(inc, newline="\n")
+    includes = ["-I", gen, "-I", ROOT / "recomp/thirdparty/simde", "-I", obj]
+
+    # Everything shared by all objects: compiler, flags, headers.
+    base = hashlib.sha1()
+    for part in (_run([cxx, "--version"])[1], " ".join(FLAGS)):
+        base.update(part.encode())
+    for h in (gen / "ppc_config.h", gen / "ppc_context.h", gen / "ppc_recomp_shared.h", ROOT / "runtime/src/game_abi.h"):
+        base.update(h.read_bytes())
+    main_cpp = ROOT / "runtime/game/game_main.cpp"
+    work = []
+    sources = sorted(gen.glob("ppc_recomp.*.cpp")) + [gen / "ppc_func_mapping.cpp", main_cpp]
+    for src in sources:
+        k = base.copy()
+        k.update(src.read_bytes())
+        if src == main_cpp:
+            k.update(inc.encode())
+        o = obj / (src.stem + ".o")
+        key = o.with_suffix(".key")
+        if not (o.exists() and key.exists() and key.read_text() == k.hexdigest()):
+            work.append((src, o, key, k.hexdigest()))
+    keep = {s.stem for s in sources}
+    for f in obj.glob("*.o"):
+        if f.stem not in keep:  # a file the recompiler no longer makes
+            f.unlink()
+    total = sum(s.stat().st_size for s, *_ in work) or 1
+    done = 0
+
+    def one(item):
+        src, o, key, digest = item
+        key.unlink(missing_ok=True)
+        rc, text = _run([cxx, *FLAGS, *includes, "-c", src, "-o", o])
+        if rc == 0:
+            key.write_text(digest)
+        return item, rc, text
+    with open(log, "w", encoding="utf-8") as lf:
+        lf.write(f"{len(work)} of {len(sources)} files to compile, {jobs} jobs, {cxx}\n")
+        with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+            # Largest first: no long file left alone at the end.
+            futures = [pool.submit(one, w) for w in sorted(work, key=lambda w: -w[0].stat().st_size)]
+            for f in concurrent.futures.as_completed(futures):
+                (src, *_), rc, text = f.result()
+                if rc:
+                    for x in futures:
+                        x.cancel()
+                    lf.write(f"FAILED ({rc}) {src.name}\n{text}\n")
+                    raise BuildError(f"compiling {src.name} failed (log: {log})")
+                done += src.stat().st_size
+                report(done / total)
+        lib = out_dir / LIB
+        if work or not lib.exists():
+            rsp = obj / "link.rsp"
+            rsp.write_text("\n".join(f'"{(obj / (s.stem + ".o")).as_posix()}"' for s in sources) + "\n", encoding="utf-8")
+            tmp = obj / LIB
+            link = [a + str(obj / "game.pdb") if a.endswith("--pdb=") else a for a in LINK]
+            rc, text = _run([cxx, *link, "@" + str(rsp), "-o", tmp])
+            lf.write(text)
+            if rc:
+                raise BuildError(f"linking the game failed (log: {log})")
+            os.replace(tmp, lib)  # never a half-written library in place
+            if IS_WIN:
+                os.replace(obj / "game.pdb", out_dir / "game.pdb")
+    return lib
+
+
+if __name__ == "__main__":
+    import time
+    GAMES = {"brawl": ("generated", ""), "pplus": ("generated_pplus", "_pplus"), "rex": ("generated_rex", "_rex")}
+    for g in sys.argv[1:]:
+        gen, suffix = GAMES[g]
+        t = time.time()
+        out = ROOT / "runtime" / (("build" if IS_WIN else "build_linux") + suffix)
+        (ROOT / "logs/build").mkdir(parents=True, exist_ok=True)
+        try:
+            lib = build(g, ROOT / gen, out, max(1, (os.cpu_count() or 4) - 2), ROOT / "logs/build" / f"game_{g}.log")
+        except BuildError as e:
+            sys.exit(f"ERROR: {e}")
+        print(f"{lib} {lib.stat().st_size >> 20} MB, {time.time() - t:.0f} s")

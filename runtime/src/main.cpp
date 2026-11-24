@@ -9,6 +9,7 @@
 #include "memory.h"
 #include "hle/gecko.h"
 #include "loader.h"
+#include "game_lib.h"
 #include "guest_call.h"
 #include "scheduler.h"
 
@@ -113,6 +114,15 @@ int main(int argc, char** argv)
 #endif
     host::InstallCrashHandlers();
 
+    if (argc > 1 && std::strcmp(argv[1], "--list-hooks") == 0) // packaging: records/hooks_<game>.txt
+    {
+        game::ListHooks();
+        return 0;
+    }
+    if (!game::Load(std::filesystem::absolute(argv[0]).parent_path()))
+        return 1;
+    host::SymbolsChanged();
+
     auto root = argc > 1 ? std::filesystem::path(argv[1]) : FindRoot(argv[0]);
     g_root = root;
     std::printf("Project Nexus runtime, root %s\n", root.string().c_str());
@@ -128,9 +138,7 @@ int main(int argc, char** argv)
     if (!LoadGameImage(root, entry) || !SetupLowMemory(root))
         return 1;
 
-    size_t mapped = 0;
-    for (size_t i = 0; PPCFuncMappings[i].host != nullptr; i++, mapped++)
-        PPC_LOOKUP_FUNC(mem::base, PPCFuncMappings[i].guest) = PPCFuncMappings[i].host;
+    const size_t mapped = game::FillFunctionTable();
     gecko::Install();
     std::printf("function table: %zu entries\n", mapped);
     // PM_MISSING_FUNC=1: empty function-table slots report the call (ctr, lr) instead of jumping to 0.
@@ -177,7 +185,7 @@ int main(int argc, char** argv)
     sched::InitMainThread();
     std::printf("jumping to __start %08X\n", entry);
     std::fflush(stdout);
-    _xstart(g_mainCtx, mem::base);
+    game::Start()(g_mainCtx, mem::base);
     std::printf("__start returned\n");
     return 0;
 }

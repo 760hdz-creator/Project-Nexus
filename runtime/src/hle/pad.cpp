@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 #include "ppc_recomp_shared.h"
+#include "hooks.h"
 #include "../memory.h"
 
 #ifdef _WIN32 // XInput fallback (PM_PAD_XINPUT / no GPU); other hosts use Aurora's SDL3 pads only
@@ -319,9 +320,9 @@ void PmPadScene(const std::string& scene)
 namespace rollback { bool ReplayPads(uint8_t* base, uint32_t status); void RecordPads(const uint8_t* base, uint32_t status); uint32_t LiveFrame(); }
 namespace session { void OnPads(uint8_t* base, uint32_t status, uint32_t frame); void MenuPads(uint8_t* base, uint32_t status); }
 
-PPC_FUNC(sub_80215E68) { ctx.r3.u64 = 1; }   // PADInit
-PPC_FUNC(sub_80215C54) { ctx.r3.u64 = 1; }   // PADReset(mask)
-PPC_FUNC(sub_802162A4) {}                     // PADControlMotor(chan, cmd)
+HOOK(80215E68) { ctx.r3.u64 = 1; }   // PADInit
+HOOK(80215C54) { ctx.r3.u64 = 1; }   // PADReset(mask)
+HOOK(802162A4) {}                     // PADControlMotor(chan, cmd)
 
 // PADRead(PADStatus status[4])
 // In-game Online menu (net/online_overlay.cpp; P+ "Play Online" tile too, see below). Vanilla main menu: the top-level cursor is at 815313A0
@@ -496,7 +497,7 @@ static void OnlineMenuPads(uint32_t s)
     OnlineAutoNav(s, hold || any);
 }
 
-PPC_FUNC(sub_80215FC4)
+HOOK(80215FC4)
 {
     uint32_t s = ctx.r3.u32;
     ctx.r3.u64 = 0;

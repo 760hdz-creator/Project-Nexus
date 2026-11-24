@@ -28,6 +28,7 @@
 #include <set>
 #include <vector>
 #include "ppc_recomp_shared.h"
+#include "hooks.h"
 #include "../guest_call.h"
 #include "brawl_symbols.h"
 #include "../memory.h"
@@ -498,7 +499,7 @@ namespace
 }
 
 // The guest codehandler address is a (one-word, zero) function in the image; this replaces it.
-PPC_FUNC(sub_800018A8) { GuestCodehandler(ctx, base); }
+HOOK(800018A8) { GuestCodehandler(ctx, base); }
 
 namespace gecko
 {

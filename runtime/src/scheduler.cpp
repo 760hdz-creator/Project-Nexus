@@ -391,7 +391,7 @@ namespace sched
         }
         PPCContext c = *g_currentCtx;
         c.r3.u64 = 0; // SelectThread(yield = 0): switch only to a higher-priority ready thread
-        HLE_SUB_SelectThread(c, mem::base);
+        GUEST(SelectThread)(c, mem::base);
     }
 }
 

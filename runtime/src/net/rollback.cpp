@@ -30,7 +30,6 @@
 #include <string>
 #include <vector>
 
-extern "C" uint8_t g_ppcDirtyPages[0x40000] = {};
 
 namespace gxbridge { void Submit(); }
 namespace audio { void RunFrame(); uint32_t TicksForFrame(uint32_t f); extern bool mute; }
@@ -554,7 +553,7 @@ void RunSoundFrame(PPCContext& ctx, uint32_t frame, bool resim, bool drainIo)
     for (int k = 0; k < 64 && drainIo && sched::RunDeferred(); ++k, ++pre)
     {
         PPCContext c = ctx;
-        HLE_SUB_OSYieldThread(c, mem::base);
+        GUEST(OSYieldThread)(c, mem::base);
     }
     hPre = sndLog == 1 ? sndHash() : 0;
     std::vector<uint64_t> tickHashes;
@@ -574,7 +573,7 @@ void RunSoundFrame(PPCContext& ctx, uint32_t frame, bool resim, bool drainIo)
         if (sndLog == 1)
             tickHashes.push_back(sndHash());
         PPCContext c = ctx;
-        HLE_SUB_OSYieldThread(c, mem::base);
+        GUEST(OSYieldThread)(c, mem::base);
         if (sndLog == 1)
             tickHashes.push_back(sndHash());
     }
@@ -584,7 +583,7 @@ void RunSoundFrame(PPCContext& ctx, uint32_t frame, bool resim, bool drainIo)
     for (int k = 0; k < 64 && drainIo && sched::RunDeferred(); ++k, ++post)
     {
         PPCContext c = ctx;
-        HLE_SUB_OSYieldThread(c, mem::base);
+        GUEST(OSYieldThread)(c, mem::base);
     }
     audio::mute = false;
     if (learn)
@@ -998,7 +997,7 @@ HLE(updateSystem__11gfPadSystemFv)
             // rollback runs the alarm does nothing and each frame takes exactly one sample here.
             PPCContext c = ctx;
             c.r3.u64 = pads;
-            HLE_SUB_updateLow__11gfPadSystemFv(c, base);
+            GUEST(updateLow__11gfPadSystemFv)(c, base);
             mem::Write32(pads + 48, 1);
         }
         rollback::HashDumpPub(ctx);
@@ -1026,7 +1025,7 @@ HLE(createHeap__13gfHeapManagerFiPCcii)
     HLE_ORIG(createHeap__13gfHeapManagerFiPCcii)(ctx, base);
     PPCContext c = ctx;
     c.r3.u64 = id;
-    HLE_SUB_getHeap__13gfHeapManagerFQ25Heaps8HeapType(c, base);
+    GUEST(getHeap__13gfHeapManagerFQ25Heaps8HeapType)(c, base);
     if (const uint32_t head = c.r3.u32)
     {
         if (std::getenv("PM_RB_HEAPS"))

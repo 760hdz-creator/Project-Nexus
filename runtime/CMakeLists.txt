@@ -33,15 +33,8 @@ else()
     add_link_options(-rdynamic)
 endif()
 
-# Recompiled Broadway code (recomp/ output from config/brawl_config.toml).
-file(GLOB PM_PPC_SOURCES CONFIGURE_DEPENDS "${GENERATED}/ppc_recomp.*.cpp")
-add_library(brawl_ppc STATIC ${PM_PPC_SOURCES} "${GENERATED}/ppc_func_mapping.cpp")
-target_include_directories(brawl_ppc PUBLIC "${GENERATED}" "${RECOMP_ROOT}/thirdparty/simde")
-target_precompile_headers(brawl_ppc PRIVATE "${GENERATED}/ppc_recomp_shared.h")
-# -Wno-deprecated-volatile: the recompiler's volatile compound assignments (C++20 deprecation) made ~975k warnings,
-# a 590 MB setup build log for REX on Linux.
-target_compile_options(brawl_ppc PRIVATE -Wno-unused-label -Wno-unused-variable -Wno-deprecated-volatile)
-target_compile_definitions(brawl_ppc PRIVATE PPC_GUEST_TIMEBASE) # mftb = Wii 60.75 MHz timebase (src/timebase.cpp)
+# The recompiled game code is not part of this build: tools/game_lib.py compiles it into game.dll / game.so (on the
+# player's PC), which projectm loads (src/game_lib.cpp, docs/design_split.md). Only its headers are used here.
 
 # Unit tests (ctest)
 enable_testing()
@@ -68,13 +61,12 @@ endif()
 
 # Runtime executable
 file(GLOB PM_HLE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/hle/*.cpp")
-add_executable(projectm src/main.cpp ${PM_HOST_SOURCES} src/net/rollback.cpp src/net/session.cpp src/net/transport.cpp src/net/online_overlay.cpp src/controls_overlay.cpp src/settings_overlay.cpp src/loader.cpp src/timebase.cpp src/guest_call.cpp src/scheduler.cpp ${PM_HLE_SOURCES}
+add_executable(projectm src/main.cpp src/game_lib.cpp ${PM_HOST_SOURCES} src/net/rollback.cpp src/net/session.cpp src/net/transport.cpp src/net/online_overlay.cpp src/controls_overlay.cpp src/settings_overlay.cpp src/loader.cpp src/timebase.cpp src/guest_call.cpp src/scheduler.cpp ${PM_HLE_SOURCES}
     src/audio/axdsp.cpp src/audio/audio_out_sdl.cpp src/gpu/gx_bridge.cpp ${PM_APP_ICON})
-target_include_directories(projectm PRIVATE src "${PM_ICON_DIR}")
+target_include_directories(projectm PRIVATE src "${PM_ICON_DIR}" "${GENERATED}" "${RECOMP_ROOT}/thirdparty/simde")
+target_compile_definitions(projectm PRIVATE PM_RUNTIME)
 if(WIN32)
-    target_link_libraries(projectm PRIVATE brawl_ppc winmm ws2_32)
-else()
-    target_link_libraries(projectm PRIVATE brawl_ppc)
+    target_link_libraries(projectm PRIVATE winmm ws2_32)
 endif()
 
 # Aurora (GX on WebGPU), prebuilt into external/aurora/build (Windows: tools/build_aurora_test.bat) or
