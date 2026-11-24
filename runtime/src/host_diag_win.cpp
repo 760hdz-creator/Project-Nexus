@@ -248,7 +248,17 @@ static void PrintCurrentStack(const char* why)
 
 namespace host
 {
-    void SymbolsChanged() { SymRefreshModuleList(GetCurrentProcess()); }
+    void SymbolsChanged()
+    {
+        wchar_t exe[MAX_PATH];
+        const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        if (n && n < MAX_PATH)
+        {
+            *wcsrchr(exe, L'\\') = 0; // game.pdb lies next to us (the install may have moved since it was linked)
+            SymSetSearchPathW(GetCurrentProcess(), exe);
+        }
+        SymRefreshModuleList(GetCurrentProcess());
+    }
 
     void InstallCrashHandlers()
     {
