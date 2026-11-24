@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DISC = ROOT / "Disc" / "DATA"
+WRONG_DISC = DISC.with_name("DATA_wrong")
 DECOMP = ROOT / "external" / "brawl-decomp" / "config" / "RSBE01_02"
 RECORDS = ROOT / "records"
 IS_WIN = os.name == "nt"
@@ -161,10 +162,11 @@ def disc_entries():
     return out
 
 
-def disc_ok(verbose=False):
+def disc_ok(verbose=False, disc=None):
+    disc = disc or DISC
     bad = []
     for rel, h in disc_entries():
-        f = DISC / rel
+        f = disc / rel
         if not f.exists() or sha1(f) != h:
             bad.append(str(rel))
     if verbose and bad:
@@ -177,6 +179,13 @@ def extract_disc(wbfs):
         step("Brawl files already extracted and verified")
         return
     if not wbfs:
+        if DISC.exists():
+            # Wrong files from an older version (forge #12). The launcher asks for a disc image only when Disc/DATA
+            # has none, so move them aside (never delete on a guess): the next SET UP shows the file picker again.
+            shutil.rmtree(WRONG_DISC, ignore_errors=True)
+            DISC.rename(WRONG_DISC)
+            fail("The Brawl files in Disc/DATA are not Super Smash Bros. Brawl USA Rev 2 (RSBE01, rev 2); they were moved to "
+                 f"Disc/{WRONG_DISC.name}. Press SET UP again and pick the right disc image.")
         fail("Brawl files are missing. Pick your Super Smash Bros. Brawl (USA) disc image (.wbfs/.iso).")
     wbfs = Path(wbfs)
     if not wbfs.exists():
@@ -195,13 +204,15 @@ def extract_disc(wbfs):
     src = tmp if (tmp / "sys" / "main.dol").exists() else tmp / "DATA"
     if not (src / "sys" / "main.dol").exists():
         fail("wit did not produce sys/main.dol: is this a Brawl disc image?")
+    # Check before it becomes Disc/DATA: a wrong disc must not stick (forge #12).
+    step("Checking the disc against known hashes")
+    if not disc_ok(verbose=True, disc=src):
+        shutil.rmtree(tmp, ignore_errors=True)
+        fail("This disc image is not Super Smash Bros. Brawl USA Rev 2 (RSBE01, rev 2). Only that version works.")
     shutil.rmtree(DISC, ignore_errors=True)
-    DISC.parent.mkdir(parents=True, exist_ok=True)
     src.rename(DISC)
     shutil.rmtree(tmp, ignore_errors=True)
-    step("Checking the disc against known hashes")
-    if not disc_ok(verbose=True):
-        fail("This disc image is not Super Smash Bros. Brawl USA Rev 2 (RSBE01, rev 2). Only that version works.")
+    shutil.rmtree(WRONG_DISC, ignore_errors=True)
 
 
 def mod_manifest_files(game):
