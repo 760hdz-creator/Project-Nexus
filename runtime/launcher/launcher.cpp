@@ -88,13 +88,16 @@ namespace
 
 #ifdef _WIN32
     constexpr const char* kExeName = "projectm.exe";
+    constexpr const char* kGameLib = "game.dll";
 #else
     constexpr const char* kExeName = "projectm";
+    constexpr const char* kGameLib = "game.so";
 #endif
 
     fs::path root;
 
-    fs::path ExePath(const Version& v) { return root / "runtime" / v.buildDir / kExeName; }
+    fs::path ExePath(const Version& v) { return root / "runtime" / v.buildDir / kExeName; } // ships with us
+    fs::path GameLib(const Version& v) { return root / "runtime" / v.buildDir / kGameLib; } // built by SET UP
 
     bool HaveDisc() { return fs::exists(root / "Disc" / "DATA" / "sys" / "main.dol"); }
     bool HaveMod(const Version& v) { return !v.modDir || fs::exists(root / fs::u8path(v.data) / v.modDir / "pf"); }
@@ -114,7 +117,7 @@ namespace
 
     std::string Missing(const Version& v)
     {
-        if (!fs::exists(root / "assets" / (std::string(v.image) + ".elf")) || !fs::exists(ExePath(v)))
+        if (!fs::exists(root / "assets" / (std::string(v.image) + ".elf")) || !fs::exists(GameLib(v)))
             return !HaveDisc() ? "Set up: needs your Brawl (USA) disc image." :
                    !HaveMod(v) ? std::string("Set up: needs ") + v.dataLabel + "." : "Set up: ready to build.";
         std::string built = BuiltVersion(v);
@@ -213,7 +216,7 @@ namespace
 #endif
 
 #ifdef _WIN32
-    // Bug reports: logs/ + the build tools log + VERSION -> Desktop\ProjectNexus-logs.zip (bundled 7-Zip,
+    // Bug reports: logs/ + VERSION -> Desktop\ProjectNexus-logs.zip (bundled 7-Zip,
     // no console window), then shows it in Explorer. Logs contain local paths (e.g. the Windows user name).
     bool CollectLogs(std::string& err)
     {
@@ -256,7 +259,6 @@ namespace
             if (it->is_regular_file(ec) && it->path().filename() != "pm_net.log")
                 stageFile(it->path(), stage / "logs" / fs::relative(it->path(), root / "logs", ec));
         stageFile(root / "VERSION", stage / "VERSION");
-        stageFile(fs::path(tmp) / "ProjectNexus_toolchain.log", stage / "ProjectNexus_toolchain.log");
         std::wstring cmd = L"\"" + sz.wstring() + L"\" a -tzip -bso0 -bsp0 \"" + out.wstring() + L"\" \"" + (stage / "*").wstring() + L"\"";
         STARTUPINFOW si{ sizeof(si) };
         PROCESS_INFORMATION pi{};
@@ -321,15 +323,8 @@ namespace
         std::error_code ec;
         uintmax_t n = 0;
         auto rm = [&](const fs::path& p) { if (fs::exists(p, ec)) n += fs::remove_all(p, ec); };
-        const fs::path build = ExePath(v).parent_path();
-        if (std::string(v.buildDir) == PM_BUILD_DIR) // shared with the launcher, pm_net and their DLLs: only the game
-        {
-            rm(build / kExeName), rm(build / "projectm.pdb"), rm(build / "nexus_version.txt");
-            rm(build / "CMakeFiles" / "projectm.dir"), rm(build / "CMakeFiles" / "brawl_ppc.dir"), rm(build / "brawl_ppc.lib"),
-                rm(build / "libbrawl_ppc.a");
-        }
-        else
-            rm(build);
+        const fs::path build = GameLib(v).parent_path(); // projectm and its DLLs ship with us: only what SET UP built
+        rm(GameLib(v)), rm(build / "game.pdb"), rm(build / "gameobj"), rm(build / "nexus_version.txt");
         rm(root / (std::string(v.image) == "brawl" ? "generated" : "generated_" + std::string(v.image)));
         for (const char* ext : { ".elf", ".functions.toml", ".branches.bin", ".jumptargets.bin", ".layout.bin", ".layout.json",
                                  ".splices.bin", ".toggles.bin" })
@@ -466,7 +461,7 @@ namespace
         for (int i = 0; i < kCount; i++)
         {
             const Version& v = kVersions[i];
-            const bool built = fs::exists(ExePath(v)) || fs::exists(root / "assets" / (std::string(v.image) + ".elf"));
+            const bool built = fs::exists(GameLib(v)) || fs::exists(root / "assets" / (std::string(v.image) + ".elf"));
             ImGui::PushID(i);
             ImGui::BeginDisabled(!built || busy);
             if (ImGui::Button("Remove"))

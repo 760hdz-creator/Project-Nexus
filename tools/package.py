@@ -6,8 +6,7 @@ Then: iscc installer/nexus.iss  (Inno Setup 6) -> dist/ProjectNexus-Setup-<ver>.
 
 Linux: python -I tools/package.py --linux  (from Windows or WSL, after sh tools/build_linux.sh and the launcher
 + recompiler builds in runtime/build_linux, recomp/build_linux) -> dist/ProjectNexus-Linux-<ver>.tar.gz.
-wit inside (official static x86_64 build in external/wit; SteamOS/Arch/Fedora have no package). No 7-Zip/Python
-inside: the setup uses the distro packages (tools/nexus_build.py APT_PACKAGES).
+wit, 7-Zip and the prebuilt runtimes inside; the player needs python3 only.
 """
 import fnmatch
 import shutil
@@ -27,12 +26,16 @@ SKIP_TRACKED = ["docs/screenshots/*", "tools/regress/*", "tools/regress.sh", "to
                 "tools/rex_cpu_sweep.sh", ".gitignore", "CLAUDE.md", "STATE.md"]
 AURORA = ROOT / "external" / "aurora"
 AURORA_LIB_SKIP = ["glfw3", "SDL3_test", "aurora_main", "imgui-src/examples"]
-# Prebuilt by us; the user PC builds only projectm.exe (+ XenonRecomp).
+# Prebuilt by us; the player's PC builds only game.dll (tools/game_lib.py).
+BUILD_DIRS = ["build", "build_pplus", "build_rex"]  # one runtime per game (PM_PPLUS / PM_REX)
 PREBUILT = ["runtime/build/launcher.exe", "runtime/build/pm_net.exe", "runtime/build/steam_api64.dll",
-            "runtime/build/SDL3.dll", "recomp/build/XenonRecomp/XenonRecomp.exe"]
+            "runtime/build/SDL3.dll", "recomp/build/XenonRecomp/XenonRecomp.exe",
+            *(f"runtime/{d}/projectm.exe" for d in BUILD_DIRS)]
+RUNTIME_MAX = 20 << 20  # projectm is our runtime only (~7 MB); with game code linked in it would be ~100 MB
 # Anything matching these is game data or built from it: abort if one slips into the tree.
 FORBIDDEN = ["*.wbfs", "*.iso", "*.dol", "*.rel", "*.pac", "*.gct", "*.elf", "*.brres", "*.thp", "*.brstm",
-             "generated*/*", "Disc/*", "nand/*", "assets/*", "projectm.exe"]
+             "generated*/*", "Disc/*", "nand/*", "assets/*", "*game.dll", "*game.so", "*game.pdb",
+             "*/gameobj/*", "*.o"]
 
 
 def copy(src, dst):
@@ -68,32 +71,37 @@ def check_forbidden(out, extra=()):
         sys.exit("FORBIDDEN files staged:\n  " + "\n  ".join(str(p.relative_to(out)) for p in bad[:20]))
 
 
-# Linux: prebuilt launcher + recompiler (the player's PC builds only projectm).
-PREBUILT_LINUX = ["runtime/build_linux/launcher", "runtime/build_linux/pm_net", "runtime/build_linux/libsteam_api.so",
+# Linux: prebuilt runtimes, launcher + recompiler (the player's PC builds only game.so).
+PREBUILT_LINUX = [*(f"runtime/{d.replace('build', 'build_linux')}/projectm" for d in BUILD_DIRS),
+                  "runtime/build_linux/launcher", "runtime/build_linux/pm_net", "runtime/build_linux/libsteam_api.so",
                   "recomp/build_linux/XenonRecomp/XenonRecomp"]
 # wit (GPLv2, Wiimms ISO Tools) 3.05a static x86_64 from https://wit.wiimm.de/download/wit-v3.05a-r8638-x86_64.tar.gz
 # (sha256 df95a14f...8933f). nexus_build.py prefers it over a wit on PATH.
 WIT_LINUX = "external/wit/wit-v3.05a-r8638-x86_64"
+# 7zz (LGPL + unRAR license) 25.01 static x86_64 from https://www.7-zip.org/a/7z2501-linux-x64.tar.xz
+SEVENZIP_LINUX = "external/7zip-linux"
 LINUX_START = """#!/bin/sh
-# Project Nexus launcher (Linux). Needs: clang g++ cmake ninja-build python3 7zip 7zip-rar (see README).
+# Project Nexus launcher (Linux). Needs python3 (see README).
 cd "$(dirname "$(readlink -f "$0")")" && exec ./runtime/build_linux/launcher "$@"
 """
 
 
+def strip_runtimes(out):
+    """Linux projectm without debug info (symbol names stay: crash reports), and proof that it holds no game code."""
+    strip = next((ROOT / "toolchain").glob("llvm-mingw-*/bin/llvm-strip*"), None) or shutil.which("llvm-strip") or shutil.which("strip")
+    for d in BUILD_DIRS:
+        exe = out / "runtime" / d.replace("build", "build_linux") / "projectm"
+        subprocess.run([str(strip), "--strip-debug", str(exe)], check=True)
+        if b"PmGameInit" not in exe.read_bytes() or b"__imp__sub_" in exe.read_bytes():
+            sys.exit(f"{exe} holds game code or is not the split runtime: rebuild it (tools/build_linux.sh)")
+
+
 def package_linux(out):
     n = stage_common(out)
-    # Aurora (MIT) prebuilt for Linux: headers, static libs (Dawn, SDL3, imgui, ...), SDL3 + imgui headers, licenses.
-    shutil.copytree(AURORA / "include", out / "external/aurora/include")
+    # Aurora (MIT; Dawn, SDL3, imgui, ...) is inside projectm: only its licenses ship.
     for f in (p for p in AURORA.glob("LICENSE*") if p.is_file()):
-        copy(f, out / "external/aurora" / f.name)
+        copy(f, out / "licenses" / f"aurora-{f.name}")
     b = AURORA / "build_linux"
-    for lib in b.rglob("*.a"):
-        r = lib.relative_to(b).as_posix()
-        if "CMakeFiles" not in r and not any(s in r for s in AURORA_LIB_SKIP):
-            copy(lib, out / "external/aurora/build_linux" / r)
-    shutil.copytree(b / "_deps/sdl-src/include", out / "external/aurora/build_linux/_deps/sdl-src/include")
-    for h in (b / "_deps/imgui-src").glob("*.h"):
-        copy(h, out / "external/aurora/build_linux/_deps/imgui-src" / h.name)
     for lic in (p for p in b.glob("_deps/*-src/LICENSE*") if p.is_file()):
         copy(lic, out / "licenses" / f"{lic.parent.name.removesuffix('-src')}-{lic.name}")
     for p in PREBUILT_LINUX:
@@ -101,13 +109,17 @@ def package_linux(out):
     for p in ("bin/wit", "gpl-2.0.txt"):
         copy(ROOT / WIT_LINUX / p, out / WIT_LINUX / p)
     (out / "external/wit/SOURCE.txt").write_text("wit 3.05a by Wiimm, GPLv2. Source: https://wit.wiimm.de/download.html\n")
+    for p in ("7zz", "License.txt"):
+        copy(ROOT / SEVENZIP_LINUX / p, out / SEVENZIP_LINUX / p)
+    copy(ROOT / "runtime/game/linux_prelude.h", out / "runtime/game/linux_prelude.h")  # tools/gen_linux_prelude.sh
+    strip_runtimes(out)
     (out / "recomp/build_linux/PREBUILT").write_text("XenonRecomp ships prebuilt (tools/nexus_build.py does not rebuild it)\n")
     (out / "ProjectNexus.sh").write_text(LINUX_START, newline="\n")
-    check_forbidden(out, ["projectm"])
+    check_forbidden(out)
     # tar.gz with Unix modes (works from Windows too): executables 755, the rest 644; top folder ProjectNexus/.
     ver = (ROOT / "VERSION").read_text().strip() if (ROOT / "VERSION").exists() else "dev"
     tgz = out.parent / f"ProjectNexus-Linux-{ver}.tar.gz"
-    exe = {*PREBUILT_LINUX, "ProjectNexus.sh", WIT_LINUX + "/bin/wit"}
+    exe = {*PREBUILT_LINUX, "ProjectNexus.sh", WIT_LINUX + "/bin/wit", SEVENZIP_LINUX + "/7zz"}
 
     def mode(ti):
         rel = ti.name.split("/", 1)[1] if "/" in ti.name else ""
@@ -136,34 +148,28 @@ def main():
     # 7-Zip 25.01 (LGPL + unRAR license: extraction only): unpacks Project+/REX downloads (.zip/.rar/.7z).
     shutil.copytree(ROOT / "external" / "7zip", out / "external/7zip")
     copy(ROOT / "external" / "7zip" / "License.txt", out / "licenses" / "7zip-License.txt")
-    # Aurora (MIT) prebuilt: headers, static libs, runtime DLLs, licenses.
-    shutil.copytree(AURORA / "include", out / "external/aurora/include")
+    # Aurora (MIT; Dawn, SDL3, ...) is inside projectm: its licenses, and its DLLs next to each projectm below.
     for f in (p for p in AURORA.glob("LICENSE*") if p.is_file()):
-        copy(f, out / "external/aurora" / f.name)
+        copy(f, out / "licenses" / f"aurora-{f.name}")
     b = AURORA / "build"
-    for lib in b.rglob("*.lib"):
-        r = lib.relative_to(b).as_posix()
-        if not any(s in r for s in AURORA_LIB_SKIP):
-            copy(lib, out / "external/aurora/build" / r)
-    for d in ["_deps/sdl3_prebuilt-src/include"]:
-        shutil.copytree(b / d, out / "external/aurora/build" / d)
-    for h in (b / "_deps/imgui-src").glob("*.h"):
-        copy(h, out / "external/aurora/build/_deps/imgui-src" / h.name)
-    for dll in [*(b / "_deps/dawn_prebuilt-src/bin").glob("*.dll"), b / "_deps/sdl3_prebuilt-src/bin/SDL3.dll",
-                b / "_deps/png-build/libpng16.dll", b / "_deps/zlib-build/zlib1.dll"]:
-        copy(dll, out / "external/aurora/build" / dll.relative_to(b))
+    aurora_dlls = [*(b / "_deps/dawn_prebuilt-src/bin").glob("*.dll"), b / "_deps/sdl3_prebuilt-src/bin/SDL3.dll",
+                   b / "_deps/png-build/libpng16.dll", b / "_deps/zlib-build/zlib1.dll"]
     for lic in (p for p in b.glob("_deps/*-src/LICENSE*") if p.is_file()):
         copy(lic, out / "licenses" / f"{lic.parent.name.removesuffix('-src')}-{lic.name}")
     for p in PREBUILT:
         copy(ROOT / p, out / p)
     (out / "recomp/build/PREBUILT").write_text("XenonRecomp.exe ships prebuilt (tools/nexus_build.py does not rebuild it)" + chr(10))
-    # Launcher deps before any build exists: Aurora DLLs (zlib1 etc.) + app-local VC++ runtime (VC\Redist,
-    # redistributable by Microsoft's license). The game build later copies the same Aurora DLLs here.
-    for dll in (out / "external/aurora/build").rglob("*.dll"):
-        copy(dll, out / "runtime/build" / dll.name)
+    for d in BUILD_DIRS:
+        exe = out / "runtime" / d / "projectm.exe"
+        if exe.stat().st_size > RUNTIME_MAX:
+            sys.exit(f"{exe} is {exe.stat().st_size >> 20} MB: it must hold no game code (rebuild the runtime)")
+    # Next to each projectm (and the launcher): Aurora's DLLs + app-local VC++ runtime (VC/Redist, redistributable by
+    # Microsoft's license; no admin install).
     crt = next(Path(r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC").glob("14.*/x64/Microsoft.VC143.CRT"))
-    for dll in ["msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140.dll", "vcruntime140_1.dll"]:
-        copy(crt / dll, out / "runtime/build" / dll)
+    for d in BUILD_DIRS:
+        for dll in [*aurora_dlls, *(crt / n for n in ["msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140.dll",
+                                                      "vcruntime140_1.dll"])]:
+            copy(dll, out / "runtime" / d / dll.name)
     # Embedded Python for the build scripts; ._pth adds ../tools so sibling imports work.
     cache = ROOT / "dist" / "_cache" / Path(PY_URL).name
     if not cache.exists():

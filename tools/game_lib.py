@@ -1,8 +1,10 @@
 """Compile the recompiled game code (generated*/) into the game library (game.dll / game.so) that the prebuilt runtime
 loads (runtime/src/game_abi.h). Needs only a portable compiler: no Visual Studio, no Windows SDK, no admin rights.
 
-Windows: llvm-mingw (clang + lld + mingw-w64, UCRT) from github.com/mstorsjo/llvm-mingw, pinned by SHA-256, unpacked to
-<root>/toolchain (or PM_TOOLCHAIN_DIR). Used by tools/nexus_build.py; dev box: python -I tools/game_lib.py <game>
+Both systems use llvm-mingw (clang + lld) from github.com/mstorsjo/llvm-mingw, pinned by SHA-256, unpacked to
+<root>/toolchain (or PM_TOOLCHAIN_DIR). Linux: its clang targets Linux, needs no system headers or libraries (one
+pre-expanded header, runtime/game/linux_prelude.h from tools/gen_linux_prelude.sh) and links nothing: libc and libm
+come from projectm at load. Used by tools/nexus_build.py; dev box: python -I tools/game_lib.py <game>
 """
 import concurrent.futures
 import hashlib
@@ -11,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -21,16 +24,31 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # never flash a console 
 LIB = "game.dll" if IS_WIN else "game.so"
 
 LLVM_MINGW_VER = "20261104"
-LLVM_MINGW_DIR = f"llvm-mingw-{LLVM_MINGW_VER}-ucrt-x86_64"
-LLVM_MINGW_URL = f"https://github.com/mstorsjo/llvm-mingw/releases/download/{LLVM_MINGW_VER}/{LLVM_MINGW_DIR}.zip"
-LLVM_MINGW_SHA = "552191b5754c49a5a20723276a6fc56541ea1922c4c50b7b669022333fc1b40f"
+LLVM_MINGW_DIR = f"llvm-mingw-{LLVM_MINGW_VER}-ucrt-" + ("x86_64" if IS_WIN else "ubuntu-22.04-x86_64")
+LLVM_MINGW_FILE = LLVM_MINGW_DIR + (".zip" if IS_WIN else ".tar.xz")
+LLVM_MINGW_URL = f"https://github.com/mstorsjo/llvm-mingw/releases/download/{LLVM_MINGW_VER}/{LLVM_MINGW_FILE}"
+LLVM_MINGW_SHA = "552191b5754c49a5a20723276a6fc56541ea1922c4c50b7b669022333fc1b40f" if IS_WIN else \
+    "919380403de87dca3c581c2053230cd298af5e891286628ba0613b7fed370926"
+LLVM_MINGW_MB = 190 if IS_WIN else 80
+# Parts of the download an x64 build does not need (other-architecture runtimes, the debugger).
+SKIP = re.compile(r"/(aarch64|arm64ec|armv7|i686)-w64-mingw32/|/bin/(aarch64|arm64ec|armv7|i686)-|lldb|/python/")
 
 # Same code generation choices as the runtime: strict floating point (online play needs identical results), portable
 # baseline (no -march). gcodeview + line tables: crash reports name the recompiled function and its PPC line.
 FLAGS = ["-std=c++20", "-O2", "-DNDEBUG", "-fno-strict-aliasing", "-ffp-model=strict", "-fno-threadsafe-statics",
          "-DPPC_GUEST_TIMEBASE", "-w"]
-FLAGS += ["-gcodeview", "-gline-tables-only"] if IS_WIN else ["-g1", "-fPIC", "-fvisibility=hidden"]
-LINK = ["-shared", "-static", "-Wl,--exclude-all-symbols", "-Wl,--pdb="] if IS_WIN else ["-shared", "-Wl,-Bsymbolic"]
+LINUX_TARGET = "--target=x86_64-unknown-linux-gnu"
+PRELUDE = ROOT / "runtime/game/linux_prelude.h"
+# Headers ppc_context.h includes: all inside the prelude on Linux (empty files stand in for them).
+STD_HEADERS = ["algorithm", "climits", "cmath", "csetjmp", "cstdint", "cstdlib", "cstring", "cstddef", "x86/avx.h", "x86/sse.h",
+               "x86/sse4.1.h"]
+if IS_WIN:
+    FLAGS += ["-gcodeview", "-gline-tables-only"]
+    LINK = ["-shared", "-static", "-Wl,--exclude-all-symbols", "-Wl,--pdb="]
+else:
+    # -Bsymbolic + default visibility: calls stay inside the library, and crash reports can name its functions.
+    FLAGS += [LINUX_TARGET, "-fPIC", "-fno-semantic-interposition", "-g1", "-Wno-invalid-constexpr", "-nostdinc", "-nostdinc++"]
+    LINK = [LINUX_TARGET, "-shared", "-nostdlib", "-fuse-ld=lld", "-Wl,-Bsymbolic"]
 
 
 class BuildError(Exception):
@@ -42,7 +60,7 @@ def toolchain_dir():
 
 
 def _download(url, dst, want, report):
-    tmp = dst.with_suffix(".part")
+    tmp = dst.with_name(dst.name + ".part")
     h = hashlib.sha256()
     try:
         with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
@@ -63,27 +81,25 @@ def _download(url, dst, want, report):
 
 
 def compiler(step=print, report=lambda f: None):
-    """Path of clang++ (fetched on first use on Windows)."""
-    if not IS_WIN:
-        cxx = shutil.which("clang++")
-        if not cxx:
-            raise BuildError("clang++ not found")
-        return Path(cxx)
+    """Path of clang++ (fetched on first use)."""
+    exe = "clang++.exe" if IS_WIN else "clang++"
     d = toolchain_dir() / LLVM_MINGW_DIR
-    if not (d / "ok").exists() and not (os.environ.get("PM_TOOLCHAIN_DIR") and (d / "bin/clang++.exe").exists()):
+    if not (d / "ok").exists() and not (os.environ.get("PM_TOOLCHAIN_DIR") and (d / "bin" / exe).exists()):
         d.parent.mkdir(parents=True, exist_ok=True)
-        z = d.with_suffix(".zip")
-        step("Downloading the compiler (LLVM-MinGW, about 190 MB, only once)")
+        z = d.with_name(LLVM_MINGW_FILE)
+        step(f"Downloading the compiler (LLVM-MinGW, about {LLVM_MINGW_MB} MB, only once)")
         _download(LLVM_MINGW_URL, z, LLVM_MINGW_SHA, report)
         step("Unpacking the compiler")
         shutil.rmtree(d, ignore_errors=True)
-        with zipfile.ZipFile(z) as f:
-            # Only what an x64 build needs: no other-architecture runtimes, no debugger.
-            f.extractall(d.parent, [n for n in f.namelist() if not re.search(
-                r"/(aarch64|arm64ec|armv7|i686)-w64-mingw32/|/bin/(aarch64|arm64ec|armv7|i686)-|/lldb|liblldb|/python/", n)])
+        if IS_WIN:
+            with zipfile.ZipFile(z) as f:
+                f.extractall(d.parent, [n for n in f.namelist() if not SKIP.search(n)])
+        else:
+            with tarfile.open(z) as f:
+                f.extractall(d.parent, [m for m in f.getmembers() if not SKIP.search(m.name)])
         z.unlink()
         (d / "ok").write_text("unpacked\n")
-    return d / "bin" / "clang++.exe"
+    return d / "bin" / exe
 
 
 def _run(cmd):
@@ -102,13 +118,22 @@ def build(game, gen, out_dir, jobs, log, step=print, report=lambda f: None, dl_r
     inc = "".join(f"PM_{k}({a})\n" for k, a in (l.split() for l in hooks.read_text().splitlines() if l.strip()))
     if not (obj / "game_hooks.inc").exists() or (obj / "game_hooks.inc").read_text() != inc:
         (obj / "game_hooks.inc").write_text(inc, newline="\n")
-    includes = ["-I", gen, "-I", ROOT / "recomp/thirdparty/simde", "-I", obj]
+    includes = ["-I", gen, "-I", obj]
+    headers = [gen / "ppc_config.h", gen / "ppc_context.h", gen / "ppc_recomp_shared.h", ROOT / "runtime/src/game_abi.h"]
+    if IS_WIN:
+        includes += ["-I", ROOT / "recomp/thirdparty/simde"]
+    else:
+        for h in STD_HEADERS:
+            (obj / "std" / h).parent.mkdir(parents=True, exist_ok=True)
+            (obj / "std" / h).write_text("")
+        includes += ["-I", obj / "std", "-include", PRELUDE]
+        headers.append(PRELUDE)
 
     # Everything shared by all objects: compiler, flags, headers.
     base = hashlib.sha1()
     for part in (_run([cxx, "--version"])[1], " ".join(FLAGS)):
         base.update(part.encode())
-    for h in (gen / "ppc_config.h", gen / "ppc_context.h", gen / "ppc_recomp_shared.h", ROOT / "runtime/src/game_abi.h"):
+    for h in headers:
         base.update(h.read_bytes())
     main_cpp = ROOT / "runtime/game/game_main.cpp"
     work = []

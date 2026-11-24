@@ -30,7 +30,7 @@ if(MSVC)
     add_link_options(/DEBUG)
 else()
     add_compile_options(-fno-strict-aliasing -ffp-model=strict -g)
-    add_link_options(-rdynamic)
+    add_link_options(-rdynamic -static-libstdc++ -static-libgcc) # prebuilt: no libstdc++ version needed on the player's PC
 endif()
 
 # The recompiled game code is not part of this build: tools/game_lib.py compiles it into game.dll / game.so (on the

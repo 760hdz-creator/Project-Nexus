@@ -53,8 +53,8 @@ downloads below). The launcher builds each game on your own PC from your own fil
 | **Super Smash Bros. Brawl (USA) Rev 2** disc image (`.wbfs` or `.iso`, game ID `RSBE01`) | All three games | Dump it yourself from your own disc and Wii (e.g. with CleanRip). The launcher checks the files against the known Rev 2 hashes. |
 | **Project+ v3.2.1 (Wii)** `.zip` | Project+ | [Download (prepared for Project Nexus)](https://drive.google.com/file/d/1XZkUNBm3x1MMLc0WViCqLjaK71_63oQI/view?usp=drive_link). This is a modified copy of the Project+ team's release, set up so Project Nexus can build it. Project+ is made by the [Project+ team](https://projectplusgame.com/), all credit to them. |
 | **Super Smash REX 0½ Hotfix 1 (Wii)** `.zip` | REX | [Download (prepared for Project Nexus)](https://drive.google.com/file/d/164tmX1MCAEVHbWLWwHiJTa6g712XsdzX/view?usp=sharing). A modified copy of the REX Development Team's release, set up so Project Nexus can build it. Super Smash REX is made by the [REX Development Team](https://www.rexbuild.site/downloads), all credit to them. |
-| **Build tools** (Microsoft C++ Build Tools + LLVM, free, about 3 GB) | All games (**required**) | Installed for you by the installer: keep "Install the build tools" checked. Without them SET UP cannot build any game. |
-| A Windows 10/11 PC (x64) | | About 10 GB free disk space per game while building (2 GB per built game afterwards), 8 GB RAM or more. |
+| A compiler (LLVM-MinGW, free, about 190 MB) | All games | Nothing to install: SET UP downloads it once into the Project Nexus folder. |
+| A Windows 10/11 PC (x64) | | About 10 GB free disk space for the first game (disc files, compiler, build), 8 GB RAM or more. |
 
 Vanilla Brawl only needs the disc image. Project+ and REX need the disc image **and** their mod download.
 
@@ -62,13 +62,9 @@ Vanilla Brawl only needs the disc image. Project+ and REX need the disc image **
 
 1. **Download the installer** `ProjectNexus-Setup-<version>.exe` from the
    [releases page](https://git.8gramlabs.com/8gramlabs/Project-Nexus/releases).
-2. **Run it.** It installs for your user only, to `%LOCALAPPDATA%\Project Nexus` (no admin rights needed for
-   the program itself).
-3. **Keep "Install the build tools" checked** on the first install. **They are required**: without them SET UP
-   cannot build any game. The games are compiled on your PC, so the
-   installer downloads and installs, from their makers' servers: the Visual C++ runtime, Microsoft C++ Build
-   Tools (compiler, Windows SDK, CMake, Ninja) and LLVM/clang, about 3 GB. This step asks for admin rights once
-   and skips what is already installed.
+2. **Run it.** It installs for your user only, to `%LOCALAPPDATA%\Project Nexus` (no admin rights needed).
+3. **No build tools to install.** The games are compiled on your PC, but SET UP brings its own compiler (no Visual
+   Studio, no Windows SDK).
 4. **Optional:** "Exclude the Project Nexus folder from Microsoft Defender scans". Recommended if Defender
    wrongly flags the game files it builds on your PC.
 5. **Start Project Nexus** from the Start menu or the desktop shortcut. The launcher opens.
@@ -80,8 +76,8 @@ Vanilla Brawl only needs the disc image. Project+ and REX need the disc image **
    - For Project+ or REX it then asks for the **mod download**: pick the `.zip` as downloaded (or `.rar` /
      `.7z`), or the folder you extracted it to.
 8. **Wait for the build.** The launcher shows the progress: extract the disc, check the hashes, check the mod
-   files, recompile the game code to C++, compile it. Expect roughly 10 to 30 minutes per game depending on
-   your CPU. A log is kept in `logs/setup_<game>.log`.
+   files, recompile the game code to C++, compile it. Expect a few minutes per game on a fast CPU, longer on an older
+   one (plus the compiler download the first time). A log is kept in `logs/setup_<game>.log`.
 9. **Click PLAY.**
 
 When a new version comes out, the launcher shows **Update available!**. It downloads and installs the
@@ -91,46 +87,13 @@ Your saves (`nand/`) are kept on updates and on uninstall.
 ### Linux (preview)
 
 Tested on Ubuntu 24.04 (x86_64). Needs glibc 2.38 or newer (Ubuntu 24.04+, Debian 13, Fedora 39+, current
-Arch; Ubuntu 22.04 and Debian 12 are too old). Same files needed as above; the game is built on your PC the
-same way. The file pickers in SET UP use your desktop's portal (GNOME/KDE have one) or `zenity`.
+Arch; Ubuntu 22.04 and Debian 12 are too old), `python3` and a Vulkan driver. Same files needed as above; the game is
+built on your PC the same way. The file pickers in SET UP use your desktop's portal (GNOME/KDE have one) or `zenity`.
 
-1. Install the build tools (Ubuntu/Debian; other distros: the same tools under their names there):
-   ```
-   sudo apt-get update
-   sudo apt-get install clang g++ cmake ninja-build python3 7zip 7zip-rar
-   ```
-   (`7zip-rar` unpacks the `.rar` mod downloads; on Ubuntu it is in the multiverse repository. `wit`, the disc
-   reader, ships with Project Nexus.)
-
-   **SteamOS only** (Steam Deck, ROG Ally with SteamOS; not Bazzite or ChimeraOS). SteamOS ships without compiler
-   headers. In Desktop Mode, open Konsole and run:
-   ```
-   sudo steamos-readonly disable
-   sudo pacman-key --init
-   sudo pacman-key --populate archlinux holo
-   sudo pacman -S --needed gcc clang cmake ninja
-   sudo pacman -S glibc linux-api-headers
-   sudo steamos-readonly enable
-   ```
-   The second `pacman` line has no `--needed` on purpose: SteamOS lists `glibc` and `linux-api-headers` as
-   installed but removes their header files, and reinstalling them puts the headers back.
-   A SteamOS update removes these packages again. A game you already built keeps working; only setting up a
-   new Project Nexus version needs them back.
-
-   **Bazzite, Fedora Atomic (Silverblue, Kinoite) and other image-based systems.** `apt-get` does not exist there
-   and the system folders are read-only. Build inside a Distrobox (Bazzite has it already) with Ubuntu 24.04:
-   ```
-   distrobox create -n nexus -i ubuntu:24.04
-   distrobox enter nexus
-   sudo apt-get update
-   sudo apt-get install -y clang g++ cmake ninja-build python3 7zip 7zip-rar zenity
-   ```
-   Then, still inside the box, start `ProjectNexus.sh` (step 3) and press SET UP. The box shares your home folder
-   and has an older glibc than the host, so the built game also starts outside it (Add to Steam, Gaming Mode). Next time, run
-   `distrobox enter nexus` before you set up a new Project Nexus version.
-
-   Build on each device. A game built on one PC does not start on a device with an older glibc
-   (error ``version `GLIBC_2.xx' not found``).
+1. No build tools to install: SET UP downloads its own compiler (about 80 MB) into the Project Nexus folder. This is the
+   same on every distro, including SteamOS (Steam Deck, Steam Machine) and image-based systems (Bazzite, Fedora Atomic):
+   no `pacman`, no Distrobox, and system updates do not remove anything. (Not yet tested on a real Steam Machine,
+   Deck or Bazzite PC with this version.)
 2. Download `ProjectNexus-Linux-<version>.tar.gz` from the release page and unpack it where you want it:
    `tar xzf ProjectNexus-Linux-<version>.tar.gz`
 3. Start `ProjectNexus/ProjectNexus.sh`, then SET UP and PLAY as on Windows.
@@ -192,8 +155,8 @@ the controller).
 Click **Collect logs** when something goes wrong (a crash, a failed SET UP, an online desync). It puts
 **`ProjectNexus-logs.zip`** on your Desktop and opens its folder. The zip holds:
 
-- the `logs/` folder: the game logs, online logs and the SET UP build logs (`setup_<game>.log`);
-- the build tools install log (`ProjectNexus_toolchain.log`);
+- the `logs/` folder: the game logs, online logs (without Steam names and full Steam IDs) and the SET UP build logs
+  (`setup_<game>.log`);
 - the installed version (`VERSION`).
 
 Very large logs are cut to their last part. Send the zip with your bug report. Note: logs contain local paths,
@@ -330,11 +293,13 @@ Requirements: VS 2022 Build Tools, LLVM (clang-cl), CMake, Ninja, Python 3.
    tools\build_recomp.bat
    recomp\build\XenonRecomp\XenonRecomp.exe config\brawl_config.toml recomp\XenonUtils\ppc_context.h
    tools\build_runtime.bat
+   python -I tools/game_lib.py brawl
    ```
+   The runtime (`projectm.exe`) and the recompiled game code (`game.dll`) are separate: `docs/design_split.md`.
 3. Project+: put the P+ v3.2.1 package in `Project+.v3.2.1.Wii/`, then `sh tools/prelink_pplus.sh` and
-   `tools\build_runtime_pplus.bat` (output `runtime/build_pplus/projectm.exe`).
+   `tools\build_runtime_pplus.bat` and `python -I tools/game_lib.py pplus` (output `runtime/build_pplus/`).
    REX: put the REX package in `REX Release 0½ Hotfix 1 - Wii/`, then `sh tools/prelink_rex.sh` and
-   `tools\build_runtime_rex.bat` (output `runtime/build_rex/projectm.exe`).
+   `tools\build_runtime_rex.bat` and `python -I tools/game_lib.py rex` (output `runtime/build_rex/`).
 4. Launcher: `tools\build_runtime.bat --target launcher pm_net`, then run `runtime\build\launcher.exe`
    (`--play brawl|pplus|rex` starts a version directly).
 5. Installer: `python -I tools/package.py`, then Inno Setup 6 on `installer\nexus.iss`

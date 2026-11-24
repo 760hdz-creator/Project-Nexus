@@ -46,3 +46,4 @@ runtime/build_rex/
 recomp/build_linux/
 toolchain/
 runtime/res/launcher_bg.jpg.off
+runtime/game/linux_prelude.h

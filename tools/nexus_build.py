@@ -2,7 +2,7 @@
 
 Nothing from Nintendo or the mod teams ships with Project Nexus. This script takes the user's Brawl
 disc image (and optionally their Project+ / REX download), checks every file against known hashes,
-then runs the same pipeline as the dev box: wit extract -> prelink -> XenonRecomp -> C++ build.
+then runs the same pipeline as the dev box: wit extract -> prelink -> XenonRecomp -> game library (game_lib.py).
 
 Usage (from anywhere; paths are relative to the install root):
   python -I tools/nexus_build.py --game brawl|pplus|rex [--wbfs <image>] [--mod <download>] [--jobs N]
@@ -10,7 +10,7 @@ Usage (from anywhere; paths are relative to the install root):
   python -I tools/nexus_build.py --check            (print what is present / missing, exit 0)
   python -I tools/nexus_build.py --make-manifest pplus|rex   (dev box: write records/<game>_files.sha1)
 
-Output: runtime/<build dir>/projectm(.exe), what the launcher starts (Linux: build_linux* dirs, system tools). Launcher reads "## <step>", "%% <percent>"
+Output: runtime/<build dir>/game.dll (Linux: build_linux*/game.so), loaded by the prebuilt projectm there. Launcher reads "## <step>", "%% <percent>"
 and "ERROR: <text>" lines from our stdout.
 """
 import hashlib
@@ -21,6 +21,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I leaves our folder out
+import game_lib
+
 ROOT = Path(__file__).resolve().parent.parent
 DISC = ROOT / "Disc" / "DATA"
 WRONG_DISC = DISC.with_name("DATA_wrong")
@@ -28,31 +31,17 @@ DECOMP = ROOT / "external" / "brawl-decomp" / "config" / "RSBE01_02"
 RECORDS = ROOT / "records"
 IS_WIN = os.name == "nt"
 EXE = ".exe" if IS_WIN else ""
-# Windows ships wit + 7-Zip in external/. Linux ships wit too (official static x86_64 build: no distro package on
-# SteamOS/Arch/Fedora, forge #6/#9) with a PATH fallback, and takes 7-Zip from the distro.
+# wit (disc reader) and 7-Zip (mod downloads) ship in external/ on both systems, so no distro package is needed
+# (SteamOS, Bazzite, Arch and Fedora have none; forge #6/#9). A wit on PATH is the fallback on Linux.
 _WIT_LINUX = ROOT / "external" / "wit" / "wit-v3.05a-r8638-x86_64" / "bin" / "wit"
 WIT = ROOT / "external" / "wit" / "wit-v3.05a-r8638-cygwin64" / "bin" / "wit.exe" if IS_WIN else \
     (str(_WIT_LINUX) if os.access(_WIT_LINUX, os.X_OK) else shutil.which("wit"))
 RECOMP_BUILD = ROOT / "recomp" / ("build" if IS_WIN else "build_linux")
 RECOMP_EXE = RECOMP_BUILD / "XenonRecomp" / ("XenonRecomp" + EXE)
-SEVENZIP = ROOT / "external" / "7zip" / "7z.exe"  # 7-Zip 25.01 (LGPL + unRAR license): unpacks mod downloads
+SEVENZIP = ROOT / "external" / ("7zip/7z.exe" if IS_WIN else "7zip-linux/7zz")  # 7-Zip 25.01 (LGPL + unRAR license)
 ARCHIVES = (".zip", ".rar", ".7z")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # never flash a console window
 PY = [sys.executable, "-I"]
-# Linux build packages (Ubuntu/Debian names; same list as tools/build_linux.sh deps minus the Aurora-only ones).
-# g++: libstdc++ headers for clang. 7zip-rar (multiverse): Debian's 7zip has no RAR codec; the mod downloads are .rar.
-APT_PACKAGES = "clang g++ cmake ninja-build python3 7zip 7zip-rar"
-TOOLS_HINT = ("Run the Project Nexus setup again with 'Install the build tools' checked. "
-              "If that failed, see %TEMP%\\ProjectNexus_toolchain.log." if IS_WIN else
-              f"Install the build tools: sudo apt-get update && sudo apt-get install {APT_PACKAGES} (Fedora/Arch: "
-              "the same tools by their names there), then press the button again.")
-# Bazzite, Fedora Atomic and other image-based systems: no apt, system packages need a reboot to layer. Build in a
-# Distrobox instead (Bazzite ships it). Ubuntu 24.04 box: glibc 2.39, older than these hosts, so the built game also
-# runs outside the box (Add to Steam, Gaming Mode).
-DISTROBOX_HINT = ("This system is image-based (Bazzite, Fedora Atomic): build inside a Distrobox. In a terminal run: "
-                  "distrobox create -n nexus -i ubuntu:24.04; distrobox enter nexus; then inside the box: "
-                  f"sudo apt-get update && sudo apt-get install -y {APT_PACKAGES} zenity; then start ProjectNexus.sh "
-                  "from that box and press the button again. See the README, section Linux.")
 FIXED = "27=8070A940:80B84DC0,1=806BB480:80708C40,11=806B08C0:806BB380,18=806A3A60:806B07E0," \
         "10=80682800:806A3960,17=80680C40:80682720,16=80673FA0:80680AA0"
 
@@ -97,10 +86,16 @@ def progress(pct):
 
 
 # Phase ranges of the overall bar (compile is most of the time).
-PHASE = {"extract": (0, 12), "mod": (12, 16), "recompiler": (16, 19), "prelink": (19, 23), "recomp": (23, 27),
+PHASE = {"tools": (0, 8), "extract": (8, 16), "mod": (16, 19), "prelink": (19, 23), "recomp": (23, 27),
          "compile": (27, 100)}
 _RE_PCT = re.compile(rb"(\d{1,3})%")          # wit "NN% copied", 7-Zip "NN% ..."
 _RE_NINJA = re.compile(rb"^\[(\d+)/(\d+)\]")  # ninja "[n/m] ..."
+
+
+def phase_report(phase):
+    """Progress callback (0..1) that moves the overall bar inside a phase."""
+    lo, hi = PHASE[phase]
+    return lambda f: progress(lo + (hi - lo) * f)
 
 
 def run(cmd, env=None, cwd=ROOT, log=None, phase=None):
@@ -194,7 +189,7 @@ def extract_disc(wbfs):
         fail(f"{wbfs.suffix} images are not supported. In Dolphin: right-click the game > Convert File... > "
              "Format ISO, then pick the .iso here.")
     if not WIT:
-        fail("wit (Wiimms ISO Tools) is not installed. " + TOOLS_HINT)
+        fail("wit (the disc reader) is missing. Install Project Nexus again.")
     step(f"Extracting {wbfs.name} (1-3 min)")
     tmp = ROOT / "Disc" / "_extract"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -265,21 +260,13 @@ def unpack(archive, dest):
     dest.mkdir(parents=True)
     exe = SEVENZIP if SEVENZIP.exists() else (shutil.which("7z") or shutil.which("7zz"))
     if exe:
-        try:
-            run([exe, "x", "-y", "-bsp1", f"-o{dest}", archive], log=ROOT / "logs" / "build" / "unpack.log", phase="mod")
-        except SystemExit:
-            if not IS_WIN and archive.suffix.lower() == ".rar":
-                print("ERROR: could not unpack the .rar: Linux 7-Zip needs its RAR plugin. "
-                      "Run: sudo apt-get install 7zip-rar (Ubuntu: multiverse), or extract the download yourself "
-                      "and pick the extracted folder.", flush=True)
-            raise
+        run([exe, "x", "-y", "-bsp1", f"-o{dest}", archive], log=ROOT / "logs" / "build" / "unpack.log", phase="mod")
     elif archive.suffix.lower() == ".zip":
         import zipfile
         with zipfile.ZipFile(archive) as z:
             z.extractall(dest)
     else:
-        fail(f"cannot unpack {archive.suffix} without 7-Zip " +
-             ("(external/7zip/7z.exe is missing)" if IS_WIN else "(install the 7zip package)"))
+        fail(f"cannot unpack {archive.suffix}: 7-Zip is missing. Install Project Nexus again.")
 
 
 def install_mod(game, pick):
@@ -321,88 +308,6 @@ def install_mod(game, pick):
 
 # ---------------------------------------------------------------- toolchain
 
-def find_toolchain(game="brawl"):
-    """Environment with MSVC (vcvars64) + clang-cl + cmake + ninja on PATH (Linux: clang + cmake + ninja)."""
-    if not IS_WIN:
-        return find_toolchain_linux(need_7z=game != "brawl")
-    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
-    if not vswhere.exists():
-        fail("Visual Studio Build Tools are not installed. " + TOOLS_HINT)
-    vs = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
-                         "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "Microsoft.VisualStudio.Component.VC.CMake.Project",
-                         "-property", "installationPath"],
-                        capture_output=True, text=True, creationflags=NO_WINDOW).stdout.strip().splitlines()
-    if not vs:
-        fail("Visual Studio Build Tools are missing the C++ tools or CMake. " + TOOLS_HINT)
-    vcvars = Path(vs[0]) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
-    # stdin=DEVNULL: the launcher starts us without a console or stdin, and vcvars' cmd chain needs one.
-    r = subprocess.run(f'cmd /s /c ""{vcvars}" && set"', capture_output=True, text=True, shell=True,
-                       stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
-    out = r.stdout
-    if "VCToolsInstallDir=" not in out:
-        print(out[-2000:] + r.stderr[-2000:], flush=True)
-        fail("vcvars64.bat did not set up the C++ tools. " + TOOLS_HINT)
-    env = {k.upper(): v for k, v in os.environ.items()}
-    for line in out.splitlines():
-        k, sep, v = line.partition("=")
-        if sep and k:
-            env[k.upper()] = v  # Windows names are case-insensitive: cmd prints "Path", os.environ has "PATH"
-    llvm = [Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "LLVM" / "bin",
-            Path(vs[0]) / "VC" / "Tools" / "Llvm" / "x64" / "bin"]
-    for d in llvm:
-        if (d / "clang-cl.exe").exists():
-            env["PATH"] = str(d) + os.pathsep + env["PATH"]
-            break
-    else:
-        fail("clang-cl (LLVM) not found. " + TOOLS_HINT)
-    for tool in ("cmake", "ninja"):
-        if not shutil.which(tool, path=env["PATH"]):
-            fail(f"{tool} not found. " + TOOLS_HINT)
-    return env
-
-
-def find_toolchain_linux(need_7z=False):
-    """clang/clang++ + cmake + ninja from PATH, wit, 7-Zip (mods), the prebuilt Aurora libs
-    (external/aurora/build_linux) and the system headers. Runs before the disc extract and reports everything
-    missing at once (forge #6)."""
-    os_release = Path("/etc/os-release").read_text(errors="ignore") if Path("/etc/os-release").exists() else ""
-    hint = TOOLS_HINT
-    if Path("/run/ostree-booted").exists():
-        # rpm-ostree/bootc host (forge #9, Bazzite). Inside a Distrobox /run is the box's own, so this stays quiet there.
-        hint = DISTROBOX_HINT
-    elif "ID=steamos" in os_release:
-        # SteamOS: read-only system without compiler or headers (forge #6). A SteamOS update removes the packages
-        # again; the built game only needs base libraries (libc, libstdc++, libm, libz) and keeps working.
-        # glibc/linux-api-headers show as installed but SteamOS strips /usr/include: reinstall them without --needed.
-        hint = ("SteamOS ships without build tools. In Desktop Mode open Konsole and run: sudo steamos-readonly disable; "
-                "sudo pacman-key --init; sudo pacman-key --populate archlinux holo; "
-                "sudo pacman -S --needed gcc clang cmake ninja; sudo pacman -S glibc linux-api-headers; "
-                "sudo steamos-readonly enable. "
-                "Then press the button again. A SteamOS update removes these packages: the game you built keeps "
-                "working, only setting up a new version needs them again.")
-    missing = [t for t in ("clang", "clang++", "cmake", "ninja") if not shutil.which(t)]
-    if not WIT:
-        missing.append("wit")
-    if need_7z and not (shutil.which("7z") or shutil.which("7zz")):
-        missing.append("7z")
-    if missing:
-        fail(f"{', '.join(missing)} not found. " + hint)
-    if not (ROOT / "external" / "aurora" / "build_linux" / "libaurora_core.a").exists():
-        fail("The graphics library (external/aurora/build_linux) is missing. Dev tree: sh tools/build_linux.sh; "
-             "release: download Project Nexus for Linux again.")
-    # Compiler present but system headers missing (SteamOS: ninja died on 'linux/limits.h' file not found). Probe
-    # once here so the player gets the fix instead of a failed build log.
-    probe = subprocess.run(["clang++", "-std=gnu++20", "-fsyntax-only", "-x", "c++", "-"],
-                           input="#include <climits>\n#include <cstdio>\n#include <string>\n#include <sys/mman.h>\n",
-                           capture_output=True, text=True)
-    if probe.returncode != 0:
-        err = next((l for l in probe.stderr.splitlines() if "error" in l), probe.stderr.strip()[:200])
-        fail(f"The C++ compiler cannot find the system headers ({err.strip()}). " + hint)
-    env = dict(os.environ)
-    env["CC"], env["CXX"] = "clang", "clang++"
-    return env
-
-
 def default_jobs():
     """Ninja jobs: one per core, capped at one per 2 GB of RAM (generated files are large)."""
     cores = os.cpu_count() or 4
@@ -424,26 +329,6 @@ def default_jobs():
         return max(1, min(cores, int(m.total // (2 << 30))))
     except Exception:
         return max(1, cores // 2)
-
-
-def cmake_build(src, build, extra, env, jobs, target, log, phase):
-    # CMCLDEPS_RC=0: some cmake installs ship no cmcldeps.exe; the RC rule then runs "RC <args>" = rc.exe RC1107.
-    cc = ["-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl", "-DCMAKE_NINJA_CMCLDEPS_RC=0"] if IS_WIN \
-        else ["-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]
-    # Install folder moved (forge #6): cmake refuses a cache made in another directory. Drop only the cache, never
-    # the folder (runtime/build_linux also holds the prebuilt launcher); ninja then rebuilds everything.
-    cache = Path(build) / "CMakeCache.txt"
-    if cache.exists():
-        made_in = next((l.split("=", 1)[1].strip() for l in cache.read_text(errors="ignore").splitlines()
-                        if l.startswith("CMAKE_CACHEFILE_DIR:")), "")
-        if made_in and Path(made_in).resolve() != Path(build).resolve():
-            print(f"Install folder moved (build cache from {made_in}): configuring again", flush=True)
-            cache.unlink()
-            shutil.rmtree(Path(build) / "CMakeFiles", ignore_errors=True)
-    run(["cmake", "-S", src, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *cc, *extra],
-        env=env, log=log)
-    run(["cmake", "--build", build, "--config", "Release", "--target", target, "--", f"-j{jobs}"], env=env,
-        log=log.with_suffix(".build.log"), phase=phase)
 
 
 # ---------------------------------------------------------------- pipeline
@@ -493,20 +378,18 @@ def build(game, wbfs, mod, jobs):
     logs = ROOT / "logs" / "build"
     logs.mkdir(parents=True, exist_ok=True)
     step(f"Building {g['name']}")
-    # Tools first: a missing tool fails in seconds with the full list, not after the 1-3 min disc extract.
-    step("Finding build tools")
-    env = find_toolchain(game)
+    if not (ROOT / "runtime" / g["build"] / GAME_EXE).exists() or not RECOMP_EXE.exists():
+        fail("Project Nexus is incomplete (projectm or XenonRecomp is missing; antivirus?). Install it again.")
+    # Tools first: a missing tool fails in seconds, not after the 1-3 min disc extract.
+    step("Checking the compiler")
+    try:
+        game_lib.compiler(step, phase_report("tools"))
+    except game_lib.BuildError as e:
+        fail(str(e))
     extract_disc(wbfs)
     if game != "brawl":
         install_mod(game, mod)
     jobs = jobs or default_jobs()
-    # Always (incremental: seconds when nothing changed; an update may bring a new recompiler).
-    # Installs ship one prebuilt recompiler (recomp/build/PREBUILT): the same file on every PC, so a
-    # Defender false positive can be cleared once with Microsoft. Dev trees (no marker) rebuild it.
-    if not ((RECOMP_BUILD / "PREBUILT").exists() and RECOMP_EXE.exists()):
-        step("Building the recompiler (1-2 min the first time)")
-        cmake_build(ROOT / "recomp", RECOMP_BUILD, [], env, jobs, "XenonRecomp", logs / "recomp.log",
-                    "recompiler")
     step("Linking the game modules (prelink, 1-2 min)")
     prelink(game)
     progress(PHASE["prelink"][1])
@@ -553,14 +436,28 @@ def build(game, wbfs, mod, jobs):
                 f.unlink()
         shutil.rmtree(tmp, ignore_errors=True)
         print(f"{changed} generated files changed", flush=True)
-    step(f"Compiling (10-40 min, {jobs} jobs; the PC will be busy)")
-    cmake_build(ROOT / "runtime", ROOT / "runtime" / g["build"], g["cmake"], env, jobs, "projectm",
-                logs / f"runtime_{game}.log", "compile")
-    exe = ROOT / "runtime" / g["build"] / GAME_EXE
-    if not exe.exists():
-        fail(f"build finished without {GAME_EXE}")
-    (exe.parent / "nexus_version.txt").write_text(app_version() + chr(10))  # launcher: rebuild after an update
+    step(f"Compiling ({jobs} jobs; a few minutes, the PC will be busy)")
+    out = ROOT / "runtime" / g["build"]
+    try:
+        game_lib.build(game, gen, out, jobs, logs / f"game_{game}.log", step, phase_report("compile"))
+    except game_lib.BuildError as e:
+        fail(str(e))
+    remove_old_build(out)
+    (out / "nexus_version.txt").write_text(app_version() + chr(10))  # launcher: rebuild after an update
     step(f"Done: {g['name']} is ready")
+
+
+def remove_old_build(out):
+    """Versions up to 0.1.17 built the whole game with CMake here: several GB of objects nothing uses any more."""
+    if (ROOT / ".git").exists():
+        return  # dev tree: these are the runtime's own build files
+    for name in ("CMakeFiles", "CMakeCache.txt", "build.ninja", "cmake_install.cmake", "CTestTestfile.cmake", "brawl_ppc.lib",
+                 "libbrawl_ppc.a", "projectm.pdb", ".ninja_log", ".ninja_deps"):
+        p = out / name
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            p.unlink(missing_ok=True)
 
 
 def app_version():
@@ -573,7 +470,7 @@ def check():
     for k in ("pplus", "rex"):
         print(f"{k} files: {'ok' if mod_ok(k) else 'missing'}")
     for k, g in GAMES.items():
-        print(f"{k} build: {'ok' if (ROOT / 'runtime' / g['build'] / GAME_EXE).exists() else 'missing'}")
+        print(f"{k} build: {'ok' if (ROOT / 'runtime' / g['build'] / game_lib.LIB).exists() else 'missing'}")
 
 
 def make_manifest(game):
