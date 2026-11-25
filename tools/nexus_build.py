@@ -518,7 +518,7 @@ PREPARED = ROOT / "runtime" / "prepared.txt"  # recomplauncher.json: prepare.don
 
 
 def prepare(wbfs, mods):
-    """RecompLauncher's setup step: every game whose files were given or that was built before; else Brawl."""
+    """RecompLauncher's setup step: every game whose files were given or that was built before; Brawl when no mod was given."""
     _prep["on"] = True
     # RecompLauncher writes new keys in the file's own style; our readers need "key=value" without spaces.
     for name, text in (("settings.ini", "master=100\nmusic=100\nsfx=100\nnet_mode=smooth\nnet_delay=auto\ngfx_backend=auto\n"
@@ -527,7 +527,8 @@ def prepare(wbfs, mods):
         if not (ROOT / name).exists():
             (ROOT / name).write_text(text, newline="\n")
     before = [g for g in GAMES if (ROOT / "runtime" / GAMES[g]["build"] / "nexus_version.txt").exists()]
-    want = [g for g in GAMES if mods.get(g) or g in before] or ["brawl"]
+    # No mod given = Brawl's own card (its set-up may come after Project+'s or REX's).
+    want = [g for g in GAMES if mods.get(g) or g in before or (g == "brawl" and not any(mods.values()))]
     todo = [g for g in want if not built(g)]
     if todo:
         PREPARED.unlink(missing_ok=True)

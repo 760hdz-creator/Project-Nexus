@@ -6,7 +6,7 @@ https://github.com/elripalda/RecompLauncher, docs/ADD-SUPPORT.md + DEVELOPERS.md
 - One program, our launcher (Linux: ProjectNexus.sh starts it). Opt-in arguments:
   - `--prepare --wbfs=<image> [--pplus=<download>] [--rex=<download>]`: no window, runs `tools/nexus_build.py --prepare`,
     which prints `progress 0.4 Text` lines. Builds the games whose files were given, plus every game built before; Brawl
-    when there are none. A game already built by this version is skipped. Last file written: `runtime/prepared.txt`.
+    too when no mod was given. A game already built by this version is skipped. Last file written: `runtime/prepared.txt`.
   - `--play brawl|pplus|rex` with `RECOMPLAUNCHER=1`: no window of ours, waits, returns the game's exit code (2 = not set
     up). Windows ends the game when the launcher ends (job object); Linux sends it SIGTERM. Full screen in Big Picture.
 - `RECOMPLAUNCHER=1` turns our own update check off. Without it nothing changes.
