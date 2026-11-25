@@ -48,6 +48,9 @@
 #else
 #include <csignal>
 #include <fcntl.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -95,6 +98,10 @@ namespace
 #endif
 
     fs::path root;
+
+    // Started by RecompLauncher (docs/recomplauncher.md): it brings the updates and shows errors itself.
+    const bool managed = [] { const char* e = std::getenv("RECOMPLAUNCHER"); return e && std::strcmp(e, "1") == 0; }();
+    bool tieGame = false; // --play from RecompLauncher: the game ends with us
 
     fs::path ExePath(const Version& v) { return root / "runtime" / v.buildDir / kExeName; } // ships with us
     fs::path GameLib(const Version& v) { return root / "runtime" / v.buildDir / kGameLib; } // built by SET UP
@@ -172,6 +179,10 @@ namespace
             dup2(in, 0), close(in);
         if (lowPriority)
             setpriority(PRIO_PROCESS, 0, 10);
+#ifdef __linux__
+        if (tieGame)
+            prctl(PR_SET_PDEATHSIG, SIGTERM);
+#endif
         if (!cwd.empty() && chdir(cwd.c_str()) != 0)
             _exit(127);
         execvp(argv[0], argv.data());
@@ -855,7 +866,8 @@ namespace
             fs::rename(log, root / "logs" / (std::string(v.id) + ".prev.log"), ec);
         fs::path exe = ExePath(v);
         SetEnv("PM_WATCHDOG", "0"); // the runtime's default is a 15 s debug timer
-        SetEnv("PM_FULLSCREEN", settings.fullscreen ? "1" : nullptr);
+        const char* mode = managed ? std::getenv("RECOMPLAUNCHER_MODE") : nullptr;
+        SetEnv("PM_FULLSCREEN", settings.fullscreen || (mode && std::strcmp(mode, "bigpicture") == 0) ? "1" : nullptr);
         SetEnv("PM_NO_AUDIO", nullptr); // sound always on
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD); // release the GameCube adapter for the game (re-opened on exit)
 #ifdef _WIN32
@@ -876,6 +888,14 @@ namespace
             SDL_InitSubSystem(SDL_INIT_GAMEPAD);
             return false;
         }
+        if (tieGame)
+            if (HANDLE job = CreateJobObjectW(nullptr, nullptr)) // never closed: Windows ends the game when we end
+            {
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+                li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li));
+                AssignProcessToJobObject(job, pi.hProcess);
+            }
         CloseHandle(pi.hThread);
         gameProcess = pi.hProcess;
 #else
@@ -1099,8 +1119,68 @@ namespace
     const char* kStatusLabel[] = { "READY", "NOT SET UP", "SETTING UP" };
 }
 
+// --prepare [--wbfs=<image>] [--pplus=<download>] [--rex=<download>]: RecompLauncher's setup step, no window. Runs
+// tools/nexus_build.py on our own stdout ("progress 0.4 Text" lines) and returns its exit code.
+static int Prepare(int argc, char** argv)
+{
+    root = FindRoot();
+#ifdef _WIN32
+    const fs::path py = root / "python" / "python.exe"; // the install's embedded Python; dev box: PATH
+    std::wstring cmd = fs::exists(py) ? L"\"" + py.wstring() + L"\"" : L"python";
+    cmd += L" -I -u \"" + (root / "tools" / "nexus_build.py").wstring() + L"\"";
+    for (int i = 1; i < argc; i++)
+    {
+        std::wstring a = fs::u8path(argv[i]).wstring(); // argv is UTF-8 (res/utf8.manifest)
+        for (size_t n = a.size(); n && a[n - 1] == L'\\'; n--)
+            a += L'\\'; // a backslash before the closing quote is doubled
+        cmd += L" \"" + a + L"\"";
+    }
+    STARTUPINFOW si{ sizeof(si) };
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    for (HANDLE h : { si.hStdOutput, si.hStdError })
+        SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr,
+                        root.c_str(), &si, &pi))
+        return 1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    return int(code);
+#else
+    const std::string script = (root / "tools" / "nexus_build.py").string();
+    std::vector<char*> args = { (char*)"python3", (char*)"-I", (char*)"-u", (char*)script.c_str() };
+    args.insert(args.end(), argv + 1, argv + argc);
+    args.push_back(nullptr);
+    if (chdir(root.c_str()) == 0)
+        execvp(args[0], args.data());
+    std::puts("ERROR: python3 is not installed. Install it with your package manager, then set the game up again.");
+    return 1;
+#endif
+}
+
+// --play <id> from RecompLauncher: no window of ours. 2 = not set up, 1 = could not start, else the game's exit code.
+static int PlayManaged(int index)
+{
+    tieGame = true;
+    std::string err = Missing(kVersions[index]);
+    if (!err.empty())
+        return std::fprintf(stderr, "%s: %s\n", kVersions[index].name, err.c_str()), 2;
+    if (!Launch(index, err))
+        return std::fprintf(stderr, "%s\n", err.c_str()), 1;
+    int code = 0;
+    while (!GameExited(code))
+        SDL_Delay(100);
+    return code;
+}
+
 int main(int argc, char** argv)
 {
+    for (int i = 1; i < argc; i++)
+        if (std::strcmp(argv[i], "--prepare") == 0)
+            return Prepare(argc, argv);
     // --play <id>: start that version straight away (desktop shortcuts); the launcher shows
     // only if it fails or the game crashes.
     int playIndex = -1;
@@ -1114,7 +1194,8 @@ int main(int argc, char** argv)
     SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "1");
     SDL_SetHint("SDL_HIDAPI_LIBUSB_GAMECUBE", "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "1");
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
+    const bool playOnly = managed && playIndex >= 0;
+    if (!playOnly && !SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
         return 1;
     root = FindRoot();
     LoadSettings();
@@ -1134,8 +1215,10 @@ int main(int argc, char** argv)
                 out << v.id << ": " << (Missing(v).empty() ? "READY" : Missing(v)) << std::endl;
             return 0;
         }
+        if (playOnly)
+            return PlayManaged(playIndex);
         updater.current = appVersion;
-        if (appVersion != "dev")
+        if (appVersion != "dev" && !managed)
             updater.Check(); // quiet check at start; the Updates button turns green when one exists
     }
 
@@ -1478,8 +1561,10 @@ int main(int argc, char** argv)
             const bool avail = updater.state == upd::Updater::Available;
             if (avail)
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.55f, 0.30f, 1));
+            ImGui::BeginDisabled(managed); // RecompLauncher brings the updates
             if (ImGui::Button(avail ? "Update available!" : "Updates..."))
                 updatesOpen = true;
+            ImGui::EndDisabled();
             if (avail)
                 ImGui::PopStyleColor();
         }
@@ -1575,7 +1660,7 @@ int main(int argc, char** argv)
                 else if (btn == SDL_GAMEPAD_BUTTON_NORTH)
                     onlineOpen = true;
                 else if (btn == SDL_GAMEPAD_BUTTON_BACK)
-                    updatesOpen = true;
+                    updatesOpen = !managed;
             }
         padButtons.clear();
         ImGui::End();

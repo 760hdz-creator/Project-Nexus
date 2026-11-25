@@ -7,6 +7,9 @@ then runs the same pipeline as the dev box: wit extract -> prelink -> XenonRecom
 Usage (from anywhere; paths are relative to the install root):
   python -I tools/nexus_build.py --game brawl|pplus|rex [--wbfs <image>] [--mod <download>] [--jobs N]
     --mod: the mod's .zip/.rar/.7z download, its extracted folder, or any file inside that folder
+  python -I tools/nexus_build.py --prepare [--wbfs=<image>] [--pplus=<download>] [--rex=<download>]
+    the setup step of RecompLauncher (docs/recomplauncher.md): builds what is missing or from another version,
+    "progress 0.4 Text" lines
   python -I tools/nexus_build.py --check            (print what is present / missing, exit 0)
   python -I tools/nexus_build.py --make-manifest pplus|rex   (dev box: write records/<game>_files.sha1)
 
@@ -61,7 +64,19 @@ BLOCKED = ("Windows Security blocked {} (a false positive on a freshly built pro
            "Allow it in Windows Security > Virus & threat protection > Protection history, then press SET UP again.")
 
 
+# --prepare: "progress <0-1> <text>" lines for RecompLauncher instead of "## " and "%% ".
+# base/span = this game's part of the whole run.
+_prep = {"on": False, "base": 0.0, "span": 1.0, "pct": 0, "text": ""}
+
+
+def prep_line():
+    print(f"progress {_prep['base'] + _prep['span'] * _prep['pct'] / 100:.3f} {_prep['text']}", flush=True)
+
+
 def step(msg):
+    if _prep["on"]:
+        _prep["text"] = msg
+        return prep_line()
     print("## " + msg, flush=True)
 
 
@@ -103,8 +118,13 @@ _last_pct = [-1]
 def progress(pct):
     """Overall progress for the launcher's bar: lines '%% <0-100>'."""
     p = int(max(0, min(100, pct)))
+    if _prep["on"]:
+        p = max(p, _last_pct[0])  # wit counts to 100% more than once
     if p != _last_pct[0]:
         _last_pct[0] = p
+        if _prep["on"]:
+            _prep["pct"] = p
+            return prep_line()
         print(f"%% {p}", flush=True)
 
 
@@ -401,8 +421,10 @@ def build(game, wbfs, mod, jobs):
     logs = ROOT / "logs" / "build"
     logs.mkdir(parents=True, exist_ok=True)
     step(f"Building {g['name']}")
-    if not (ROOT / "runtime" / g["build"] / GAME_EXE).exists() or not RECOMP_EXE.exists():
-        fail("Project Nexus is incomplete (projectm or XenonRecomp is missing; antivirus?). Install it again.")
+    for exe in (ROOT / "runtime" / g["build"] / GAME_EXE, RECOMP_EXE):
+        if not exe.exists():
+            fail(f"{exe.name} is missing." + (" If Windows Security removed it, it is listed in Virus & threat protection > "
+                 "Protection history." if IS_WIN else "") + " Install Project Nexus again.")
     # Tools first: a missing tool fails in seconds, not after the 1-3 min disc extract.
     step("Checking the compiler")
     try:
@@ -484,6 +506,39 @@ def remove_old_build(out):
             p.unlink(missing_ok=True)
 
 
+def built(game):
+    """This game's build is complete and from this version."""
+    out = ROOT / "runtime" / GAMES[game]["build"]
+    v = out / "nexus_version.txt"
+    return (v.exists() and v.read_text().strip() == app_version() and (out / game_lib.LIB).exists()
+            and (ROOT / "assets" / f"{game}.elf").exists())
+
+
+PREPARED = ROOT / "runtime" / "prepared.txt"  # recomplauncher.json: prepare.done
+
+
+def prepare(wbfs, mods):
+    """RecompLauncher's setup step: every game whose files were given or that was built before; else Brawl."""
+    _prep["on"] = True
+    # RecompLauncher writes new keys in the file's own style; our readers need "key=value" without spaces.
+    for name, text in (("settings.ini", "master=100\nmusic=100\nsfx=100\nnet_mode=smooth\nnet_delay=auto\ngfx_backend=auto\n"
+                        "gfx_msaa=1\ngfx_aniso=16\ngfx_vsync=0\nwindow_size=1280x720\n"),
+                       ("launcher.ini", "version=brawl\nfullscreen=0\n")):
+        if not (ROOT / name).exists():
+            (ROOT / name).write_text(text, newline="\n")
+    before = [g for g in GAMES if (ROOT / "runtime" / GAMES[g]["build"] / "nexus_version.txt").exists()]
+    want = [g for g in GAMES if mods.get(g) or g in before] or ["brawl"]
+    todo = [g for g in want if not built(g)]
+    if todo:
+        PREPARED.unlink(missing_ok=True)
+    for i, g in enumerate(todo):
+        _prep.update(base=i / len(todo), span=1 / len(todo), pct=0)
+        _last_pct[0] = -1
+        build(g, wbfs, mods.get(g), 0)
+    PREPARED.write_text(app_version() + "\n", newline="\n")
+    print("progress 1 " + ("Ready to play" if todo else "Already built"), flush=True)
+
+
 def app_version():
     v = ROOT / "VERSION"
     return v.read_text().strip() if v.exists() else "dev"
@@ -509,13 +564,15 @@ def main():
     a = sys.argv[1:]
 
     def opt(name):
-        return a[a.index(name) + 1] if name in a else None
+        joined = next((x[len(name) + 1:] for x in a if x.startswith(name + "=")), None)
+        return joined or (a[a.index(name) + 1] if name in a else None)
     if "--check" in a:
         return check()
     if "--make-manifest" in a:
         return make_manifest(opt("--make-manifest"))
     game = opt("--game")
-    if game not in GAMES:
+    prep = "--prepare" in a
+    if not prep and game not in GAMES:
         fail("usage: nexus_build.py --game brawl|pplus|rex [--wbfs <image>] [--mod <folder>] [--jobs N]")
     # One build per install at a time: two builds share generated_* and the build dirs (a launcher UPDATE GAME
     # next to a running build failed renaming generated_rex). The OS drops the lock when this process exits.
@@ -532,6 +589,8 @@ def main():
     except OSError:
         fail("Another game build is already running in this folder. Wait for it to finish, then press the button again.")
     try:
+        if prep:
+            return prepare(opt("--wbfs"), {g: opt("--" + g) for g in ("pplus", "rex")})
         build(game, opt("--wbfs"), opt("--mod"), int(opt("--jobs") or 0))
     except OSError as e:
         fail_os(e)
