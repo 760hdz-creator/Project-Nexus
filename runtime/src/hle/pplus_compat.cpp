@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <string>
 #include "../mod_paths.h"
 
 HLE_DECLARE_ORIG(alloc__13gfHeapManagerFQ25Heaps8HeapTypeUll);
@@ -221,6 +222,28 @@ HOOK(80761600)
         return;
     }
     orig_sub_80761600(ctx, base);
+}
+
+// Classic intro (sora_menu_intro fn_13_134C): fighter kind r7 -> the file "/menu/intro/enter/chr%04d.brres" (r4)
+// and its animation names (r5, r6). REX 0.5 Hotfix 1 has no file for ids 74, 89, 97, 106, 138: such a random
+// opponent left the resource null and fn_800B2830 wrote to it (guest 0xD0). Hardware would fault too. Those show
+// Mario's card (kind 0, on the disc); the name and the match are not affected.
+ORIG(826C434C);
+HOOK(826C434C)
+{
+    const uint32_t r3 = ctx.r3.u32, r4 = ctx.r4.u32, r5 = ctx.r5.u32, r6 = ctx.r6.u32, r8 = ctx.r8.u32;
+    orig_sub_826C434C(ctx, base);
+    const std::string path = reinterpret_cast<const char*>(mem::Host(r4));
+    if (path.rfind("/menu/intro/enter/", 0) != 0)
+        return;
+    std::error_code ec;
+    const std::filesystem::path rel(path.substr(1));
+    if (std::filesystem::exists(modpaths::ResolveCase(modpaths::Pf(), rel), ec) ||
+        std::filesystem::exists(g_root / "Disc" / "DATA" / "files" / rel, ec))
+        return;
+    std::printf("[intro] %s is not in the mod: showing the card of fighter 0\n", path.c_str());
+    ctx.r3.u64 = r3, ctx.r4.u64 = r4, ctx.r5.u64 = r5, ctx.r6.u64 = r6, ctx.r7.u64 = 0, ctx.r8.u64 = r8;
+    orig_sub_826C434C(ctx, base);
 }
 #endif
 // ResFile dictionary entry count (fn_8018F394: data = *this, dictionary at data+0x28) on a ResFile whose
