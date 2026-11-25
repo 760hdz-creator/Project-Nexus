@@ -1,0 +1,482 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Project Nexus",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your copy of Super Smash Bros. Brawl for the Wii, USA Rev 2 (RSBE01): its disc image (.wbfs or .iso).",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "wbfs",
+            "iso"
+          ]
+        }
+      ],
+      "check": {
+        "ids": [
+          "RSBE01"
+        ]
+      }
+    },
+    {
+      "id": "pplus",
+      "role": "dlc",
+      "optional": true,
+      "label": "Your Project+ v3.2.1 (Wii) download: the .zip, .rar or .7z, or its extracted folder.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "zip",
+            "rar",
+            "7z"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ]
+    },
+    {
+      "id": "rex",
+      "role": "dlc",
+      "optional": true,
+      "label": "Your Super Smash REX 0½ Hotfix 1 (Wii) download: the .zip, .rar or .7z, or its extracted folder.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "zip",
+            "rar",
+            "7z"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "runtime/build/launcher.exe",
+      "ProjectNexus.sh"
+    ]
+  },
+  "games": [
+    {
+      "id": "brawl",
+      "name": "Super Smash Bros. Brawl",
+      "args": [
+        "--play",
+        "brawl"
+      ]
+    },
+    {
+      "id": "pplus",
+      "name": "Project+ v3.2.1",
+      "args": [
+        "--play",
+        "pplus"
+      ],
+      "inputs": [
+        "pplus"
+      ]
+    },
+    {
+      "id": "rex",
+      "name": "Super Smash REX 0½",
+      "args": [
+        "--play",
+        "rex"
+      ],
+      "inputs": [
+        "rex"
+      ]
+    }
+  ],
+  "prepare": {
+    "program": [
+      "runtime/build/launcher.exe",
+      "ProjectNexus.sh"
+    ],
+    "args": [
+      "--prepare",
+      "--wbfs={input:game}",
+      "--pplus={input:pplus}",
+      "--rex={input:rex}"
+    ],
+    "label": "Builds the game from your disc (the first time it downloads the llvm-mingw compiler, 80 to 190 MB)",
+    "done": [
+      "{install}/runtime/prepared.txt",
+      "{install}/Disc/DATA/sys/main.dol"
+    ],
+    "keeps_copy": true
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{install}/settings.ini"
+        }
+      ]
+    },
+    {
+      "id": "launcher",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{install}/launcher.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "window",
+      "in": "launcher",
+      "label": "Window",
+      "group": "Display",
+      "help": "Fullscreen is borderless and uses your screen's own resolution.",
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "fullscreen": "0"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "fullscreen": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "fullscreen": "0"
+      }
+    },
+    {
+      "id": "window_size",
+      "label": "Window size",
+      "group": "Display",
+      "help": "The size of the game's window. The game draws at the window's resolution.",
+      "choices": [
+        {
+          "label": "1280 x 720",
+          "set": {
+            "window_size": "1280x720"
+          }
+        },
+        {
+          "label": "1600 x 900",
+          "set": {
+            "window_size": "1600x900"
+          }
+        },
+        {
+          "label": "1920 x 1080",
+          "set": {
+            "window_size": "1920x1080"
+          }
+        },
+        {
+          "label": "2560 x 1440",
+          "set": {
+            "window_size": "2560x1440"
+          }
+        },
+        {
+          "label": "3840 x 2160",
+          "set": {
+            "window_size": "3840x2160"
+          }
+        }
+      ],
+      "defaults": {
+        "window_size": "1280x720"
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "group": "Display",
+      "help": "Waits for your screen's refresh, so the picture doesn't tear.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "gfx_vsync": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "gfx_vsync": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "gfx_vsync": "0"
+      }
+    },
+    {
+      "id": "msaa",
+      "label": "Anti-aliasing",
+      "group": "Graphics",
+      "help": "Smooths jagged edges.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "gfx_msaa": "1"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "gfx_msaa": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "gfx_msaa": "1"
+      }
+    },
+    {
+      "id": "aniso",
+      "label": "Texture filtering",
+      "group": "Graphics",
+      "help": "Keeps floors sharp at shallow angles.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "gfx_aniso": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "gfx_aniso": "2"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "gfx_aniso": "4"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "gfx_aniso": "8"
+          }
+        },
+        {
+          "label": "16x",
+          "set": {
+            "gfx_aniso": "16"
+          }
+        }
+      ],
+      "defaults": {
+        "gfx_aniso": "16"
+      }
+    },
+    {
+      "id": "master",
+      "label": "Volume",
+      "group": "Sound",
+      "help": "Everything.",
+      "slider": {
+        "key": "master",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%g"
+      },
+      "defaults": {
+        "master": "100"
+      }
+    },
+    {
+      "id": "music",
+      "label": "Music",
+      "group": "Sound",
+      "help": "The music's volume.",
+      "slider": {
+        "key": "music",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%g"
+      },
+      "defaults": {
+        "music": "100"
+      }
+    },
+    {
+      "id": "sfx",
+      "label": "Effects",
+      "group": "Sound",
+      "help": "Everything but the music.",
+      "slider": {
+        "key": "sfx",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%g"
+      },
+      "defaults": {
+        "sfx": "100"
+      }
+    },
+    {
+      "id": "net_mode",
+      "label": "Online mode",
+      "group": "Online",
+      "help": "The host's choice is used by both players.",
+      "choices": [
+        {
+          "label": "Smooth",
+          "set": {
+            "net_mode": "smooth"
+          }
+        },
+        {
+          "label": "Rollback",
+          "set": {
+            "net_mode": "rollback"
+          }
+        },
+        {
+          "label": "Lockstep",
+          "set": {
+            "net_mode": "lockstep"
+          }
+        }
+      ],
+      "defaults": {
+        "net_mode": "smooth"
+      }
+    },
+    {
+      "id": "net_delay",
+      "label": "Input delay",
+      "group": "Online",
+      "help": "Frames. Automatic follows the ping; the host's choice is used by both players.",
+      "choices": [
+        {
+          "label": "Automatic",
+          "set": {
+            "net_delay": "auto"
+          }
+        },
+        {
+          "label": "1",
+          "set": {
+            "net_delay": "1"
+          }
+        },
+        {
+          "label": "2",
+          "set": {
+            "net_delay": "2"
+          }
+        },
+        {
+          "label": "3",
+          "set": {
+            "net_delay": "3"
+          }
+        },
+        {
+          "label": "4",
+          "set": {
+            "net_delay": "4"
+          }
+        },
+        {
+          "label": "5",
+          "set": {
+            "net_delay": "5"
+          }
+        },
+        {
+          "label": "6",
+          "set": {
+            "net_delay": "6"
+          }
+        },
+        {
+          "label": "7",
+          "set": {
+            "net_delay": "7"
+          }
+        },
+        {
+          "label": "8",
+          "set": {
+            "net_delay": "8"
+          }
+        }
+      ],
+      "defaults": {
+        "net_delay": "auto"
+      }
+    }
+  ],
+  "folders": {
+    "game": [
+      {
+        "path": "{install}/Disc"
+      }
+    ],
+    "saves": [
+      {
+        "path": "{install}/nand"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}/logs"
+      }
+    ]
+  },
+  "saves": [
+    "{install}/nand",
+    "{install}/settings.ini"
+  ],
+  "actions": [
+    {
+      "id": "saves",
+      "label": "Saves",
+      "help": "Your save data, shared by the three games.",
+      "open": "saves"
+    },
+    {
+      "id": "logs",
+      "label": "Logs",
+      "help": "The game's logs, for bug reports.",
+      "open": "logs"
+    }
+  ],
+  "exit_codes": {
+    "2": "This game isn't set up yet, or was set up for another version. Press Set Up Again on the game's page; Project+ and REX also need their download."
+  },
+  "system": {
+    "windows": {
+      "version": "10"
+    },
+    "linux": {
+      "glibc": "2.38"
+    }
+  }
+}

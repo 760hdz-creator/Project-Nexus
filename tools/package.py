@@ -2,10 +2,11 @@
 third-party bits. Nothing from the disc, the mods, or anything built from them may land here.
 
 Usage: python -I tools/package.py [--out dist/ProjectNexus]
+Also dist/ProjectNexus-<ver>-Windows-x64.zip: the same tree, for RecompLauncher (docs/recomplauncher.md).
 Then: iscc installer/nexus.iss  (Inno Setup 6) -> dist/ProjectNexus-Setup-<ver>.exe
 
 Linux: python -I tools/package.py --linux  (from Windows or WSL, after sh tools/build_linux.sh and the launcher
-+ recompiler builds in runtime/build_linux, recomp/build_linux) -> dist/ProjectNexus-Linux-<ver>.tar.gz.
++ recompiler builds in runtime/build_linux, recomp/build_linux) -> dist/ProjectNexus-Linux-x64-<ver>.tar.gz.
 wit, 7-Zip and the prebuilt runtimes inside; the player needs python3 only.
 """
 import fnmatch
@@ -154,7 +155,7 @@ def package_linux(out):
     check_forbidden(out)
     # tar.gz with Unix modes (works from Windows too): executables 755, the rest 644; top folder ProjectNexus/.
     ver = (ROOT / "VERSION").read_text().strip() if (ROOT / "VERSION").exists() else "dev"
-    tgz = out.parent / f"ProjectNexus-Linux-{ver}.tar.gz"
+    tgz = out.parent / f"ProjectNexus-Linux-x64-{ver}.tar.gz"  # the launchers look for the ProjectNexus-Linux prefix
     exe = {*PREBUILT_LINUX, "ProjectNexus.sh", WIT_LINUX + "/bin/wit", SEVENZIP_LINUX + "/7zz"}
 
     def mode(ti):
@@ -220,6 +221,13 @@ def main():
     # Safety net.
     check_forbidden(out)
     check_dlls(out)
+    ver = (ROOT / "VERSION").read_text().strip()
+    zname = out.parent / f"ProjectNexus-{ver}-Windows-x64.zip"
+    with zipfile.ZipFile(zname, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for p in sorted(out.rglob("*")):
+            if p.is_file():
+                z.write(p, p.relative_to(out).as_posix())
+    print(f"-> {zname} ({zname.stat().st_size / 2**20:.0f} MB)")
     size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     print(f"staged {n} tracked files + third party -> {out} ({size / 2**20:.0f} MB)")
 
