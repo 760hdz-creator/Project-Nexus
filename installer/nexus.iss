@@ -84,6 +84,7 @@ Type: filesandordirs; Name: "{app}\runtime"
 Type: filesandordirs; Name: "{app}\recomp"
 Type: filesandordirs; Name: "{app}\logs"
 Type: filesandordirs; Name: "{app}\toolchain"
+Type: filesandordirs; Name: "{app}\tools\__pycache__"
 Type: filesandordirs; Name: "{app}\Project+.v3.2.1.Wii"
 Type: filesandordirs; Name: "{app}\REX Release 0* Hotfix 1 - Wii"
 
