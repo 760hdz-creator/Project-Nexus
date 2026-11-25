@@ -56,6 +56,7 @@ const uint8_t* PageData(uint32_t guest);
 void MaskedPage(uint32_t guest, uint8_t* out);
 bool PatchPad(uint32_t frame, int port, const uint8_t* pad);
 uint64_t SetHash();
+void SettleIo(PPCContext& ctx);
 }
 
 namespace sched { void DelayRetrace(int us); }
@@ -494,6 +495,7 @@ bool Begin(PPCContext& ctx)
 {
     if (!Link())
         return false;
+    rollback::SettleIo(ctx);
     std::vector<std::pair<uint32_t, uint64_t>> mine;
     rollback::PageHashes(mine, true);
     net::Message m;

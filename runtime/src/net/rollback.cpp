@@ -515,6 +515,38 @@ void HashDump(const PPCContext& ctx)
 // frame f+1 the AX frames of frame f run (audio::TicksForFrame), each followed by a yield so the woken nw4r sound
 // thread (prio 4, above the main thread's 16) runs until it blocks again. Live and re-simulated frames do the
 // same at the same point, so sound state is a function of the frame; re-simulated frames are muted.
+// Session start, both sides, before the start sync: finish the disc reads in flight, so nw4r's TaskThread (the music
+// stream reader) rests at its message queue. Its OSThread and stack are not in the set, its locks (8049ED58,
+// 804DD080) and queue (804DD0A4) are: a host state taken mid-read left the joiner with locks held by an idle thread
+// that nothing wakes, its music stream stuck, and every checkpoint different (about 1 session in 10, 2026-11-24).
+// PM_NET_TEST_MIDREAD=host|join: that side runs AX frames until a read is in flight first (repro); PM_NET_NOSETTLE=1: skip the fix.
+void SettleIo(PPCContext& ctx)
+{
+    auto yield = [&] {
+        PPCContext c = ctx;
+        GUEST(OSYieldThread)(c, mem::base);
+    };
+    const char *test = std::getenv("PM_NET_TEST_MIDREAD"), *side = std::getenv("PM_NET");
+    if (test && side && !std::strcmp(test, side))
+    {
+        int n = 0;
+        for (; n < 4000 && !sched::IoPending(); ++n)
+        {
+            sched::RunInterrupt([] { audio::RunFrame(); });
+            yield();
+        }
+        std::printf("[net] test: read in flight %d after %d AX frames\n", int(sched::IoPending()), n);
+    }
+    const bool pending = sched::IoPending();
+    const uint32_t owner = mem::Read32(0x8049ED60u);
+    int n = 0;
+    if (!std::getenv("PM_NET_NOSETTLE"))
+        for (; n < 256 && sched::RunDeferred(); ++n)
+            yield();
+    std::printf("[net] start: read in flight %d, stream lock %08X; settled in %d steps, read in flight %d, stream lock %08X\n",
+        int(pending), owner, n, int(sched::IoPending()), mem::Read32(0x8049ED60u));
+}
+
 void RunSoundFrame(PPCContext& ctx, uint32_t frame, bool resim, bool drainIo)
 {
     static const bool noAx = std::getenv("PM_NO_AX") != nullptr;
