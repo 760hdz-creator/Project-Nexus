@@ -41,7 +41,8 @@ downloads below). The launcher builds each game on your own PC from your own fil
 >   Project Nexus folder from Microsoft Defender scans"**. It only excludes `%LOCALAPPDATA%\Project Nexus`, not
 >   your whole PC. Then run SET UP again.
 > - Only download from the official [Forge](https://git.8gramlabs.com/8gramlabs/Project-Nexus/releases),
->   [GitLab](https://gitlab.com/octagram-labs-group/Project-Nexus/-/releases) or [GitHub](https://github.com/760hdz-creator/Project-Nexus/releases) release pages. All the source code
+>   [GitLab](https://gitlab.com/octagram-labs-group/Project-Nexus/-/releases) or [GitHub](https://github.com/760hdz-creator/Project-Nexus/releases) release pages,
+>   or from recomp launcher sites like [RecompLauncher](https://recomplauncher.com/game/project-nexus) or [Quiver](https://github.com/tgeorgiadis/quiver). All the source code
 >   is here, so you can check exactly what it does.
 >
 > Do not turn off your antivirus completely; the folder exclusion is enough.
