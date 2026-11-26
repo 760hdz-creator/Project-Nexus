@@ -15,6 +15,10 @@
 ![renderer](https://img.shields.io/badge/renderer-D3D12%20%7C%20Vulkan%20%7C%20D3D11%20%7C%20OpenGL-informational)
 [![license](https://img.shields.io/badge/license-GPL--3.0-green)](LICENSE)
 
+This project is free, and it stays free. I work on it in my free time. If you'd like to support that, you can leave a tip on Ko-fi. Donations are completely optional and don't unlock anything.
+
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/8gram_labs)
+
 </div>
 
 A native static recompilation of **Super Smash Bros. Brawl** (Wii, USA `RSBE01` Rev 2), with the
@@ -309,13 +313,6 @@ Requirements: VS 2022 Build Tools, LLVM (clang-cl), CMake, Ninja, Python 3.
 7. Linux (Ubuntu 24.04 or WSL2): `sh tools/build_linux.sh deps` once, then `sh tools/build_linux.sh vanilla|pplus|rex`
    (reuses `generated*/` from the Windows recompiler run); regression with `PM_REGRESS_LINUX=1 sh tools/regress.sh`;
    tarball with `python -I tools/package.py --linux`.
-
-## Support
-
-This project is free, and it stays free. I work on it in my free time. If you'd like to support that, you can leave a
-tip on Ko-fi. Donations are completely optional and don't unlock anything.
-
-<a href="https://ko-fi.com/8gram_labs"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support me on Ko-fi"></a>
 
 ## Legal
 
