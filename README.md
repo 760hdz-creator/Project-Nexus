@@ -310,6 +310,13 @@ Requirements: VS 2022 Build Tools, LLVM (clang-cl), CMake, Ninja, Python 3.
    (reuses `generated*/` from the Windows recompiler run); regression with `PM_REGRESS_LINUX=1 sh tools/regress.sh`;
    tarball with `python -I tools/package.py --linux`.
 
+## Support
+
+This project is free, and it stays free. I work on it in my free time. If you'd like to support that, you can leave a
+tip on Ko-fi. Donations are completely optional and don't unlock anything.
+
+<a href="https://ko-fi.com/8gram_labs"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support me on Ko-fi"></a>
+
 ## Legal
 
 - **Not affiliated with Nintendo.** This is a fan-made, non-commercial preservation and research
