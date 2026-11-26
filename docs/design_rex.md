@@ -125,6 +125,20 @@ REX patches code at run time in three ways; static recompile handles each:
   model construct (fn_801B0B40) returned null in itManager::createItemInstance -> soModelModuleImpl
   constructInstance -> fn_27_88E4 writes null+0x11C. Which item unknown; `PM_SCNMDL_LOG=1` logs the next
   one (allocator, ResMdl, caller).
+- FIXED 2026-11-26 (fallback, forge #15): every match with Wario (any port, any costume) crashed at gameframe 92,
+  guest write 0x11C in fn_27_88E4 (807132F8), right after "fighter instance create WARIOMAN". It is the Wario
+  bike article's model: the resource module's model getter 8077A40C (called from 8071336C) asks archive 8
+  (the article id accessor's default model and motion ids, vtable +48/+60, are both 8). Under REX nothing is
+  ever loaded into archive 8, so ResFile, ResMdl and ScnMdl are null. Project+ gets archive 3 there = Wario's
+  FitWarioMotionEtc.pac, whose first sub-archive (identical in REX; REX's MotionEtc is archive 5) holds the
+  ItmWarioBike model. Not the cause (checked): the one-byte FitWarioMan.pac difference (0xAB9 6 vs 2), the
+  ft_wario costume 6-11 branch REX patches off (cmplwi 6 -> 255 at .text+0x1994; its setters take pointers
+  into FitWarioMan.pac, not archive ids), the kind-6 gate C2 8084D104 (same in P+), file paths (FitWarioMan<NN>
+  is never requested; the C2 at 8082AFB0 skips the costume of a slot's second kind, and forcing it fails:
+  FitWarioMan00.pac does not fit the heap). Where REX's archive 8 was meant to come from is not known.
+  hle/pplus_compat.cpp HOOK(8077A40C): only at lr 8071336C and only when the default archive gives null, the
+  loaded archive whose model file is a "WarioBike" brres is used. PM_ANMCHR_LOG prints "[anmchr] bike model".
+  Debug added: PM_SD_LOG=2 (guest call chain per SD open; async thread, so it shows the I/O thread).
 - OPEN (Aurora/Dawn, only with 4-8 instances sharing the GPU, ~2 in 170 runs): the render worker blocks inside
   Dawn's D3D12 CreateBindGroup (aurora::webgpu::resample, encode_op); the main thread then waits in
   begin_frame -> acquire_frame_slot for good. No device loss (the callback would FATAL). Prebuilt

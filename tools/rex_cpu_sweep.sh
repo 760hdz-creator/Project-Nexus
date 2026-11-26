@@ -4,6 +4,7 @@
 # show when a CPU uses items or its Final Smash. Guards in hle/pplus_compat.cpp log with PM_ANMCHR_LOG.
 # Usage: sh tools/rex_cpu_sweep.sh [slot...]   (default: every BrawlEx SlotConfig id >= 64)
 # Env: PM_SWEEP_JOBS (parallel instances, default 4), PM_SWEEP_SECS (per run, default 230).
+# No game window by default (PM_NO_GPU=1; set PM_NO_GPU= for a window, placed on the second monitor).
 # Output: regress_out/sweep/<slot>.log and a summary line per slot (rc 4 = ran to the watchdog).
 cd "$(dirname "$0")/.." || exit 1
 OUT=regress_out/sweep
@@ -21,7 +22,7 @@ export SCRIPT="$(cat tools/regress/rex_vs.script)"
 export SECS="${PM_SWEEP_SECS:-230}"
 echo $SLOTS | tr ' ' '\n' | xargs -P "${PM_SWEEP_JOBS:-4}" -I{} sh -c '
     log="$OUT/{}.log"
-    env PM_WATCHDOG="$SECS" PM_NO_AUDIO=1 PM_ANMCHR_LOG=1 PM_FORCE_SLOT=1={},3={} PM_INPUT_SCRIPT="$SCRIPT" \
+    env PM_NO_GPU="${PM_NO_GPU-1}" PM_MENU_LOCK=1 PM_DISPLAY="${PM_DISPLAY:-secondary}" PM_WATCHDOG="$SECS" PM_NO_AUDIO=1 PM_ANMCHR_LOG=1 PM_FORCE_SLOT=1={},3={} PM_INPUT_SCRIPT="$SCRIPT" \
         runtime/build_rex/projectm.exe > "$log" 2>&1
     rc=$?
     scene=$(grep -a -o "scene scMelee #[0-9]" "$log" | tail -1)

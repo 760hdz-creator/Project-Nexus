@@ -17,7 +17,9 @@
 #include "hooks.h"
 #include "brawl_symbols.h"
 #include "../memory.h"
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -245,10 +247,58 @@ HOOK(826C434C)
     ctx.r3.u64 = r3, ctx.r4.u64 = r4, ctx.r5.u64 = r5, ctx.r6.u64 = r6, ctx.r7.u64 = 0, ctx.r8.u64 = r8;
     orig_sub_826C434C(ctx, base);
 }
+
+// Wario's bike model (forge issue #15: a match with Wario crashed at gameframe 92, guest write 0x11C in sora_melee
+// 807132F8 = fn_27_88E4, the model module construct right after "fighter instance create WARIOMAN"). That construct
+// is the bike article's: it asks the resource module's model getter (8077A40C: r4 file index, r5 archive id, 0xFFFF
+// = the default of the module's id accessor) and gets archive 8 (the accessor's model and motion ids are both 8).
+// No file is ever loaded into archive 8 under REX, so the ResFile, the ResMdl and the ScnMdl come back null and the
+// next store faults (hardware too). In Project+ the same lookup lands in Wario's FitWarioMotionEtc.pac archive
+// (id 3 there), whose first sub-archive holds the bike model (ItmWarioBike_*; that sub-archive is byte-identical
+// in REX, where FitWarioMotionEtc.pac is archive 5). Only for fn_27_88E4's call (lr 8071336C, which cannot take
+// a null) and only when the default archive gives nothing: the loaded archive whose model file `index` is a
+// "WarioBike" brres is used instead. Anything else stays as it was (and still faults, so it shows in logs).
+namespace
+{
+    bool BrresHas(uint32_t data, const char* name)
+    {
+        if (data < 0x80000000u || data >= 0x94000000u || mem::Read32(data) != 0x62726573u) // "bres"
+            return false;
+        const uint32_t size = mem::Read32(data + 8);
+        if (size < 0x10 || size > 0x01000000u)
+            return false;
+        const uint8_t* p = mem::Host(data);
+        const size_t n = std::strlen(name);
+        return std::search(p, p + size, name, name + n) != p + size;
+    }
+}
+ORIG(8077A40C);
+HOOK(8077A40C)
+{
+    const uint32_t index = ctx.r4.u32, id = ctx.r5.u32;
+    const PPCContext in = ctx;
+    orig_sub_8077A40C(ctx, base);
+    if (ctx.r3.u32 != 0 || id != 0xFFFFu || uint32_t(in.lr) != 0x8071336Cu)
+        return;
+    for (uint32_t alt = 0; alt < 64; alt++)
+    {
+        ctx = in;
+        ctx.r5.u64 = alt;
+        orig_sub_8077A40C(ctx, base);
+        if (ctx.r3.u32 && BrresHas(ctx.r3.u32, "WarioBike"))
+        {
+            if (CompatLog())
+                std::printf("[anmchr] bike model: default archive empty, archive %u file %u -> %08X\n", alt, index, ctx.r3.u32);
+            return;
+        }
+    }
+    ctx = in;
+    orig_sub_8077A40C(ctx, base);
+}
 #endif
 // ResFile dictionary entry count (fn_8018F394: data = *this, dictionary at data+0x28) on a ResFile whose
-// data is null: 0 entries instead of a null read. REX Wario's Wario-Man instance (sora_melee 807132F8, lr
-// 80713470) crashed a friend's match at gameframe 92 on Wily Castle (0.1.5 log, 2026-11-13).
+// data is null: 0 entries instead of a null read. REX Wario's bike article (sora_melee 807132F8, lr
+// 80713470) crashed a friend's match at gameframe 92 on Wily Castle (0.1.5 log, 2026-11-13; see 8077A40C).
 HLE_DECLARE_ORIG(fn_8018F394);
 HLE(fn_8018F394)
 {

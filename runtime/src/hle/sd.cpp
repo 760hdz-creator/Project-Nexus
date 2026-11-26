@@ -71,6 +71,20 @@ HLE(FAFopen)
 #endif
     if (logSd)
         std::printf("[sd] open %s (%s) -> %s\n", p.string().c_str(), mode.c_str(), f ? "ok" : "missing");
+    // PM_SD_LOG=2: guest call chain of each open (lr, then saved lr of each stack frame).
+    static const bool chain = logSd && std::atoi(std::getenv("PM_SD_LOG")) >= 2;
+    if (chain)
+    {
+        std::printf("[sd]   from %08X", uint32_t(ctx.lr));
+        for (uint32_t fr = ctx.r1.u32, i = 0; i < 14 && fr >= 0x80000000u && fr < 0x81800000u; i++)
+        {
+            fr = PPC_LOAD_U32(fr);
+            if (fr < 0x80000000u || fr >= 0x81800000u)
+                break;
+            std::printf(" %08X", PPC_LOAD_U32(fr + 4));
+        }
+        std::printf("\n");
+    }
     if (!f)
     {
         ctx.r3.u64 = 0;
