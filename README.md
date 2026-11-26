@@ -96,8 +96,8 @@ built on your PC the same way. The file pickers in SET UP use your desktop's por
    same on every distro, including SteamOS (Steam Deck, Steam Machine) and image-based systems (Bazzite, Fedora Atomic):
    no `pacman`, no Distrobox, and system updates do not remove anything. (Not yet tested on a real Steam Machine,
    Deck or Bazzite PC with this version.)
-2. Download `ProjectNexus-Linux-<version>.tar.gz` from the release page and unpack it where you want it:
-   `tar xzf ProjectNexus-Linux-<version>.tar.gz`
+2. Download `ProjectNexus-Linux-x64-<version>.tar.gz` from the release page and unpack it where you want it:
+   `tar xzf ProjectNexus-Linux-x64-<version>.tar.gz`
 3. Start `ProjectNexus/ProjectNexus.sh`, then SET UP and PLAY as on Windows.
 
 Updates: the launcher tells you when a new version is out and opens the download page; unpack the new
