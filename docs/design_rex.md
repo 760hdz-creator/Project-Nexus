@@ -139,6 +139,14 @@ REX patches code at run time in three ways; static recompile handles each:
   hle/pplus_compat.cpp HOOK(8077A40C): only at lr 8071336C and only when the default archive gives null, the
   loaded archive whose model file is a "WarioBike" brres is used. PM_ANMCHR_LOG prints "[anmchr] bike model".
   Debug added: PM_SD_LOG=2 (guest call chain per SD open; async thread, so it shows the I/O thread).
+- 2026-11-26 FIXED (0.1.20, RecompLauncher report): black screen at the end of Classic/All-Star with a REX fighter that
+  has no ending movie (Sol, 0xC7). REX CustomEnding.asm (C2 806C14E8, sora_scene) checks pf/movie/End_<name>.thp; when
+  it is missing for an added fighter it stores `b 0x18` into 806C1524 (the scene's "movie done?" check) so the
+  ending moves on, and stores the old word back on the next entry. The recomp kept the old check: no movie was
+  opened, it never ended, nothing was drawn. tools/prelink.py now turns constant stores into code from C2 blocks
+  (lis/ori constants, stw to an exec address) into toggles (REX: this one; P+: none). Debug (REX build):
+  PM_SCENE_JUMP=<from>[#n]:<to> (setNextScene), PM_SCENE_JUMP_ARG=<n> (scene argument; scEnding reads the fighter id
+  from its low half). Regress rex_ending_ex: CSS -> scEnding as 0xC7 -> A -> next scene.
 - OPEN (Aurora/Dawn, only with 4-8 instances sharing the GPU, ~2 in 170 runs): the render worker blocks inside
   Dawn's D3D12 CreateBindGroup (aurora::webgpu::resample, encode_op); the main thread then waits in
   begin_frame -> acquire_frame_slot for good. No device loss (the callback would FATAL). Prebuilt

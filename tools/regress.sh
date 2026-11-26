@@ -18,6 +18,8 @@
 #   rex_events      REX: Solo -> Events -> event 1 -> match to its end -> back to event select
 #   rex_stadium     REX: Solo -> Stadium -> Target Smash -> CSS (Ness) -> stage
 #   rex_ex_p1       REX: VS with an EX fighter as P1 (Mega Man, CSS row 6) vs CPU forced to Banjo (145) -> match #2
+#   rex_ending_ex   REX: Classic CSS -> jump to scEnding as Sol (0xC7, no ending movie: REX CustomEnding stores
+#                   `b 0x18` into the scene's movie check) -> A leaves the ending (old build: black, stuck)
 cd "$(dirname "$0")/.." || exit 1
 OUT="${PM_REGRESS_OUT:-regress_out}"
 mkdir -p "$OUT"
@@ -64,7 +66,7 @@ run() # name build seconds expected [env...]
     fail=1
 }
 
-CASES="${*:-vanilla_match pplus_vs pplus_training pplus_sse rex_vs rex_training rex_classic rex_sse rex_allstar rex_events rex_stadium rex_ex_p1}"
+CASES="${*:-vanilla_match pplus_vs pplus_training pplus_sse rex_vs rex_training rex_classic rex_sse rex_allstar rex_events rex_stadium rex_ex_p1 rex_ending_ex}"
 run vanilla_match build 70 "scMelee" PM_AUTOPRESS=1
 run pplus_vs build_pplus 280 "scMelee #2"
 run pplus_training build_pplus 100 "scMelee #1"
@@ -77,4 +79,5 @@ run rex_allstar build_rex 130 "scMelee #1"
 run rex_events build_rex 160 "scSelEvent #2"
 run rex_stadium build_rex 130 "scMelee #1"
 run rex_ex_p1 build_rex 300 "scMelee #2" PM_FORCE_SLOT=1=145,3=145
+run rex_ending_ex build_rex 170 "scMelee #1" PM_SCENE_JUMP=scIntro:scEnding PM_SCENE_JUMP_ARG=0xC7
 exit $fail

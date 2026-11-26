@@ -1192,6 +1192,33 @@ def apply_gecko(dol, modules):
             while n < 0x400 and gct_words(t, n)[-1] != 0x4E800020:
                 n += 1
             c0.setdefault(t, n * 4)
+    # Hook blocks that store a constant into code at run time (REX CustomEnding: `lis r12,0x806C;
+    # lis r3,0x4800; ori r3,r3,0x18; stw r3,0x1524(r12)` turns the ending's "movie done?" check into
+    # `b 0x18` for a fighter without a movie, and restores the old word on the next entry). Those
+    # words become toggles: the recompiler emits both versions, picked by the word in RAM. Only
+    # straight-line constants: any branch or other write to a register forgets it.
+    block_toggles = 0
+    for _, _, words in splices:
+        regs = {}
+        for w in words:
+            op, rs, ra, imm = w >> 26, (w >> 21) & 31, (w >> 16) & 31, w & 0xFFFF
+            if op == 15 and ra == 0:  # lis rD,imm
+                regs[rs] = (imm << 16) & 0xFFFFFFFF
+            elif op == 24 and rs in regs:  # ori rA,rS,imm
+                regs[ra] = regs[rs] | imm
+            elif op == 36 and rs in regs and ra in regs:  # stw rS,d(rA)
+                t = (regs[ra] + (imm - 0x10000 if imm & 0x8000 else imm)) & 0xFFFFFFFF
+                data, off = locate(t)
+                same = data is not None and int.from_bytes(data[off:off + 4], "big") == regs[rs]  # a restore
+                if any(lo <= t < hi for lo, hi in exec_ranges) and not same and (t, regs[rs]) not in toggles:
+                    toggles.append((t, regs[rs]))
+                    block_toggles += 1
+            elif op in (16, 18, 19):  # branches: other paths join here
+                regs.clear()
+            elif op != 36:
+                regs.pop(rs, None)
+                regs.pop(ra, None)
+    print(f"gecko: {block_toggles} code words stored by hook blocks at run time (toggles)")
     print(f"gecko: {applied} code writes applied ({dynamic} runtime-only, {outside} outside code), "
           f"{len(c6)} C6, {len(splices)} C2 splices ({len(stubs)} custom functions), {len(c0)} C0 functions")
     return {"splices": splices, "c0": c0, "gct": bytearray(rsbe), "boost": bytearray(boost), "stubs": stubs,
