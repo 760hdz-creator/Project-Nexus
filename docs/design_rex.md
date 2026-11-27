@@ -153,3 +153,12 @@ REX patches code at run time in three ways; static recompile handles each:
   webgpu_dawn.dll has no PDB, so Dawn's frames are unnamed (the "vulkan" names in dumps are nearest exports).
   Diagnostics: Aurora StallWatch logs "<wait> stalled 2 s (worker idle ...)" and pumps events; the
   watchdog dumps every host thread when the main stack does not move (PM_WATCHDOG_ALL=1 always).
+- 2026-11-27 FIXED (0.1.21, RecompLauncher report, REX 0.1.20 log): main menu crash after leaving Training from stage
+  select. REX's sora_menu_main hook (826E1730 b 8270B0A0) builds its call target over three instructions
+  (lis r12 / ori r12,r12,0xE000 / ori r7,r12,0x24 / mtctr r7 / bctrl) into 8053E024, the middle of Gecko code block
+  8053E000: no function there, host null call. prelink's module scan now resolves the ctr register backward
+  (const_reg: lis/addis/addi/ori/oris/mr in straight-line code, 24 words); the only new split is 8053E024.
+- 2026-11-27 (0.1.21, forge #15): REX data reads guest 014E0D74 (acCmdInterpreter::systemCmdFuncCall arg pointer
+  without its 0x80000000 bit). Dolphin's non-MMU mode reads 0 there. Guest 0x00000000-0x017FFFFF is now committed
+  no-access; the first read of a page logs "[mem] read of unmapped guest ..." and makes it a read-only zero page
+  (memory.h LowZeroRead, Windows VEH / Linux x86_64 SIGSEGV). Writes still crash. PM_LOW_READ_FAULT=1 = old crash.

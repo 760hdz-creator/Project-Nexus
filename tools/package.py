@@ -12,6 +12,7 @@ wit, 7-Zip and the prebuilt runtimes inside; the player needs python3 only.
 import fnmatch
 import shutil
 import struct
+import os
 import subprocess
 import sys
 import tarfile
@@ -125,7 +126,8 @@ def check_dlls(out):
 
 def strip_runtimes(out):
     """Linux projectm without debug info (symbol names stay: crash reports), and proof that it holds no game code."""
-    strip = next((ROOT / "toolchain").glob("llvm-mingw-*/bin/llvm-strip*"), None) or shutil.which("llvm-strip") or shutil.which("strip")
+    # Windows: the .exe (toolchain/ also holds the Ubuntu llvm-mingw, whose llvm-strip is a symlink Windows cannot run)
+    strip = next((ROOT / "toolchain").glob("llvm-mingw-*/bin/llvm-strip" + (".exe" if os.name == "nt" else "")), None) or shutil.which("llvm-strip") or shutil.which("strip")
     for d in BUILD_DIRS:
         exe = out / "runtime" / d.replace("build", "build_linux") / "projectm"
         subprocess.run([str(strip), "--strip-debug", str(exe)], check=True)

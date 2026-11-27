@@ -17,6 +17,7 @@
 #include <vector>
 #include <aurora/aurora.h>
 #include <aurora/event.h>
+#include <aurora/gfx.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_video.h>
 #include <SDL3/SDL_joystick.h>
@@ -596,6 +597,22 @@ namespace
         cfg.startFullscreen = std::getenv("PM_FULLSCREEN") != nullptr; // set by the launcher
         cfg.mem1Size = 0;
         cfg.mem2Size = 0;
+        // PM_CACHE_DIR=<folder>: Aurora's pipeline/Dawn caches go there instead of the user's AppData folder
+        // (tests with a cold cache; SDL_GetPrefPath ignores APPDATA on Windows).
+        if (const char* c = std::getenv("PM_CACHE_DIR"))
+            cfg.cachePath = c;
+        // runtime/res/<game>/initial_pipeline_cache.db: pipeline configs this game uses, merged into the player's cache
+        // at start and compiled in the background. Without it a new player's first matches skip every draw whose
+        // pipeline is still compiling (fighters, HUD or textures missing for seconds; tools/pipeline_seed.py).
+        // One per game: the worker warms ~30 pipelines/s, so another game's rows would only delay this one's.
+#if defined(PM_REX)
+        static const std::string resources = (g_root / "runtime" / "res" / "rex").string();
+#elif defined(PM_PPLUS)
+        static const std::string resources = (g_root / "runtime" / "res" / "pplus").string();
+#else
+        static const std::string resources = (g_root / "runtime" / "res" / "brawl").string();
+#endif
+        cfg.resourcesPath = resources.c_str();
         cfg.logLevel = std::getenv("PM_AURORA_DEBUG") ? LOG_DEBUG : LOG_WARNING;
         cfg.logCallback = [](AuroraLogLevel level, const char* module, const char* msg, unsigned int len) {
             std::fprintf(stderr, "[aurora %d %s] %.*s\n", int(level), module, int(len), msg);
@@ -816,7 +833,13 @@ namespace gxbridge
         frameCount++;
         traceGx = frameCount == traceFrame;
         if (frameCount % 600 == 0)
-            std::printf("[gx] frame %llu draws rendered %llu no-pipeline %llu\n", (unsigned long long)frameCount, (unsigned long long)pm_aurora_draws(0), (unsigned long long)pm_aurora_draws(1));
+        {
+            // pipelines: built so far / still queued (the seeded cache's background warmup included)
+            const AuroraStats* st = aurora_get_stats();
+            std::printf("[gx] frame %llu draws rendered %llu no-pipeline %llu pipelines %u queued %u\n", (unsigned long long)frameCount,
+                        (unsigned long long)pm_aurora_draws(0), (unsigned long long)pm_aurora_draws(1), st ? st->createdPipelines : 0u,
+                        st ? st->queuedPipelines : 0u);
+        }
         if (traceGx)
             std::fprintf(stderr, "[gx] trace frame %llu: linked=%d cpu %08X gp %08X\n", (unsigned long long)frameCount, int(gxfifo::linked), gxfifo::cpuBase, gxfifo::gpObj);
         if (shotDir)

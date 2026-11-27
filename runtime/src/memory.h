@@ -21,6 +21,13 @@ namespace mem
 
     extern uint8_t* base;
 
+    // Guest 0x00000000-0x017FFFFF (a MEM1 pointer without its 0x80000000 bit): no access until read. The first read
+    // of a page logs and turns it into a read-only zero page, as Dolphin's non-MMU mode reads 0 there (REX data reads
+    // one in acCmdInterpreter::systemCmdFuncCall, forge #15). Writes still crash. PM_LOW_READ_FAULT=1: crash on reads.
+    constexpr uint32_t LOW_ZERO_SIZE = 0x01800000;
+    // Fault handler side: true when hostAddr is a read in that range and the page is readable now (retry the access).
+    bool LowZeroRead(uintptr_t hostAddr);
+
     bool Init(uint32_t funcTableSize);
     bool Protect(uint32_t guest, uint32_t size, bool writable); // page granular (debug watches)
 

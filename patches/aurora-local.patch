@@ -78,10 +78,59 @@ index 82e25ea..944c491 100644
        if (wait_for_staging_buffer(*slot)) {
          return *slot;
 diff --git a/lib/gfx/pipeline_cache.cpp b/lib/gfx/pipeline_cache.cpp
-index 46a9903..e820b58 100644
+index 46a9903..eb89bc2 100644
 --- a/lib/gfx/pipeline_cache.cpp
 +++ b/lib/gfx/pipeline_cache.cpp
-@@ -1142,7 +1142,10 @@ void initialize_pipeline_cache() {
+@@ -90,6 +90,11 @@ static std::optional<uint64_t> g_pipelineLayoutKey;
+ static std::deque<PendingPipeline> g_pipelineQueue;
+ static std::deque<PendingPipeline> g_backgroundPipelineQueue;
+ static absl::flat_hash_set<PipelineRef> g_pendingPipelines;
++// Project Nexus: the pipelines still in g_backgroundPipelineQueue. A draw whose pipeline is pending asks to
++// promote it on every draw; with a seeded cache the queue holds ~27k warmups, and a linear search per draw
++// (under g_pipelineMutex, which the worker also needs) slowed compiling until more draws were skipped than
++// without the seed. Promotion now searches once per pipeline.
++static absl::flat_hash_set<PipelineRef> g_backgroundPending;
+ static std::atomic_bool g_gpuCachePrunePending = false;
+ 
+ static sqlite3* g_pipelineCacheDb = nullptr;
+@@ -390,7 +395,7 @@ enum class PipelinePriority {
+ };
+ 
+ static void promote_pending_pipeline(PipelineRef hash, PipelinePriority priority) {
+-  if (priority == PipelinePriority::Background) {
++  if (priority == PipelinePriority::Background || !g_backgroundPending.erase(hash)) {
+     return;
+   }
+ 
+@@ -415,7 +420,8 @@ static std::optional<PendingPipeline> take_pending_pipeline(PipelineRef hash) {
+     return pending;
+   }
+ 
+-  auto backgroundIt = find_pending_pipeline(g_backgroundPipelineQueue, hash);
++  auto backgroundIt = g_backgroundPending.erase(hash) ? find_pending_pipeline(g_backgroundPipelineQueue, hash)
++                                                     : g_backgroundPipelineQueue.end();
+   if (backgroundIt != g_backgroundPipelineQueue.end()) {
+     PendingPipeline pending = std::move(*backgroundIt);
+     g_backgroundPipelineQueue.erase(backgroundIt);
+@@ -496,6 +502,7 @@ static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallbac
+       switch (priority) {
+       case PipelinePriority::Background:
+         g_backgroundPipelineQueue.emplace_back(std::move(pending));
++        g_backgroundPending.insert(runtimeKey);
+         break;
+       case PipelinePriority::Normal:
+         g_pipelineQueue.emplace_back(std::move(pending));
+@@ -980,6 +987,9 @@ static void pipeline_worker() {
+       auto& source = !g_pipelineQueue.empty() ? g_pipelineQueue : g_backgroundPipelineQueue;
+       pending = std::move(source.front());
+       source.pop_front();
++      if (&source == &g_backgroundPipelineQueue) {
++        g_backgroundPending.erase(pending.hash);
++      }
+     }
+     auto result = pending.create();
+     const auto pipelineCount = result.pipeline_count();
+@@ -1142,7 +1152,10 @@ void initialize_pipeline_cache() {
    g_pipelineThreadEnd = false;
    g_gpuCachePrunePending = false;
  
@@ -93,6 +142,14 @@ index 46a9903..e820b58 100644
      g_hasPipelineThread = false;
    } else {
      g_hasPipelineThread = true;
+@@ -1179,6 +1192,7 @@ void shutdown_pipeline_cache() {
+   g_pipelineLayoutKey.reset();
+   g_pipelineQueue.clear();
+   g_backgroundPipelineQueue.clear();
++  g_backgroundPending.clear();
+   g_pendingPipelines.clear();
+ 
+   queuedPipelines = 0;
 diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
 index e846a89..81224d5 100644
 --- a/lib/gx/command_processor.cpp

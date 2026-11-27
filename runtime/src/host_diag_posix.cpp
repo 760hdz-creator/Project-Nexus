@@ -93,6 +93,20 @@ namespace
     // Host fault -> guest address (when inside the 4 GB guest window) + recompiled call chain.
     void CrashSignal(int sig, siginfo_t* si, void* uc)
     {
+#if defined(__x86_64__)
+        // Read of guest 0x00000000-0x017FFFFF: zero page from now on (memory.h LowZeroRead). Page-fault error code bit 1 = write.
+        if (sig == SIGSEGV && !(((ucontext_t*)uc)->uc_mcontext.gregs[REG_ERR] & 2) && mem::LowZeroRead(uintptr_t(si->si_addr)))
+        {
+            static int logged = 0;
+            if (logged++ < 32)
+            {
+                std::fprintf(stderr, "[mem] read of unmapped guest %08llX (guest lr %08llX): zero page, as Dolphin reads 0 (real Wii: crash)\n",
+                    (unsigned long long)(uintptr_t(si->si_addr) - uintptr_t(mem::base)), (unsigned long long)g_mainCtx.lr);
+                std::fflush(stderr);
+            }
+            return;
+        }
+#endif
         void* pc = FaultPc(uc);
         std::fprintf(stderr, "\n*** host signal %d (%s) at %p\n", sig, strsignal(sig), pc);
         if (sig == SIGSEGV || sig == SIGBUS)

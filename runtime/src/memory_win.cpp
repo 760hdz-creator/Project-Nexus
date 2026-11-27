@@ -3,6 +3,7 @@
 // guest accesses fault instead of silently reading zeros.
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include "memory.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -78,11 +79,23 @@ namespace mem
             // The whole 0xCC000000-0xCDFFFFFF window: on console a stray uncached pointer there does
             // not fault either (P+ hooks dereference 0xCCCCCCCC, the MEM1 arena fill, before their
             // module loads).
-            && Commit(0xCC000000, 0x02000000);
+            && Commit(0xCC000000, 0x02000000)
+            && Commit(0, LOW_ZERO_SIZE);
+        DWORD old;
+        ok = ok && VirtualProtect(base, LOW_ZERO_SIZE, PAGE_NOACCESS, &old);
         // The write-gather pipe (0xCC008000) must only be reached through the recompiler's
         // PpcWgpipeWrite* routing; a store that slips past it would silently drop GX bytes.
         // Read-only makes it fault, and the crash handler names the generated code line.
         return ok && Protect(0xCC008000, 0x1000, false);
+    }
+
+    bool LowZeroRead(uintptr_t hostAddr)
+    {
+        static const bool off = std::getenv("PM_LOW_READ_FAULT") != nullptr;
+        if (off || !base || hostAddr < uintptr_t(base) || hostAddr >= uintptr_t(base) + LOW_ZERO_SIZE)
+            return false;
+        DWORD old;
+        return VirtualProtect((void*)(hostAddr & ~uintptr_t(0xFFF)), 0x1000, PAGE_READONLY, &old) != 0;
     }
 
     bool Protect(uint32_t guest, uint32_t size, bool writable)

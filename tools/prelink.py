@@ -329,6 +329,42 @@ def same_sections(o, raw):
     return same
 
 
+def const_reg(ws, k, r, depth=0):
+    """Constant value of GPR r just before instruction ws[k], from lis/addis/addi/ori/oris/mr above it in
+    straight-line code (REX menu hook: lis r12; ...; ori r12,r12,lo; ori r7,r12,0x24; mtctr r7; bctrl).
+    None when a branch, an unknown write to r or the 24-instruction window comes first."""
+    j = k - 1
+    while j >= 0 and k - j <= 24 and depth < 8:
+        w = ws[j]
+        op, rd, ra = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+        if op in (16, 18, 19):
+            return None
+        if op in (14, 15) and rd == r:  # addi / addis (lis when rA = 0)
+            imm = w & 0xFFFF
+            imm = (imm << 16) if op == 15 else imm - (0x10000 if imm & 0x8000 else 0)
+            if ra == 0:
+                return imm & 0xFFFFFFFF
+            b = const_reg(ws, j, ra, depth + 1)
+            return None if b is None else (b + imm) & 0xFFFFFFFF
+        if op in (24, 25) and ra == r:  # ori / oris rA,rS
+            b = const_reg(ws, j, rd, depth + 1)
+            return None if b is None else b | ((w & 0xFFFF) << (16 if op == 25 else 0))
+        if op == 31 and (w >> 1) & 0x3FF == 444 and ra == r and rd == (w >> 11) & 31:  # mr rA,rS
+            return const_reg(ws, j, rd, depth + 1)
+        if op in (10, 11, 36, 38, 44, 47, 48, 50, 52, 54):  # cmp, stores, FP loads without update: no GPR write
+            j -= 1
+            continue
+        if op in (32, 34, 40, 42):  # GPR loads without update write rD only
+            if rd == r:
+                return None
+            j -= 1
+            continue
+        if (op in (20, 21, 23, 24, 25, 26, 27, 28, 29, 30) and ra == r) or (op == 31 and r in (rd, ra))                 or (op not in (20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31) and r in (rd, ra)):
+            return None  # written (or update-form address register): unknown
+        j -= 1
+    return None
+
+
 def main():
     sys.path.insert(0, str(Path(__file__).parent))
     global relfuncs
@@ -612,16 +648,13 @@ def main():
                 if not (x["size"] and x["exec"] and not x["bss"]):
                     continue
                 d = x["data"]
-                for k in range(0, len(d) - 15, 4):
-                    w0, w1, w2, w3 = (u32(d, k + j) for j in (0, 4, 8, 12))
-                    r = (w0 >> 21) & 31
-                    if w0 >> 26 != 15 or (w0 >> 16) & 31 or (w1 >> 26) not in (24, 14) or (w1 >> 21) & 31 != r \
-                            or (w1 >> 16) & 31 != r or w2 != (0x7C0903A6 | (r << 21)) or w3 not in (0x4E800420, 0x4E800421):
+                ws = [u32(d, o) for o in range(0, len(d) - 3, 4)]
+                for k in range(1, len(ws)):
+                    if ws[k] not in (0x4E800420, 0x4E800421) or (ws[k - 1] & 0xFC1FFFFF) != 0x7C0903A6:
                         continue
-                    lo = w1 & 0xFFFF
-                    if w1 >> 26 == 14 and lo & 0x8000:
-                        lo -= 0x10000
-                    t = ((((w0 & 0xFFFF) << 16) + lo) if w1 >> 26 == 14 else (((w0 & 0xFFFF) << 16) | lo)) & 0xFFFFFFFF
+                    t = const_reg(ws, k - 1, (ws[k - 1] >> 21) & 31)
+                    if t is None:
+                        continue
                     i = _bisect.bisect_right(fstarts, t) - 1
                     if i >= 0 and fstarts[i] < t < fstarts[i] + funcs[fstarts[i]]:
                         rel24_targets.add(t)

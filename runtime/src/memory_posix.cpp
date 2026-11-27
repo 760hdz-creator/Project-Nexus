@@ -2,6 +2,7 @@
 // MEM1/MEM2 as memfd shared mappings mapped twice (cached + uncached mirror), other regions private
 // anonymous. Untouched space stays PROT_NONE, so stray guest accesses fault.
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cerrno>
 #include <sys/mman.h>
@@ -58,6 +59,15 @@ namespace mem
             && Commit(0xCC000000, 0x02000000);
         // WGPIPE page read-only: a store that missed the recompiler's PpcWgpipeWrite* routing faults.
         return ok && Protect(0xCC008000, 0x1000, false);
+    }
+
+    // Guest 0x00000000-0x017FFFFF stays PROT_NONE (reservation); a read fault makes the page read-only zero.
+    bool LowZeroRead(uintptr_t hostAddr)
+    {
+        static const bool off = std::getenv("PM_LOW_READ_FAULT") != nullptr;
+        if (off || !base || hostAddr < uintptr_t(base) || hostAddr >= uintptr_t(base) + LOW_ZERO_SIZE)
+            return false;
+        return mprotect((void*)(hostAddr & ~uintptr_t(0xFFF)), 0x1000, PROT_READ) == 0;
     }
 
     bool Protect(uint32_t guest, uint32_t size, bool writable)

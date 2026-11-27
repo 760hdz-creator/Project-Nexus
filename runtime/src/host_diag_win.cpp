@@ -65,6 +65,21 @@ static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_BREAKPOINT && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
         code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_INT_OVERFLOW && code != EXCEPTION_STACK_OVERFLOW)
         return EXCEPTION_CONTINUE_SEARCH;
+    // Read of guest 0x00000000-0x017FFFFF: zero page from now on (memory.h LowZeroRead), log the first ones.
+    if (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->ExceptionInformation[0] == 0 &&
+        mem::LowZeroRead(uintptr_t(ep->ExceptionRecord->ExceptionInformation[1])))
+    {
+        static int logged = 0;
+        if (logged++ < 32)
+        {
+            const uintptr_t a = uintptr_t(ep->ExceptionRecord->ExceptionInformation[1]);
+            std::fprintf(stderr, "[mem] read of unmapped guest %08llX (guest lr %08llX): zero page, as Dolphin reads 0 (real Wii: crash)\n",
+                (unsigned long long)(a - uintptr_t(mem::base)), (unsigned long long)g_mainCtx.lr);
+            PrintHostLocation(uintptr_t(ep->ContextRecord->Rip));
+            std::fflush(stderr);
+        }
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
 
     uintptr_t rip = ep->ContextRecord->Rip;
     std::fprintf(stderr, "\n*** host exception %08lX at %p\n", code, (void*)rip);
