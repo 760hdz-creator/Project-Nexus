@@ -301,7 +301,7 @@ namespace
 
 namespace axdsp
 {
-    int32_t musicGain = 0x8000, sfxGain = 0x8000;
+    int32_t musicGain = 0x8000, sfxGain = 0x8000, masterGain = 0x8000;
     uint32_t strmLo = 0, strmHi = 0;
     uint32_t musicVoices = 0, otherVoices = 0;
     uint32_t running = 0, runningPeak = 0;
@@ -403,8 +403,8 @@ namespace axdsp
                     int16_t l = Clamp16(int32_t((int64_t(bus[BUS_MAIN][0][i]) * vol) >> 15));
                     int16_t r = Clamp16(int32_t((int64_t(bus[BUS_MAIN][1][i]) * vol) >> 15));
                     // Speakers: the mix plus the volume mixer's difference (host only).
-                    out[i * 2] = Clamp16(int32_t((int64_t(bus[BUS_MAIN][0][i] + mixDelta[0][i]) * vol) >> 15));
-                    out[i * 2 + 1] = Clamp16(int32_t((int64_t(bus[BUS_MAIN][1][i] + mixDelta[1][i]) * vol) >> 15));
+                    out[i * 2] = Clamp16(int32_t((((int64_t(bus[BUS_MAIN][0][i] + mixDelta[0][i]) * vol) >> 15) * axdsp::masterGain) >> 15));
+                    out[i * 2 + 1] = Clamp16(int32_t((((int64_t(bus[BUS_MAIN][1][i] + mixDelta[1][i]) * vol) >> 15) * axdsp::masterGain) >> 15));
                     if (lrOk)
                     {
                         Write16(lr + i * 4, uint16_t(r));

@@ -31,9 +31,21 @@ namespace audio
 
     // Volume mixer from the launcher's Settings (<root>/settings.ini: master/music/sfx = 0..100).
     uint32_t archivePlayer = 0; // nw4r::snd::SoundArchivePlayer (sndSystem), seen in GetSoundPlayer
-    int32_t masterGain = 0x8000;
+    int masterPct = 100, musicPct = 100, sfxPct = 100;
 
-    int32_t Q15(int percent) { return std::clamp(percent, 0, 100) * 0x8000 / 100; }
+    // Slider percent -> Q15 gain on a cubic curve, so loudness follows the slider (50% = -18 dB, 25% = -36 dB).
+    // A linear gain only drops 6 dB at 50%: most of the slider did almost nothing.
+    int32_t Q15(int percent)
+    {
+        const double x = std::clamp(percent, 0, 100) / 100.0;
+        return int32_t(x * x * x * 0x8000 + 0.5);
+    }
+    void ApplyMixer()
+    {
+        axdsp::masterGain = Q15(masterPct);
+        axdsp::musicGain = Q15(musicPct);
+        axdsp::sfxGain = Q15(sfxPct);
+    }
 
     void LoadMixer()
     {
@@ -46,12 +58,12 @@ namespace audio
                 continue;
             std::string k = line.substr(0, eq);
             int v = std::atoi(line.c_str() + eq + 1);
-            if (k == "master") masterGain = Q15(v);
-            else if (k == "music") axdsp::musicGain = Q15(v);
-            else if (k == "sfx") axdsp::sfxGain = Q15(v);
+            if (k == "master") masterPct = std::clamp(v, 0, 100);
+            else if (k == "music") musicPct = std::clamp(v, 0, 100);
+            else if (k == "sfx") sfxPct = std::clamp(v, 0, 100);
         }
-        std::printf("[audio] mixer master %d%% music %d%% sfx %d%%\n", masterGain * 100 / 0x8000,
-                    axdsp::musicGain * 100 / 0x8000, axdsp::sfxGain * 100 / 0x8000);
+        ApplyMixer();
+        std::printf("[audio] mixer master %d%% music %d%% sfx %d%%\n", masterPct, musicPct, sfxPct);
     }
 
     void RunFrame()
@@ -82,9 +94,6 @@ namespace audio
             axdsp::RunCommandList(listToRun, out);
             GuestCall(HLE_ADDR(__AXDSPResumeCallback), { 0 }); // DSP finished: next frame may start
         }
-        if (masterGain != 0x8000)
-            for (int i = 0; i < axdsp::FRAME_SAMPLES * 2; i++)
-                out[i] = int16_t((out[i] * masterGain) >> 15);
         if (!mute)
             audio_out::Submit(out, axdsp::FRAME_SAMPLES);
         frames++;
@@ -154,15 +163,12 @@ namespace audio
 {
     void GetMixer(int& master, int& music, int& sfx)
     {
-        master = (masterGain * 100 + 0x4000) / 0x8000;
-        music = (axdsp::musicGain * 100 + 0x4000) / 0x8000;
-        sfx = (axdsp::sfxGain * 100 + 0x4000) / 0x8000;
+        master = masterPct, music = musicPct, sfx = sfxPct;
     }
     void SetMixer(int master, int music, int sfx)
     {
-        masterGain = Q15(master);
-        axdsp::musicGain = Q15(music);
-        axdsp::sfxGain = Q15(sfx);
+        masterPct = std::clamp(master, 0, 100), musicPct = std::clamp(music, 0, 100), sfxPct = std::clamp(sfx, 0, 100);
+        ApplyMixer();
     }
 }
 
