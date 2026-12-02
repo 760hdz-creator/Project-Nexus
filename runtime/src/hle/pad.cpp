@@ -305,6 +305,21 @@ void PmPadScene(const std::string& scene)
                     }
                     p = *e ? e + 1 : e;
                 }
+            // PM_FORCE_CPU=<player>[,...]: that player joins as a CPU (type byte +1 = 1), also from "none",
+            // e.g. a 4-fighter test match from the one-player CSS script.
+            if (const char* f = std::getenv("PM_FORCE_CPU"))
+                for (const char* p = f; *p;)
+                {
+                    char* e;
+                    unsigned i = std::strtoul(p, &e, 10);
+                    if (i < 4)
+                    {
+                        mem::Host(melee + 0x98 + i * 0x5C)[1] = 1;
+                        if (const uint32_t sel = mem::Read32(gg + 0x10))
+                            mem::Host(sel + 0xB8 + i * 0x5C)[1] = 1;
+                    }
+                    p = *e ? e + 1 : e;
+                }
             for (unsigned i = 0; i < 4; i++)
             {
                 const uint8_t* d = mem::Host(melee + 0x98 + i * 0x5C);

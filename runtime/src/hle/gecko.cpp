@@ -467,6 +467,20 @@ namespace
 
     bool Disabled() { static const bool d = std::getenv("PM_NO_GECKO") != nullptr; return d; }
 
+    // PM_PROBE_ADDR=<guest hex> (debug): log when that word changes across a codehandler run or a utRelocate.
+    uint32_t ProbeAddr() { static const uint32_t a = std::getenv("PM_PROBE_ADDR") ? uint32_t(std::strtoul(std::getenv("PM_PROBE_ADDR"), nullptr, 16)) : 0; return a; }
+    uint32_t probeLast = 0xFFFFFFFF;
+    void ProbeCheck(const char* where)
+    {
+        static const char* lastWhere = "";
+        if (const uint32_t a = ProbeAddr())
+        {
+            const uint32_t v = mem::Read32(a);
+            if (v != probeLast || std::strcmp(where, lastWhere) || runs % 600 == 0)
+                std::printf("[probe] %08X = %08X after %s (run %u)\n", a, v, where, runs), probeLast = v, lastWhere = where;
+        }
+    }
+
     void Run(const char* point)
     {
         if (Disabled())
@@ -480,6 +494,7 @@ namespace
         RunList(GCT_BASE + 8);
         if (watch)
             mem::Protect((GCT_BASE + 0xFFF) & ~0xFFFu, 0x80580000 - ((GCT_BASE + 0xFFF) & ~0xFFFu), false);
+        ProbeCheck(point);
     }
 }
 
@@ -546,6 +561,23 @@ HLE(__AXNextFrame)
     gecko::OnAxHookSlot();
 }
 
+// utRelocate::utRelocate(u8* data, u32 size) adds the file's base to every pointer slot. Codes write fixed addresses
+// inside resident files every run (REX BOOST.GCT: "06FAB434 00000008 00070100 80540F20" puts subroutine calls to its
+// own PSA scripts into Fighter.pac). A run between a file's read and its relocation turns those into code pointer +
+// base (80540F20 -> 014E0B40); the next run fixes them, but a fighter that starts its script in that frame reads the
+// bad pointer (forge #15: crash at match start, acCmdInterpreter::systemCmdFuncCall). On console the codehandler
+// almost never lands in that window. Run the codes right after every relocation, so the bad values never survive.
+HLE_DECLARE_ORIG(__ct__10utRelocateFPUcUl);
+HLE(__ct__10utRelocateFPUcUl)
+{
+    HLE_ORIG(__ct__10utRelocateFPUcUl)(ctx, base);
+    if (runs && !Disabled()) // engine started (the boot run loads the lists)
+    {
+        const uint32_t r3 = ctx.r3.u32; // the constructor returns this
+        Run("reloc");
+        ctx.r3.u64 = r3;
+    }
+}
 #else
 namespace gecko
 {

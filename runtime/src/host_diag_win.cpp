@@ -39,6 +39,12 @@ static LONG WatchAddrHit(EXCEPTION_POINTERS* ep)
         return EXCEPTION_CONTINUE_SEARCH;
     c->Dr6 = 0;
     c->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
+    // Only changes (a Gecko code may rewrite the same word every frame).
+    static uint32_t last = 0xFFFFFFFF;
+    const uint32_t now = mem::Read32(g_watchAddr);
+    if (now == last)
+        return EXCEPTION_CONTINUE_EXECUTION;
+    last = now;
     if (g_watchHits++ < 200)
     {
         std::fprintf(stderr, "[watch] %08X = %08X (guest lr %08llX r3 %08X r4 %08X r5 %08X)\n", g_watchAddr, mem::Read32(g_watchAddr),
@@ -105,9 +111,12 @@ static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
     if (SymGetLineFromAddr64(proc, rip, &ldisp, &line))
         std::fprintf(stderr, "    %s:%lu\n", line.FileName, line.LineNumber);
     std::fprintf(stderr, "    guest lr=%08llX r1=%08X r3=%08X r4=%08X ctr=%08X r12=%08X\n", (unsigned long long)g_mainCtx.lr, g_mainCtx.r1.u32, g_mainCtx.r3.u32, g_mainCtx.r4.u32, g_mainCtx.ctr.u32, g_mainCtx.r12.u32);
-    std::fprintf(stderr, "    r24-r31:");
-    for (const PPCRegister* r : { &g_mainCtx.r24, &g_mainCtx.r25, &g_mainCtx.r26, &g_mainCtx.r27, &g_mainCtx.r28, &g_mainCtx.r29, &g_mainCtx.r30, &g_mainCtx.r31 })
-        std::fprintf(stderr, " %08X", r->u32);
+    std::fprintf(stderr, "    r5-r31:");
+    const PPCContext& m = g_mainCtx;
+    int n = 0;
+    for (const PPCRegister* r : { &m.r5, &m.r6, &m.r7, &m.r8, &m.r9, &m.r10, &m.r11, &m.r13, &m.r14, &m.r15, &m.r16, &m.r17,
+             &m.r18, &m.r19, &m.r20, &m.r21, &m.r22, &m.r23, &m.r24, &m.r25, &m.r26, &m.r27, &m.r28, &m.r29, &m.r30, &m.r31 })
+        std::fprintf(stderr, "%s %08X", n++ % 9 ? "" : "\n     ", r->u32);
     std::fprintf(stderr, "\n");
     if (g_currentCtx && g_currentCtx != &g_mainCtx)
     {

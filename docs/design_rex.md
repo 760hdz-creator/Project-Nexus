@@ -162,3 +162,10 @@ REX patches code at run time in three ways; static recompile handles each:
   without its 0x80000000 bit). Dolphin's non-MMU mode reads 0 there. Guest 0x00000000-0x017FFFFF is now committed
   no-access; the first read of a page logs "[mem] read of unmapped guest ..." and makes it a read-only zero page
   (memory.h LowZeroRead, Windows VEH / Linux x86_64 SIGSEGV). Writes still crash. PM_LOW_READ_FAULT=1 = old crash.
+- 2026-12-01 (forge #15, real cause of the 014E0D74 / 014DFCB8 / 014EA288 reads): BOOST.GCT writes subroutine calls
+  into Fighter.pac at fixed addresses every codehandler run ("06FAB434 00000008 00070100 80540F20", 30 slots). A run
+  between the file's read and utRelocate's constructor makes those slots code pointer + base (base 80F9FC20:
+  80540F20 -> 014E0B40); the next run fixes them, but the last fighter created at match start can run its first
+  script in that frame. The codehandler now also runs right after every utRelocate::utRelocate (hle/gecko.cpp),
+  so no such frame exists. Repro (about 1 in 3, only without PM_MENU_LOCK): rex_vs.script + PM_FORCE_SLOT=0=39,1=65,
+  2=184,3=51 PM_FORCE_CPU=1,2,3. PM_PROBE_ADDR=<hex> logs a word after codehandler runs (debug).
