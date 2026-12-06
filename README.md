@@ -51,6 +51,18 @@ downloads below). The launcher builds each game on your own PC from your own fil
 |---|---|---|
 | ![Brawl character select](docs/screenshots/vanilla_css.png) | ![Project+ character select](docs/screenshots/pplus_css.png) | ![REX character select](docs/screenshots/rex_css.png) |
 
+## Contents
+
+- [Install (step by step)](#install-step-by-step)
+- [The launcher](#the-launcher)
+- [Online multiplayer (BETA)](#online-multiplayer-beta)
+- [Status (2026-11-16, version 0.1.11)](#status-2026-11-16-version-0111)
+- [How Project+ works here](#how-project-works-here)
+- [Layout](#layout)
+- [Building from source (developers, Windows)](#building-from-source-developers-windows)
+- [Legal](#legal)
+- [Credits](#credits)
+
 ## Install (step by step)
 
 ### What you need
@@ -226,6 +238,8 @@ Known issues (beta): a rare desync with 3-4 players (only sound data differs, th
 a rare REX match desync (about 1 in 8 test runs), a menu screen that can briefly go out of step at boot (it
 lines up again on the next screen), and no test yet over the internet between different PCs. Windows and Linux
 players do not see each other's rooms yet.
+
+<a id="status-2026-11-16-version-0111"></a>
 
 ## Status (2026-11-16, version 0.1.11)
 
