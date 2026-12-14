@@ -1,4 +1,5 @@
 # STATE — Project M: Brawl (Wii RSBE01 Rev 2) static recomp + Project+
+- 2026-12-14 STEAM DECK INSTALLER (d905fe9): installer/linux/install.sh (home-folder install/update to ~/ProjectNexus, forge API + GitHub fallback, menu + desktop entry, no root) + ProjectNexus-SteamDeck-Install.desktop, attached to v0.1.22 on GitLab, forge, GitHub; release notes ask for feedback in forge #18 / GitHub #2. Tested in WSL only, not on a real Deck. Follow-up idea: Linux launcher self-update (now opens the browser).
 ## Inputs (verified 2026-11-09)
 - WBFS -> `Disc/DATA` (wit 3.05a, DATA partition). main.dol sha1 a09cb9af... = decomp RSBE01_02; 126/126 RELs match build.sha1.
 - Decomp symbols: `external/brawl-decomp/config/RSBE01_02/` (34889 DOL symbols with sizes + per-REL symbols/splits). Read-only refs (never copy code): `external/ref-brawlrecompiled` (GPLv3).
