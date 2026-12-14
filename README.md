@@ -54,6 +54,8 @@ downloads below). The launcher builds each game on your own PC from your own fil
 ## Contents
 
 - [Install (step by step)](#install-step-by-step)
+  - [Steam Deck (easy install)](#steam-deck)
+  - [Linux (preview)](#linux-preview)
 - [The launcher](#the-launcher)
 - [Online multiplayer (BETA)](#online-multiplayer-beta)
 - [Status (2026-11-16, version 0.1.11)](#status-2026-11-16-version-0111)
@@ -103,6 +105,33 @@ When a new version comes out, the launcher shows **Update available!**. It downl
 update, and a game built by an older version shows **UPDATE GAME**, which only recompiles what changed.
 Your saves (`nand/`) are kept on updates and on uninstall.
 
+<a id="steam-deck"></a>
+### Steam Deck (easy install)
+
+One file installs Project Nexus in your home folder (`~/ProjectNexus`), with a menu entry and a desktop
+shortcut. It needs no root password, no `pacman` and no Flatpak, so SteamOS updates do not remove it.
+Needs SteamOS 3.6 or newer (glibc 2.38+). It also works on other x86_64 Linux PCs (Bazzite, Ubuntu 24.04+, Arch...).
+
+1. Switch to **Desktop Mode** (Steam button > Power > Switch to Desktop).
+2. From the [latest release](https://git.8gramlabs.com/8gramlabs/Project-Nexus/releases/latest), download
+   `ProjectNexus-SteamDeck-Install.desktop`.
+3. Open your Downloads folder and double-click the file. If Dolphin asks whether to run it, choose **Execute**
+   (or **Continue**). A terminal window downloads the latest version and starts the launcher.
+4. In the launcher, **SET UP** each game (it asks for your Brawl disc image, and for the Project+ / REX download).
+   Do this in Desktop Mode: SET UP opens file pickers.
+5. **Settings > Add to Steam**, then go back to Game Mode: Project Nexus is in your library.
+
+Instead of step 2 and 3, you can paste this into Konsole:
+`bash <(curl -fsSL https://git.8gramlabs.com/8gramlabs/Project-Nexus/raw/branch/main/installer/linux/install.sh)`
+
+**Updating:** run the installer again. It unpacks the new version over the old one; your saves (`nand/`), builds and
+settings stay. **Removing:** delete the `~/ProjectNexus` folder (your saves are in `~/ProjectNexus/nand`; copy
+them first if you want to keep them), `~/.local/share/applications/project-nexus.desktop` and the desktop shortcut.
+
+Not tested yet on a real Steam Deck: the installer is tested on Ubuntu 24.04 (WSL2) with the real release
+download, an update over an existing install (saves kept) and its error messages.
+
+<a id="linux-preview"></a>
 ### Linux (preview)
 
 Tested on Ubuntu 24.04 (x86_64). Needs glibc 2.38 or newer (Ubuntu 24.04+, Debian 13, Fedora 39+, current

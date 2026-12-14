@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install Project Nexus
+Comment=Installs or updates Project Nexus in your home folder (no root needed)
+Exec=bash -c "bash <(curl -fsSL https://git.8gramlabs.com/8gramlabs/Project-Nexus/raw/branch/main/installer/linux/install.sh) || sleep 30"
+Icon=system-software-install
+Terminal=true
+Categories=Game;
