@@ -13,7 +13,7 @@
 ![status](https://img.shields.io/badge/status-playable-brightgreen)
 [![Report a bug](https://img.shields.io/badge/report-a%20bug-red?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPGRlZnM%2BPGNsaXBQYXRoIGlkPSJsIj48cmVjdCB3aWR0aD0iMTIiIGhlaWdodD0iMjQiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iciI%2BPHJlY3QgeD0iMTIiIHdpZHRoPSIxMiIgaGVpZ2h0PSIyNCIvPjwvY2xpcFBhdGg%2BPC9kZWZzPjxwYXRoIGQ9Ik03IDUgMi41IDEyIDcgMTkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1ZjdmYSIgc3Ryb2tlLXdpZHRoPSIyLjYiIHN0cm9rZS1saW5lam9pbj0ibWl0ZXIiLz48cGF0aCBkPSJNMTcgNSAyMS41IDEyIDE3IDE5IiBmaWxsPSJub25lIiBzdHJva2U9IiNmYjYxMTYiIHN0cm9rZS13aWR0aD0iMi42IiBzdHJva2UtbGluZWpvaW49Im1pdGVyIi8%2BPGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIyLjMiPjxnIGNsaXAtcGF0aD0idXJsKCNsKSIgc3Ryb2tlPSIjZjVmN2ZhIj48Y2lyY2xlIGN4PSIxMiIgY3k9IjgiIHI9IjMuMyIvPjxjaXJjbGUgY3g9IjEyIiBjeT0iMTYiIHI9IjMuNiIvPjwvZz48ZyBjbGlwLXBhdGg9InVybCgjcikiIHN0cm9rZT0iI2ZiNjExNiI%2BPGNpcmNsZSBjeD0iMTIiIGN5PSI4IiByPSIzLjMiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjE2IiByPSIzLjYiLz48L2c%2BPC9nPjwvc3ZnPgo=)](https://git.8gramlabs.com/8gramlabs/Project-Nexus/issues)
 [![Ideas](https://img.shields.io/badge/share-ideas-blueviolet?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPGRlZnM%2BPGNsaXBQYXRoIGlkPSJsIj48cmVjdCB3aWR0aD0iMTIiIGhlaWdodD0iMjQiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iciI%2BPHJlY3QgeD0iMTIiIHdpZHRoPSIxMiIgaGVpZ2h0PSIyNCIvPjwvY2xpcFBhdGg%2BPC9kZWZzPjxwYXRoIGQ9Ik03IDUgMi41IDEyIDcgMTkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1ZjdmYSIgc3Ryb2tlLXdpZHRoPSIyLjYiIHN0cm9rZS1saW5lam9pbj0ibWl0ZXIiLz48cGF0aCBkPSJNMTcgNSAyMS41IDEyIDE3IDE5IiBmaWxsPSJub25lIiBzdHJva2U9IiNmYjYxMTYiIHN0cm9rZS13aWR0aD0iMi42IiBzdHJva2UtbGluZWpvaW49Im1pdGVyIi8%2BPGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSIyLjMiPjxnIGNsaXAtcGF0aD0idXJsKCNsKSIgc3Ryb2tlPSIjZjVmN2ZhIj48Y2lyY2xlIGN4PSIxMiIgY3k9IjgiIHI9IjMuMyIvPjxjaXJjbGUgY3g9IjEyIiBjeT0iMTYiIHI9IjMuNiIvPjwvZz48ZyBjbGlwLXBhdGg9InVybCgjcikiIHN0cm9rZT0iI2ZiNjExNiI%2BPGNpcmNsZSBjeD0iMTIiIGN5PSI4IiByPSIzLjMiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjE2IiByPSIzLjYiLz48L2c%2BPC9nPjwvc3ZnPgo=)](https://git.8gramlabs.com/8gramlabs/Project-Nexus/issues/new?title=Idea:%20)
-![platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20x64%20(preview)-blue)
+![platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20x64-blue)
 ![renderer](https://img.shields.io/badge/renderer-D3D12%20%7C%20Vulkan%20%7C%20D3D11%20%7C%20OpenGL-informational)
 [![license](https://img.shields.io/badge/license-GPL--3.0-green)](LICENSE)
 
@@ -26,7 +26,7 @@ This project is free, and it stays free. I work on it in my free time. If you'd 
 A native static recompilation of **Super Smash Bros. Brawl** (Wii, USA `RSBE01` Rev 2), with the
 **Project+ v3.2.1** and **Super Smash REX 0½** (a Project+ based mod with 100+ extra fighters) mods built in. A
 launcher picks the version to play. Wii (Broadway PowerPC) code is translated ahead of time to C++
-by our own recompiler and runs on a host runtime. Runs on Windows and Linux (preview); mobile
+by our own recompiler and runs on a host runtime. Runs on Windows and Linux; mobile
 (Android/iOS, ARM64) is a later target.
 
 No game data is in this repository or in the installer. You need your own legally dumped disc (and the mod
@@ -55,7 +55,7 @@ downloads below). The launcher builds each game on your own PC from your own fil
 
 - [Install (step by step)](#install-step-by-step)
   - [Steam Deck (easy install)](#steam-deck)
-  - [Linux (preview)](#linux-preview)
+  - [Linux](#linux)
 - [The launcher](#the-launcher)
 - [Online multiplayer (BETA)](#online-multiplayer-beta)
 - [Status (2026-11-16, version 0.1.11)](#status-2026-11-16-version-0111)
@@ -131,8 +131,8 @@ them first if you want to keep them), `~/.local/share/applications/project-nexus
 Not tested yet on a real Steam Deck: the installer is tested on Ubuntu 24.04 (WSL2) with the real release
 download, an update over an existing install (saves kept) and its error messages.
 
-<a id="linux-preview"></a>
-### Linux (preview)
+<a id="linux"></a>
+### Linux
 
 Tested on Ubuntu 24.04 (x86_64). Needs glibc 2.38 or newer (Ubuntu 24.04+, Debian 13, Fedora 39+, current
 Arch; Ubuntu 22.04 and Debian 12 are too old), `python3` and a Vulkan driver. Same files needed as above; the game is
@@ -286,7 +286,7 @@ players do not see each other's rooms yet.
 | Launcher + installer | Done (see above) |
 | Online | **Beta**: 2-4 players + spectators, all 3 games, Steam rooms (public/private codes, invites, kick), boot sync, shared menus, rollback. Tested on one PC only |
 | Regression gate | `sh tools/regress.sh`: 12 scripted runs; `sh tools/net_test.sh` (online, `PLAYERS=3|4`) |
-| Linux | **Preview** (x86_64, glibc 2.38+): all 3 games, launcher, setup from the tarball, online screen, Add to Steam; regression 12/12. Steam online not tested on a real Linux PC yet |
+| Linux | **Done**, same as Windows (x86_64, glibc 2.38+): all 3 games, launcher, setup, online, Add to Steam, Steam Deck installer; regression 12/12 |
 
 ## How Project+ works here
 
