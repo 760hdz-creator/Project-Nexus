@@ -295,8 +295,8 @@ provider that shares one address between customers): the room then says so. Forw
 28120) in the router, or use a VPN. Both players need the same game and the same Project Nexus version, and
 Windows and Linux players cannot be mixed yet (same rule as Steam rooms).
 
-Known issues (beta): direct play is new and has only been tested on one PC (with simulated lag and packet
-loss), not yet between two homes. A rare desync with 3-4 players (only sound data differs, the match itself stays the same),
+Known issues (beta): direct play (Netplay) is new. It is tested on one PC in all three games (2 and 4 players,
+with simulated lag and packet loss), not yet between two homes. A rare desync with 3-4 players (only sound data differs, the match itself stays the same),
 a rare REX match desync (about 1 in 8 test runs), a menu screen that can briefly go out of step at boot (it
 lines up again on the next screen), and no test yet over the internet between different PCs. Windows and Linux
 players do not see each other's rooms yet.

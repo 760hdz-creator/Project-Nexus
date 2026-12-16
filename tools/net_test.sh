@@ -55,9 +55,11 @@ players=${PLAYERS:-2}
 if [ -n "$DIRECT" ]; then
     joinport=28101
     PM_DIRECT_STUN=0 PM_DIRECT_UPNP=0 runtime/build/pm_net.exe --direct-host $players --direct-port 28220 --game-connect 28100 > regress_out/direct_host.log 2>&1 &
+    dpids=$!
     sleep 1
     for j in $(seq 2 $players); do
         PM_DIRECT_STUN=0 runtime/build/pm_net.exe --direct-join 127.0.0.1:28220 --game-listen $((28099 + j)) > regress_out/direct_join$j.log 2>&1 &
+        dpids="$dpids $!"
         sleep 1 # join order = player order
     done
 fi
@@ -76,14 +78,16 @@ fi
 extra=
 for j in $(seq 3 $players); do
     js=tools/regress/net_${tag}join$j${sfx}.script; [ -f "$js" ] || js=tools/regress/net_${tag}join${sfx}.script
-    (sleep $((j - 1)); env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_j$j} PM_NAND_DIR=regress_out/nand_net_j$j PM_NET=join PM_NET_PORT=${DIRECT:+$((28099 + j))}${DIRECT:-$joinport} PM_GFX_BACKEND=null PM_INPUT_SCRIPT="$(cat $js)" runtime/$build/projectm.exe > regress_out/net_j$j.log 2>&1) &
+    jp=$joinport; [ -n "$DIRECT" ] && jp=$((28099 + j)) # direct play: one relay (and game port) per joiner
+    (sleep $((j - 1)); env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_j$j} PM_NAND_DIR=regress_out/nand_net_j$j PM_NET=join PM_NET_PORT=$jp PM_GFX_BACKEND=null PM_INPUT_SCRIPT="$(cat $js)" runtime/$build/projectm.exe > regress_out/net_j$j.log 2>&1) &
     extra="$extra $!"
 done
 env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_join} PM_NAND_DIR=regress_out/nand_net_join PM_NET=join PM_NET_PORT=$joinport PM_GFX_BACKEND=${JOIN_BACKEND:-vulkan} PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}join${sfx}.script)" runtime/$build/projectm.exe > regress_out/net_join.log 2>&1
 wait $hostpid
 for p in $extra; do wait $p; done
 [ -n "$specpid" ] && wait $specpid
-[ -n "$RELAY$DIRECT" ] && taskkill //F //IM pm_net.exe > /dev/null 2>&1
+[ -n "$RELAY" ] && taskkill //F //IM pm_net.exe > /dev/null 2>&1
+[ -n "$DIRECT" ] && kill $dpids 2> /dev/null # only our own relays (a player's pm_net may run on this PC)
 for s in host join $(for j in $(seq 3 $players); do echo j$j; done) ${SPEC:+spec}; do
     echo "== $s: $(grep -ac '^\[net\] frame [0-9]* in sync' regress_out/net_$s.log) in sync, $(grep -ac DESYNC regress_out/net_$s.log) desync, $(grep -ac "checkpoint differs" regress_out/net_$s.log) single differing"
     grep -a '^\[net\] \(state\|session\)\|^\*\*\* ' regress_out/net_$s.log
