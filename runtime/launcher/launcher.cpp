@@ -934,6 +934,7 @@ namespace
     // Online panel (docs/design_online.md): the same Steam lobbies as the game's in-game Online menu (shared
     // client net/lobby_client.h; Steam runs in pm_net.exe). Here it works for every version (the in-game Wi-Fi
     // hook is vanilla only so far); on GO the game starts with PM_NET=host|join and shows the armed badge.
+    // Second way, without Steam: direct play (join code or address; netrelay/direct.inl), same client and same GO.
     net::LobbyClient online;
     int onlineFor = -1; // version the lobby is for (tag computed for it)
 
@@ -943,7 +944,7 @@ namespace
             return;
         ImGui::SetNextWindowSize(ImVec2(600 * scale, 600 * scale), ImGuiCond_Appearing);
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        if (!ImGui::Begin("Online (Steam)", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings))
+        if (!ImGui::Begin("Online", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings))
             return ImGui::End();
         using S = net::LobbyClient;
         if (onlineFor != settings.selected && online.state == S::Off)
@@ -962,15 +963,33 @@ namespace
         ImGui::Separator();
         if (online.state == S::Off)
         {
-            ImGui::TextWrapped("1 vs 1 rollback netplay over Steam rooms (public, or private with a code and invites). The Steam client must be running.");
+            ImGui::SeparatorText("Steam rooms");
+            ImGui::TextWrapped("Public rooms, private rooms with a code, Steam invites, spectators. The Steam client must be running.");
             if (ImGui::Button("Connect to Steam"))
                 online.Start(root / "runtime" / PM_BUILD_DIR / net::kPmNetName, root / "logs" / "pm_net.log");
+            ImGui::SeparatorText("Direct play (no Steam)");
+            ImGui::TextWrapped("One player hosts and gets a join code, the others type it in. Also works with an address on your own network or a VPN. 2 to 4 players.");
+            if (ImGui::Button("Direct play"))
+                online.Start(root / "runtime" / PM_BUILD_DIR / net::kPmNetName, root / "logs" / "pm_net.log", true);
         }
         else if (online.state == S::Starting)
-            ImGui::TextUnformatted("Starting Steam...");
+            ImGui::TextUnformatted(online.direct ? "Starting..." : "Starting Steam...");
         else
         {
-            ImGui::Text("Signed in as %s", online.me.c_str());
+            if (online.direct)
+                ImGui::TextUnformatted("Direct play (no Steam)");
+            else
+                ImGui::Text("Signed in as %s", online.me.c_str());
+            if (online.state == S::Ready && !online.directJoining)
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton(online.direct ? "Use Steam rooms instead" : "Use direct play instead"))
+                {
+                    const bool toDirect = !online.direct;
+                    online.Stop();
+                    online.Start(root / "runtime" / PM_BUILD_DIR / net::kPmNetName, root / "logs" / "pm_net.log", toDirect);
+                }
+            }
             if (online.state == S::Ready)
             {
                 // Netcode (the host's choice is used by both players).
@@ -1456,7 +1475,7 @@ int main(int argc, char** argv)
         }
         if (quitForUpdate)
             running = false;
-        // pm_net says GO: start that version as host or joiner (pm_net relays port 28100 over Steam).
+        // pm_net says GO: start that version as host or joiner (pm_net relays port 28100, over Steam or direct).
         if (!online.goRole.empty())
         {
             settings.selected = onlineFor;

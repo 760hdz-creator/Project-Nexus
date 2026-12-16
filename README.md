@@ -162,7 +162,7 @@ with other Linux players (Windows and Linux builds are not yet proven to stay in
 - **Game cards:** Brawl, Project+, REX, each with its state (READY, NOT SET UP, SETTING UP). The big button is
   SET UP, PLAY or UPDATE GAME.
 - **Fullscreen:** start the game fullscreen.
-- **Online...:** Steam rooms for online play (see below).
+- **Online...:** online play, through Steam rooms or direct play with a join code (see below).
 - **Updates...:** checks the release page for a newer version and shows the release notes. It turns green
   (**Update available!**) when there is one: click it to download and install the update.
 - **Settings...:** see below.
@@ -225,8 +225,16 @@ Dolphin) work through SDL3.
 ![4 players online](docs/screenshots/online_4p.png)
 
 Online works in all three games (Brawl, Project+ and REX), for **2 to 4 players** plus spectators.
+There are two ways to connect. Both run the same online game (shared menus, rollback):
 
-**How to play online**
+| | Steam rooms | Direct play |
+|---|---|---|
+| Needs | The Steam client, logged in | Nothing (no account, no server) |
+| Find each other | Public room list, private room code, Steam invite | The host's join code, or an address (your network, a VPN) |
+| Connection | Through Steam's relay network | Straight between the players' PCs |
+| Spectators | Yes | Not yet |
+
+**How to play online (Steam rooms)**
 
 1. Start Steam and log in (online uses Steam to find and connect players; you do not need to own anything on
    Steam).
@@ -258,12 +266,35 @@ Online works in all three games (Brawl, Project+ and REX), for **2 to 4 players*
 - **Checks.** Every 2 seconds each game hashes its game memory and compares it with the host's. A mismatch is
   shown as a desync.
 - **Connections.** Every player connects to the host, and the host passes each player's inputs on to the others
-  (up to 4 players). Data goes through Steam's relay network (`pm_net.exe` handles Steam, so Steam never runs
-  inside the game itself).
+  (up to 4 players). Data goes through Steam's relay network, or with direct play straight between the PCs over
+  UDP (`pm_net.exe` handles both, so Steam never runs inside the game itself).
 - **Spectators** get the start state and the confirmed inputs, and watch the match without playing.
 - The players' ports are always human: the CPU toggle on the character select has no effect online.
 
-Known issues (beta): a rare desync with 3-4 players (only sound data differs, the match itself stays the same),
+**How to play online (direct play, no Steam)**
+
+1. In the launcher, select the game and click **Online...**, then **Direct play** (or use the Online tile in the
+   game's main menu and pick **Direct play**).
+2. **Host:** click **Host room**. You get a **join code** like `ABCDE-12345`: send it to your friends. The code
+   is your internet address and port in another form, so only give it to people you would give your address to.
+3. **Join:** type the host's code and click **Join**. On the same network or a VPN (Tailscale, ZeroTier,
+   Radmin VPN...), type the host's address instead (shown in the host's room).
+4. The host sees the players come in (P2 to P4) and presses **Start match**. From there it is the same as with
+   Steam rooms: all games boot together, shared menus, rollback in matches.
+
+If a friend **cannot get in** with the code: their Online window shows a code of their own. They send it to the
+host, and the host pastes it under **Let a player in**. Both routers then let the other side through.
+
+How direct play connects: the host's game asks the router to open a UDP port (UPnP), and it asks two public
+STUN servers (Google, Cloudflare) which address the internet sees. That becomes the code. No Project Nexus
+server is involved, and nothing is sent to those servers except the question "what is my address?". Some
+networks cannot be reached this way (a router that picks a new port for every destination, or an internet
+provider that shares one address between customers): the room then says so. Forward the UDP port (default
+28120) in the router, or use a VPN. Both players need the same game and the same Project Nexus version, and
+Windows and Linux players cannot be mixed yet (same rule as Steam rooms).
+
+Known issues (beta): direct play is new and has only been tested on one PC (with simulated lag and packet
+loss), not yet between two homes. A rare desync with 3-4 players (only sound data differs, the match itself stays the same),
 a rare REX match desync (about 1 in 8 test runs), a menu screen that can briefly go out of step at boot (it
 lines up again on the next screen), and no test yet over the internet between different PCs. Windows and Linux
 players do not see each other's rooms yet.
@@ -284,7 +315,7 @@ players do not see each other's rooms yet.
 | **Project+ v3.2.1** | **Playable offline**: VS, Training, Classic, All-Star, Events, Target Smash, Home-Run, Multi-Man, Boss Battles, Special Versus, Subspace Emissary (first levels) |
 | **Super Smash REX 0½** | **Playable offline**: VS with the full roster incl. EX fighters, Training, Classic, All-Star, Events, Stadium, Subspace Emissary (first fight) |
 | Launcher + installer | Done (see above) |
-| Online | **Beta**: 2-4 players + spectators, all 3 games, Steam rooms (public/private codes, invites, kick), boot sync, shared menus, rollback. Tested on one PC only |
+| Online | **Beta**: 2-4 players + spectators, all 3 games, Steam rooms (public/private codes, invites, kick) or direct play (join code / address, no Steam), boot sync, shared menus, rollback. Tested on one PC only |
 | Regression gate | `sh tools/regress.sh`: 12 scripted runs; `sh tools/net_test.sh` (online, `PLAYERS=3|4`) |
 | Linux | **Done**, same as Windows (x86_64, glibc 2.38+): all 3 games, launcher, setup, online, Add to Steam, Steam Deck installer; regression 12/12 |
 
@@ -324,7 +355,7 @@ REX uses the same machinery plus self-patching code support (`docs/design_rex.md
 | `recomp/` | Recompiler (XenonRecomp fork + Broadway backend `XenonRecomp/broadway.inl`, C2 splicing) |
 | `runtime/` | Host runtime: memory map, loader, scheduler, HLE (`src/hle/`), GX bridge (`src/gpu/`), audio, online (`src/net/`) |
 | `runtime/launcher/` | Launcher (SDL3 + Dear ImGui) |
-| `runtime/netrelay/` | `pm_net.exe`: Steam rooms and relay for online play |
+| `runtime/netrelay/` | `pm_net.exe`: Steam rooms and relay for online play; direct play (join codes, UPnP, STUN) |
 | `installer/` | Inno Setup script and the build-tools installer |
 | `tools/` | `prelink.py` (DOL+REL → pre-linked ELF), `nexus_build.py` (the launcher's SET UP), `package.py`, tests |
 | `config/` | Recompiler configs |

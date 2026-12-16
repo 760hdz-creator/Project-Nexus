@@ -4,6 +4,7 @@
 // process that initialises it (measured in the TTT2 port), so Steam lives here, in a leaf process that
 // starts nothing.
 //
+//   pm_net --direct-control|--direct-host|--direct-join ...   play without Steam (join codes, addresses): direct.inl
 //   pm_net <game side> <peer side>
 //   game side:  --game-listen <port>     the game connects here (its PM_NET=join, PM_NET_ADDR=127.0.0.1:<port>)
 //               --game-connect <port>    we connect to the game's listen port (PM_NET=host), retrying
@@ -31,6 +32,10 @@
 #include <arpa/inet.h>
 #include <csignal>
 #include <execinfo.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <sys/select.h>
+#include <sys/time.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -46,6 +51,7 @@ inline int closesocket(int s) { return close(s); }
 #include <atomic>
 #include <cstdarg>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cctype>
@@ -918,6 +924,8 @@ int Control(uint16_t port)
     return 0;
 }
 #endif
+
+#include "direct.inl"
 } // namespace
 
 // Crash: log the faulting stack to stderr (logs/pm_net.log) with symbols from pm_net.pdb, then exit.
@@ -980,6 +988,8 @@ int main(int argc, char** argv)
     unsigned long long steamPeer = 0;
     bool steamAny = false;
     int specListen = 0, playerListen = 0;
+    int directControl = 0, directHost = 0, directPort = 0;
+    std::string directJoin, directTag = "test";
     for (int i = 1; i < argc; ++i)
     {
         const std::string a = argv[i];
@@ -995,7 +1005,17 @@ int main(int argc, char** argv)
         else if (a == "--spec-game") g_specGamePort = std::atoi(v), ++i;
         else if (a == "--spec-listen") specListen = std::atoi(v), ++i;
         else if (a == "--player-listen") playerListen = std::atoi(v), ++i;
+        else if (a == "--direct-control") directControl = std::atoi(v), ++i;
+        else if (a == "--direct-host") directHost = std::atoi(v), ++i;
+        else if (a == "--direct-port") directPort = std::atoi(v), ++i;
+        else if (a == "--direct-join") directJoin = v, ++i;
+        else if (a == "--tag") directTag = v, ++i;
     }
+    // Direct play (direct.inl): join codes or addresses over UDP, no Steam.
+    if (directControl)
+        return direct::ControlMain(uint16_t(directControl));
+    if (directHost || !directJoin.empty())
+        return direct::CliMain(directHost, directPort, directJoin, directTag, directHost ? gameConnect : gameListen);
     if (control)
     {
 #ifdef PM_HAVE_STEAM

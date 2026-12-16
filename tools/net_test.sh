@@ -5,6 +5,9 @@
 # Usage: sh tools/net_test.sh [seconds] [extra env...]   Logs: regress_out/net_host.log, net_join.log
 # RELAY=1: through two pm_net relays (game -> pm_net -> TCP 28200 -> pm_net -> game; the joiner game on 28101),
 # the path a Steam session takes with the peer link swapped. Relay logs: regress_out/relay_host.log, relay_join.log
+# DIRECT=1: through pm_net direct play (netrelay/direct.inl: UDP on loopback 28220, no Steam, STUN and UPnP off), the
+# path a join-code session takes; works with PLAYERS=3|4 (one relay per joiner). PM_DIRECT_LAG=<ms> and
+# PM_DIRECT_LOSS=<percent> in the environment add lag and packet loss. Logs: regress_out/direct_host.log, direct_join*.log
 # BUILD=build_pplus|build_rex: that runtime, scripts tools/regress/net_<pplus|rex>_<host|join>.script (pm_net
 # always from runtime/build).
 # SPEC=1: a third instance spectates (PM_NET=spectate on the host's port 28110, the joiner's CSS script), started
@@ -49,6 +52,15 @@ if [ -n "$RELAY" ]; then
 fi
 # PLAYERS=3|4: more joiners (P3, P4) on the joiner's CSS script, null backend; logs net_j3.log / net_j4.log.
 players=${PLAYERS:-2}
+if [ -n "$DIRECT" ]; then
+    joinport=28101
+    PM_DIRECT_STUN=0 PM_DIRECT_UPNP=0 runtime/build/pm_net.exe --direct-host $players --direct-port 28220 --game-connect 28100 > regress_out/direct_host.log 2>&1 &
+    sleep 1
+    for j in $(seq 2 $players); do
+        PM_DIRECT_STUN=0 runtime/build/pm_net.exe --direct-join 127.0.0.1:28220 --game-listen $((28099 + j)) > regress_out/direct_join$j.log 2>&1 &
+        sleep 1 # join order = player order
+    done
+fi
 env $common "$@" PM_NET_PLAYERS=$players PM_NET_DUMP=${NET_DUMP:+regress_out/nd_host} PM_NAND_DIR=regress_out/nand_net_host PM_NET=host PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}host${sfx}.script)" runtime/$build/projectm.exe > regress_out/net_host.log 2>&1 &
 hostpid=$!
 sleep ${JOIN_DELAY:-2} # JOIN_DELAY=<s>: the joiner arrives that much later (host waits at its scMelee)
@@ -64,14 +76,14 @@ fi
 extra=
 for j in $(seq 3 $players); do
     js=tools/regress/net_${tag}join$j${sfx}.script; [ -f "$js" ] || js=tools/regress/net_${tag}join${sfx}.script
-    (sleep $((j - 1)); env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_j$j} PM_NAND_DIR=regress_out/nand_net_j$j PM_NET=join PM_NET_PORT=$joinport PM_GFX_BACKEND=null PM_INPUT_SCRIPT="$(cat $js)" runtime/$build/projectm.exe > regress_out/net_j$j.log 2>&1) &
+    (sleep $((j - 1)); env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_j$j} PM_NAND_DIR=regress_out/nand_net_j$j PM_NET=join PM_NET_PORT=${DIRECT:+$((28099 + j))}${DIRECT:-$joinport} PM_GFX_BACKEND=null PM_INPUT_SCRIPT="$(cat $js)" runtime/$build/projectm.exe > regress_out/net_j$j.log 2>&1) &
     extra="$extra $!"
 done
 env $jcommon "$@" PM_NET_DUMP=${NET_DUMP:+regress_out/nd_join} PM_NAND_DIR=regress_out/nand_net_join PM_NET=join PM_NET_PORT=$joinport PM_GFX_BACKEND=${JOIN_BACKEND:-vulkan} PM_INPUT_SCRIPT="$(cat tools/regress/net_${tag}join${sfx}.script)" runtime/$build/projectm.exe > regress_out/net_join.log 2>&1
 wait $hostpid
 for p in $extra; do wait $p; done
 [ -n "$specpid" ] && wait $specpid
-[ -n "$RELAY" ] && taskkill //F //IM pm_net.exe > /dev/null 2>&1
+[ -n "$RELAY$DIRECT" ] && taskkill //F //IM pm_net.exe > /dev/null 2>&1
 for s in host join $(for j in $(seq 3 $players); do echo j$j; done) ${SPEC:+spec}; do
     echo "== $s: $(grep -ac '^\[net\] frame [0-9]* in sync' regress_out/net_$s.log) in sync, $(grep -ac DESYNC regress_out/net_$s.log) desync, $(grep -ac "checkpoint differs" regress_out/net_$s.log) single differing"
     grep -a '^\[net\] \(state\|session\)\|^\*\*\* ' regress_out/net_$s.log

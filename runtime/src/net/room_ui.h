@@ -2,6 +2,8 @@
 // overlay from the same net::LobbyClient state. Call between ImGui::Begin/End once the client is signed in.
 //   Not in a room: host (public or private), join with a code, public room list.
 //   In a room: code (private), players P1-P4 (P3/P4 later), spectators, kick (host), invite friends, start / leave.
+// Direct play (c.direct, netrelay/direct.inl): DrawDirect, the same screens without Steam: host with a join code,
+// join with a code or an address, "Let in" for a player whose router blocks the way.
 #pragma once
 #include "imgui.h"
 #include "lobby_client.h"
@@ -18,10 +20,127 @@ inline int RoomCodeFilter(ImGuiInputTextCallbackData* d)
     return 0;
 }
 
+inline int DirectTargetFilter(ImGuiInputTextCallbackData* d)
+{
+    return std::isalnum(d->EventChar) || d->EventChar == '-' || d->EventChar == '.' || d->EventChar == ':' ? 0 : 1;
+}
+
+// Direct play: join codes or addresses, no Steam. 2-4 players, no spectators.
+inline void DrawDirect(LobbyClient& c, float s)
+{
+    using S = LobbyClient;
+    static int port = 28120;
+    static char target[64] = "", letIn[64] = "";
+    const ImVec4 gold(1, 0.85f, 0.4f, 1);
+    if (c.state == S::Ready)
+    {
+        ImGui::SeparatorText("Host a room");
+        ImGui::TextDisabled("You get a join code for your friends. Nothing to set up on most routers.");
+        ImGui::SetNextItemWidth(110 * s);
+        ImGui::InputInt("UDP port", &port, 0);
+        port = port < 1024 || port > 65535 ? 28120 : port;
+        ImGui::SameLine();
+        if (ImGui::Button("Host room"))
+            c.HostDirect(port);
+
+        ImGui::SeparatorText("Join a room");
+        ImGui::SetNextItemWidth(260 * s);
+        const bool enter = ImGui::InputTextWithHint("##target", "ABCDE-12345 or 192.168.1.20", target, sizeof(target),
+            ImGuiInputTextFlags_CallbackCharFilter | ImGuiInputTextFlags_EnterReturnsTrue, DirectTargetFilter);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!target[0] || c.directJoining);
+        if (ImGui::Button(c.directJoining ? "Connecting..." : "Join") || (enter && target[0] && !c.directJoining))
+            c.JoinDirect(target);
+        ImGui::EndDisabled();
+        if (c.directJoining)
+        {
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel"))
+                c.Leave();
+        }
+        ImGui::TextDisabled("The host's join code, or the host's address on your network or VPN.");
+        if (c.directJoining && !c.directMyCode.empty())
+        {
+            ImGui::Text("Your code:");
+            ImGui::SameLine();
+            ImGui::TextColored(gold, "%s", c.directMyCode.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Copy"))
+                ImGui::SetClipboardText(c.directMyCode.c_str());
+            ImGui::TextWrapped("Not getting in? Send this code to the host: they paste it under \"Let a player in\".");
+        }
+        return;
+    }
+    if (c.state != S::Hosting && c.state != S::Joined)
+        return;
+    const bool host = c.state == S::Hosting;
+    if (host)
+    {
+        if (!c.roomCode.empty())
+        {
+            ImGui::Text("Join code:");
+            ImGui::SameLine();
+            ImGui::TextColored(gold, "%s", c.roomCode.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Copy"))
+                ImGui::SetClipboardText(c.roomCode.c_str());
+        }
+        else
+            ImGui::TextUnformatted("No join code (no internet address found).");
+        ImGui::TextDisabled("On your own network or a VPN: %s%s", c.directLan.c_str(), c.directUpnp ? "   Router port opened (UPnP)." : "");
+    }
+    ImGui::SeparatorText("Players");
+    const S::Member* slot[5] = {};
+    for (const S::Member& m : c.members)
+        if (m.slot >= 1 && m.slot <= 4)
+            slot[m.slot] = &m;
+    for (int p = 1; p <= 4; ++p)
+    {
+        ImGui::PushID(p);
+        if (const S::Member* m = slot[p])
+        {
+            ImGui::Text("P%d  %s", p, m->name.c_str());
+            if (host && p >= 2)
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Kick"))
+                    c.Kick(m->id);
+            }
+        }
+        else
+            ImGui::TextDisabled("P%d  open", p);
+        ImGui::PopID();
+    }
+    if (host && ImGui::CollapsingHeader("Let a player in (if their code cannot connect)"))
+    {
+        ImGui::TextDisabled("A friend who cannot get in sees a code of their own. Paste it here.");
+        ImGui::SetNextItemWidth(200 * s);
+        ImGui::InputTextWithHint("##letin", "their code", letIn, sizeof(letIn), ImGuiInputTextFlags_CallbackCharFilter, DirectTargetFilter);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!letIn[0]);
+        if (ImGui::Button("Let in"))
+            c.LetIn(letIn), letIn[0] = 0;
+        ImGui::EndDisabled();
+    }
+    ImGui::Separator();
+    if (host)
+    {
+        ImGui::BeginDisabled(c.peerName.empty());
+        if (ImGui::Button("Start match"))
+            c.StartMatch();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+    }
+    if (ImGui::Button(host ? "Close room" : "Leave room"))
+        c.Leave();
+}
+
 // s: UI scale. Up to 4 players: P1 host, P2-P4 the first members who joined to play.
 inline void DrawRooms(LobbyClient& c, float s)
 {
     using S = LobbyClient;
+    if (c.direct)
+        return DrawDirect(c, s);
     static int privateRoom = 0;
     static char code[16] = "";
     if (c.state == S::Ready)

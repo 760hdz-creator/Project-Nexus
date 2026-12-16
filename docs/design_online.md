@@ -404,3 +404,31 @@ that long: rollbacks of 6-8 frames). `NET_DUMP=1` keeps the masked set per check
   the host relay opens one game connection per extra player (Steam channel 0; tests: --player-listen <port>).
 - Test: PLAYERS=3|4 sh tools/net_test.sh (extra joiners null backend, connect after the main joiner).
 - Open: intermittent late-joiner DESYNC where only sound buffers differ (see STATE.md).
+
+## Direct play (2026-12-15): the second way to connect, no Steam (netrelay/direct.inl)
+- User ask: netplay as a second option in all 3 games, like Project Gauntlet's (join codes, direct address, no
+  server of ours). The game is unchanged: as with Steam it talks TCP to pm_net on 127.0.0.1:28100
+  (PM_NET=host|join), so vanilla, Project+ and REX all get it, with the same boot sync, shared menus and rollback.
+- pm_net `--direct-control <port>` (launcher and in-game overlay; text protocol in direct.inl's header, a superset
+  of the room lines of `--control`), or `--direct-host <n>` / `--direct-join <target>` for tests.
+- Link per joiner (star, like players 3-4 over Steam): UDP, packets `'N' 'X' type conn(4)`: SYN/SYNACK, DATA
+  (seq + up to 1100 bytes), ACK (next expected + 64-bit map of segments held after a gap), PUNCH, BYE. The stream
+  is in order and without loss: resend on the ack map (after 1.25 round trips) or on a timeout (2 x round trip +
+  10 ms, 30..1000 ms, x1.5 per timeout; first resend already when 3 later segments arrived), window 64..2048 segments (grows per ack, halves on a loss, once per round
+  trip). Small segments (pad inputs) are repeated with the next ones, so a lost input costs one frame, not a
+  timeout. Frames in the stream: `{channel, length16, bytes}`; channel 0 = game bytes, 1 = our text lines (HELLO
+  <tag>, WELCOME, ROOM <count> <slot>, START <players>, KICK, REFUSE <text>).
+- Host: UDP port 28120 (or any free one), UPnP AddPortMapping (1 h lease, then permanent; removed on exit), STUN
+  from the play socket (Google + Cloudflare: two different answers = symmetric NAT). Join code = public IPv4 +
+  port, 10 Crockford base-32 characters (XXXXX-XXXXX), the same format as Project Gauntlet. "Let in": the host
+  sends PUNCH packets to a joiner's own code for 2 minutes (hole punching from both sides).
+- Room: joiners are P2-P4 in join order; the build tag (LobbyClient::MakeTag) must match or the joiner is refused
+  with both tags in the message. START: the host relay opens one connection per joiner to the game's port, each
+  joiner relay listens on 28100 before it says GO. A link without packets for 15 s is closed. The relay exits
+  with the game.
+- Privacy: no address and no code goes to logs/pm_net.log (lines are logged by their first word).
+- UI: net/room_ui.h DrawDirect (launcher Online panel and in-game overlay, which now both ask "Steam rooms" or
+  "Direct play" first; the overlay no longer starts Steam by itself). No spectators in direct play yet.
+- Tests: scratch harness (fake games, 10 MB each way + 200 small round trips, PM_DIRECT_LAG / PM_DIRECT_LOSS,
+  4 players, wrong tag); `DIRECT=1 sh tools/net_test.sh` runs real games through it. NOT tested: two homes over
+  the internet, UPnP on a real router (this house's router has none), Linux build, the UI by hand.

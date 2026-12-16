@@ -4,6 +4,8 @@
 // ephemeral 127.0.0.1 port, starts `pm_net --control <port>` and talks to it in text lines. On "GO" the
 // caller starts (or arms) the session as host or joiner on port 28100, or as a spectator (port 28110); pm_net
 // relays it over Steam.
+// Direct play (netrelay/direct.inl), the second way: Start(..., true) runs `pm_net --direct-control <port>`, no
+// Steam: the host gets a join code (or gives its address), joiners type it. Same GO and the same game session.
 // Windows and Linux (fork/exec + POSIX sockets under the winsock names).
 #pragma once
 #ifdef _WIN32
@@ -79,6 +81,12 @@ struct LobbyClient
     std::string goRole; // "host"/"join"/"spectate" once the match should start; the caller takes it
     int goPlayers = 2;  // host: players in the session (GO host <peer> <players>)
     std::string tag;    // "<game id>:<exe hash>": only identical builds list each other
+    // Direct play
+    bool direct = false;          // this client runs pm_net --direct-control
+    bool directUpnp = false;      // host: the router forwarded the port
+    std::string directLan, directNat; // host: "address:port" on the local network; open|symmetric|unknown
+    std::string directMyCode;     // joiner: its own code, for the host's "Let in"
+    bool directJoining = false;   // joiner: connecting
 
     // FNV-64 of a file (the game exe: generated code + runtime; different builds would desync).
     static uint64_t FileHash(const std::filesystem::path& file)
@@ -128,8 +136,10 @@ struct LobbyClient
         messageError = true;
     }
 
-    void Start(const std::filesystem::path& pmNet, const std::filesystem::path& log)
+    void Start(const std::filesystem::path& pmNet, const std::filesystem::path& log, bool directMode = false)
     {
+        direct = directMode;
+        const char* const mode = direct ? "--direct-control" : "--control";
 #ifdef _WIN32
         WSADATA wsa;
         WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -143,7 +153,7 @@ struct LobbyClient
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         if (bind(listener, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(listener, 1) != 0 ||
             getsockname(listener, reinterpret_cast<sockaddr*>(&a), &len) != 0)
-            return Fail("Could not open a local port for Steam.");
+            return Fail("Could not open a local port for the online helper.");
         LcNonBlocking(listener);
         if (!std::filesystem::exists(pmNet))
             return Fail(std::string(kPmNetName) + " is not built (cmake --build <build dir> --target pm_net).");
@@ -159,7 +169,7 @@ struct LobbyClient
             if (fd >= 0)
                 dup2(fd, 1), dup2(fd, 2), close(fd);
             if (chdir(dir.c_str()) == 0)
-                execl(exe.c_str(), exe.c_str(), "--control", port.c_str(), (char*)nullptr);
+                execl(exe.c_str(), exe.c_str(), mode, port.c_str(), (char*)nullptr);
             _exit(127);
         }
         if (proc < 0)
@@ -171,7 +181,7 @@ struct LobbyClient
         si.dwFlags = STARTF_USESTDHANDLES;
         si.hStdOutput = si.hStdError = out;
         PROCESS_INFORMATION pi{};
-        std::wstring cmd = L"\"" + pmNet.wstring() + L"\" --control " + std::to_wstring(ntohs(a.sin_port));
+        std::wstring cmd = L"\"" + pmNet.wstring() + (direct ? L"\" --direct-control " : L"\" --control ") + std::to_wstring(ntohs(a.sin_port));
         const BOOL ok = CreateProcessW(pmNet.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
             pmNet.parent_path().c_str(), &si, &pi);
         if (out != INVALID_HANDLE_VALUE)
@@ -182,7 +192,7 @@ struct LobbyClient
         proc = pi.hProcess;
 #endif
         state = Starting;
-        message = "Starting Steam...";
+        message = direct ? "Starting..." : "Starting Steam...";
         messageError = false;
     }
 
@@ -213,6 +223,8 @@ struct LobbyClient
         roomPrivate = false;
         watching = false;
         watchers = 0;
+        directLan.clear(), directNat.clear(), directMyCode.clear();
+        directUpnp = directJoining = false;
     }
 
     void Send(const std::string& line)
@@ -233,6 +245,9 @@ struct LobbyClient
     void JoinCode(const std::string& code) { watching = false; message = "Looking for room " + code + "..."; messageError = false; Send("CODE " + tag + " " + code); }
     void Watch(const std::string& id) { watching = true; Send("WATCH " + id); }
     void StartMatch() { Send("START"); }
+    void HostDirect(int port) { message = "Opening the room...", messageError = false; Send("DHOST " + tag + " " + std::to_string(port)); }
+    void JoinDirect(const std::string& target) { directMyCode.clear(), directJoining = true, messageError = false; Send("DJOIN " + tag + " " + target); }
+    void LetIn(const std::string& code) { Send("LETIN " + code); }
     void Kick(const std::string& id) { Send("KICK " + id); }
     void LoadFriends() { friendsNext.clear(); friendsLoading = true; Send("FRIENDS"); }
     void InviteTo(const std::string& id, const std::string& name) { Send("INVITE_TO " + id); message = "Invite sent to " + name + "."; messageError = false; }
@@ -241,9 +256,10 @@ struct LobbyClient
         Send("LEAVE");
         state = Ready, peerName.clear(), message.clear(), watching = false, watchers = 0;
         members.clear(), roomCode.clear(), roomPrivate = false;
+        directLan.clear(), directNat.clear(), directMyCode.clear(), directUpnp = directJoining = false;
         Refresh();
     }
-    // "K7QF2M" -> "K7Q-F2M"
+    // "K7QF2M" -> "K7Q-F2M" (direct play codes come with their dash)
     static std::string ShowCode(const std::string& c) { return c.size() == 6 ? c.substr(0, 3) + "-" + c.substr(3) : c; }
 
     void Line(const std::string& l)
@@ -264,6 +280,15 @@ struct LobbyClient
         else if (cmd == "HOSTED")
             state = Hosting, roomCode = word(1), roomPrivate = !roomCode.empty(), messageError = false,
             message = roomPrivate ? "Private room open. Give your friends the code or invite them." : "Room open. Waiting for a player to join...";
+        else if (cmd == "DHOSTED")
+            state = Hosting, roomPrivate = true, roomCode = word(0) == "-" ? std::string() : word(0), directLan = word(1),
+            directUpnp = word(2) == "1", directNat = word(3), messageError = false;
+        else if (cmd == "MYCODE")
+            directMyCode = word(0);
+        else if (cmd == "NOTE")
+            message = arg, messageError = false;
+        else if (cmd == "ROOM" && direct && state == Joined)
+            roomNext.clear(); // a joiner has no code to show
         else if (cmd == "ROOM")
             roomPrivate = word(0) == "priv", roomCode = word(1) == "-" ? std::string() : word(1), roomNext.clear();
         else if (cmd == "MEMBER")
@@ -294,7 +319,7 @@ struct LobbyClient
         else if (cmd == "LIST_END")
             listing = false;
         else if (cmd == "JOINED")
-            state = Joined, messageError = false,
+            state = Joined, messageError = false, directJoining = false,
             message = watching ? "Watching. The match shows here once the host starts it." : "In the room. Waiting for the host to start...";
         else if (cmd == "JOIN_FAILED")
             message = "Could not join that lobby (full or gone).", messageError = true;
@@ -311,7 +336,11 @@ struct LobbyClient
         else if (cmd == "GO")
             goRole = word(0), goPlayers = word(0) == "host" && !word(2).empty() ? std::atoi(word(2).c_str()) : 2;
         else if (cmd == "ERROR")
-            message = arg, messageError = true;
+        {
+            message = arg, messageError = true, directJoining = false;
+            if (direct && state == Joined) // the room is gone
+                state = Ready, members.clear(), peerName.clear();
+        }
     }
 
     // Once per frame.
@@ -333,7 +362,8 @@ struct LobbyClient
                     proc = -1;
 #endif
                 if (exited)
-                    Fail("Steam is not available (is the Steam client running?). Details: logs/pm_net.log");
+                    Fail(direct ? "The online helper (pm_net) closed. Details: logs/pm_net.log"
+                                : "Steam is not available (is the Steam client running?). Details: logs/pm_net.log");
                 return;
             }
             LcNonBlocking(ctl);
@@ -344,10 +374,12 @@ struct LobbyClient
             const int k = int(recv(ctl, buf, sizeof(buf), 0));
             if (k == 0 || (k < 0 && !LcWouldBlock()))
             {
-                const bool went = !goRole.empty();
+                const bool went = !goRole.empty(), wasDirect = direct;
                 const std::string error = messageError ? message : std::string(); // pm_net's last ERROR
                 Stop();
-                if (!went)
+                if (!went && wasDirect)
+                    message = error.empty() ? "The online helper (pm_net) closed. Details: logs/pm_net.log" : error, messageError = true;
+                else if (!went)
                     message = error.empty() ? "Steam closed. Details: logs/pm_net.log" : error + " (is the Steam client running?)",
                     messageError = true;
                 return;

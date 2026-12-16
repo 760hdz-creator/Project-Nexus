@@ -98,8 +98,6 @@ void OpenMenu()
     g_padPrimed = false; // the A that opened the screen is not a press inside it
     if (g_client.tag.empty())
         g_client.tag = net::LobbyClient::MakeTag(GameId(), ExePath());
-    if (g_client.state == net::LobbyClient::Off && !g_armed)
-        g_client.Start(PmNet(), Root() / "logs" / "pm_net.log");
     std::printf("[online] menu opened\n");
     std::fflush(stdout);
 }
@@ -276,18 +274,33 @@ void Draw()
         {
             using S = net::LobbyClient;
             S& c = g_client;
-            ImGui::TextWrapped("1 vs 1 rollback netplay over Steam rooms (public, or private with a code). Both players need the same build. B or Esc closes.");
+            ImGui::TextWrapped("Rollback netplay, 2 to 4 players. Both players need the same build. B or Esc closes.");
             ImGui::Separator();
             if (c.state == S::Off)
             {
+                // Two ways (docs/design_online.md "Direct play"): Steam rooms, or a join code / address without Steam.
+                ImGui::TextWrapped("Steam rooms: public or private rooms, invites, spectators. Steam must be running.");
                 if (ImGui::Button("Connect to Steam"))
                     c.Start(PmNet(), Root() / "logs" / "pm_net.log");
+                ImGui::Spacing();
+                ImGui::TextWrapped("Direct play: no Steam. The host gets a join code, the others type it in.");
+                if (ImGui::Button("Direct play"))
+                    c.Start(PmNet(), Root() / "logs" / "pm_net.log", true);
             }
             else if (c.state == S::Starting)
-                ImGui::TextUnformatted("Starting Steam...");
+                ImGui::TextUnformatted(c.direct ? "Starting..." : "Starting Steam...");
             else
             {
-                ImGui::Text("Signed in as %s", c.me.c_str());
+                if (c.direct)
+                    ImGui::TextUnformatted("Direct play (no Steam)");
+                else
+                    ImGui::Text("Signed in as %s", c.me.c_str());
+                if (c.state == S::Ready && !c.directJoining)
+                {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Back"))
+                        c.Stop();
+                }
                 net::DrawRooms(c, s);
             }
             if (!c.message.empty())
