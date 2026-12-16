@@ -349,6 +349,41 @@ namespace
         return std::string(v.name) + " removed (" + std::to_string(n) + " files)." + (ec ? " Some files were in use." : "");
     }
 
+    // "Add to Steam" on the front of the launcher; the result shows in the status line.
+    void AddToSteamButton(std::string& status, bool& statusError)
+    {
+        // steamsc::AddToSteam waits up to 30 s for Steam to close: run it off the UI thread.
+        static std::atomic<bool> adding{ false };
+        static std::mutex resultLock;
+        static std::string result;
+        ImGui::BeginDisabled(adding);
+        if (ImGui::Button(adding ? "Adding..." : "Add to Steam"))
+        {
+            adding = true;
+            std::thread([r = root] {
+#ifdef _WIN32
+                const fs::path target = r / "runtime" / "build" / "launcher.exe", icon = r / "runtime" / "res" / "icon.ico";
+#else
+                // The start script (sets the working dir, then runs runtime/build_linux/launcher).
+                const fs::path target = r / "ProjectNexus.sh", icon = r / "runtime" / "res" / "icon.png";
+#endif
+                std::string msg = steamsc::AddToSteam("Project Nexus", target, icon,
+                    { { r / "installer" / "art" / "background.jpg", "_hero" }, { r / "installer" / "art" / "logo.jpg", "_logo" },
+                      { r / "runtime" / "res" / "launcher_bg.jpg", "" } });
+                std::lock_guard<std::mutex> g(resultLock);
+                result = msg;
+                adding = false;
+            }).detach();
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Adds Project Nexus to your Steam library (Big Picture, Steam Deck-style controller setup,\nlaunching from Steam). Steam closes and reopens if it is running.");
+        std::lock_guard<std::mutex> g(resultLock);
+        if (!result.empty())
+            status = result, statusError = false, result.clear();
+    }
+
+    std::string forceTab;
     void DrawSettings(bool& open, float scale, bool canPlay, bool& openControls, bool busy)
     {
         if (!open)
@@ -361,148 +396,150 @@ namespace
         ImGui::PopStyleVar();
         if (!visible)
             return ImGui::End();
-        ImGui::TextUnformatted("Volume");
-        ImGui::Separator();
-        bool changed = false;
-        ImGui::PushItemWidth(-1);
-        ImGui::TextUnformatted("Master");
-        changed |= ImGui::SliderInt("##master", &mixer.master, 0, 100, "%d%%");
-        ImGui::TextUnformatted("Music");
-        changed |= ImGui::SliderInt("##music", &mixer.music, 0, 100, "%d%%");
-        ImGui::TextUnformatted("Sound effects and voices");
-        changed |= ImGui::SliderInt("##sfx", &mixer.sfx, 0, 100, "%d%%");
-        ImGui::PopItemWidth();
-        if (changed)
-            SaveMixer();
-        ImGui::Spacing();
-        if (ImGui::Button("Reset to 100%"))
-            mixer = Mixer{}, SaveMixer();
-        ImGui::Spacing();
-        ImGui::TextDisabled("Applies the next time a game starts. Works in all three games and online\n(only your own speakers change).");
-        ImGui::Spacing();
-        ImGui::TextUnformatted("Graphics");
-        ImGui::Separator();
+        // Categories. The window keeps one width; its height follows the open tab.
+        ImGui::Dummy(ImVec2(476 * scale, 0));
+        // forceTab: a tab to open (PM_LAUNCHER_OPEN=settings:<tab>, layout tests).
+        auto tab = [&](const char* name) { return ImGui::BeginTabItem(name, nullptr, forceTab == name ? ImGuiTabItemFlags_SetSelected : 0); };
+        if (ImGui::BeginTabBar("##settings"))
         {
-            // The game renders at the window's resolution (fullscreen: the display's). WebGPU on D3D12 / Vulkan /
-            // D3D11: the same options on AMD, NVIDIA and Intel.
-            static const char* const sizes[] = { "1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160" };
-            static const int msaa[] = { 1, 4 }, aniso[] = { 1, 2, 4, 8, 16 }; // Dawn: MSAA 1 or 4 only
-            static const char* const msaaN[] = { "Off", "4x" };
-            static const char* const anisoN[] = { "Off", "2x", "4x", "8x", "16x" };
-#ifdef _WIN32
-            static const char* const apis[] = { "auto", "d3d12", "vulkan", "d3d11" };
-            static const char* const apiN[] = { "Automatic", "Direct3D 12", "Vulkan", "Direct3D 11" };
-            constexpr int kApis = 4;
-#else
-            static const char* const apis[] = { "auto", "vulkan" };
-            static const char* const apiN[] = { "Automatic", "Vulkan" };
-            constexpr int kApis = 2;
-#endif
-            bool g = false;
-            char cur[24];
-            std::snprintf(cur, sizeof(cur), "%dx%d", gfx.width, gfx.height);
-            ImGui::PushItemWidth(220 * scale);
-            if (ImGui::BeginCombo("Window resolution", cur))
+            if (tab("Display"))
             {
-                for (const char* sz : sizes)
-                    if (ImGui::Selectable(sz, std::string(sz) == cur))
-                        std::sscanf(sz, "%dx%d", &gfx.width, &gfx.height), g = true;
-                ImGui::EndCombo();
-            }
-            int m = 0, a = 0, b = 0;
-            for (int i = 0; i < 2; i++) m = msaa[i] == gfx.msaa ? i : m;
-            for (int i = 0; i < 5; i++) a = aniso[i] == gfx.aniso ? i : a;
-            for (int i = 0; i < kApis; i++) b = gfx.backend == apis[i] ? i : b;
-            if (ImGui::Combo("Anti-aliasing (MSAA)", &m, msaaN, 2)) gfx.msaa = msaa[m], g = true;
-            if (ImGui::Combo("Anisotropic filtering", &a, anisoN, 5)) gfx.aniso = aniso[a], g = true;
-            if (ImGui::Combo("Graphics API", &b, apiN, kApis)) gfx.backend = apis[b], g = true;
-            g |= ImGui::Checkbox("VSync", &gfx.vsync);
-            ImGui::PopItemWidth();
-            if (g)
-                SaveMixer();
-            ImGui::TextDisabled("In a game: F10 or L3+R3 opens the same settings.");
-        }
-        ImGui::Spacing();
-        ImGui::TextUnformatted("Controls");
-        ImGui::Separator();
-        ImGui::TextWrapped("Rebind buttons, sticks and triggers for players 1-4 (keyboard or any controller). "
-                           "In a game, press F1 at any time. Saved for all three games.");
-        ImGui::BeginDisabled(!canPlay);
-        if (ImGui::Button("Open controls (starts the selected game)"))
-            openControls = true, open = false;
-        ImGui::EndDisabled();
-        if (!canPlay)
-            ImGui::TextDisabled("Set up the selected game first.");
-        ImGui::Spacing();
-        ImGui::TextUnformatted("Steam");
-        ImGui::Separator();
-        ImGui::TextWrapped("Adds Project Nexus to your Steam library (for Big Picture, Steam Deck-style controller setup, "
-                           "and launching from Steam). Steam closes and reopens if it is running.");
-        {
-            // steamsc::AddToSteam waits up to 30 s for Steam to close: run it off the UI thread.
-            static std::atomic<bool> adding{ false };
-            static std::mutex resultLock;
-            static std::string result;
-            ImGui::BeginDisabled(adding);
-            if (ImGui::Button(adding ? "Adding..." : "Add to Steam"))
+                ImGui::Spacing();
             {
-                adding = true;
-                std::thread([r = root] {
-#ifdef _WIN32
-                    const fs::path target = r / "runtime" / "build" / "launcher.exe", icon = r / "runtime" / "res" / "icon.ico";
-#else
-                    // The start script (sets the working dir, then runs runtime/build_linux/launcher).
-                    const fs::path target = r / "ProjectNexus.sh", icon = r / "runtime" / "res" / "icon.png";
-#endif
-                    std::string msg = steamsc::AddToSteam("Project Nexus", target, icon,
-                        { { r / "installer" / "art" / "background.jpg", "_hero" }, { r / "installer" / "art" / "logo.jpg", "_logo" },
-                          { r / "runtime" / "res" / "launcher_bg.jpg", "" } });
-                    std::lock_guard<std::mutex> g(resultLock);
-                    result = msg;
-                    adding = false;
-                }).detach();
-            }
-            ImGui::EndDisabled();
-            std::lock_guard<std::mutex> g(resultLock);
-            if (!result.empty())
-                ImGui::TextDisabled("%s", result.c_str());
-        }
-        ImGui::Spacing();
-        ImGui::TextUnformatted("Remove a game");
-        ImGui::Separator();
-        ImGui::TextWrapped("Deletes a game's build from this PC (about 1-2 GB). Your saves and settings stay; SET UP builds it again.");
-        static bool withFiles = false;
-        static std::string removed;
-        for (int i = 0; i < kCount; i++)
-        {
-            const Version& v = kVersions[i];
-            const bool built = fs::exists(GameLib(v)) || fs::exists(root / "assets" / (std::string(v.image) + ".elf"));
-            ImGui::PushID(i);
-            ImGui::BeginDisabled(!built || busy);
-            if (ImGui::Button("Remove"))
-                ImGui::OpenPopup("confirm");
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            ImGui::Text("%s%s", v.name, built ? "" : "  (not set up)");
-            if (ImGui::BeginPopupModal("confirm", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-            {
-                ImGui::Text("Remove %s?", v.name);
-                if (v.modDir)
-                    ImGui::Checkbox("Also delete the copied mod files (you will need the download again)", &withFiles);
-                if (ImGui::Button("Remove", ImVec2(120 * scale, 0)))
+                // The game renders at the window's resolution (fullscreen: the display's). WebGPU on D3D12 / Vulkan /
+                // D3D11: the same options on AMD, NVIDIA and Intel.
+                static const char* const sizes[] = { "1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160" };
+                static const int msaa[] = { 1, 4 }, aniso[] = { 1, 2, 4, 8, 16 }; // Dawn: MSAA 1 or 4 only
+                static const char* const msaaN[] = { "Off", "4x" };
+                static const char* const anisoN[] = { "Off", "2x", "4x", "8x", "16x" };
+    #ifdef _WIN32
+                static const char* const apis[] = { "auto", "d3d12", "vulkan", "d3d11" };
+                static const char* const apiN[] = { "Automatic", "Direct3D 12", "Vulkan", "Direct3D 11" };
+                constexpr int kApis = 4;
+    #else
+                static const char* const apis[] = { "auto", "vulkan" };
+                static const char* const apiN[] = { "Automatic", "Vulkan" };
+                constexpr int kApis = 2;
+    #endif
+                bool g = false;
+                char cur[24];
+                std::snprintf(cur, sizeof(cur), "%dx%d", gfx.width, gfx.height);
+                ImGui::PushItemWidth(220 * scale);
+                if (ImGui::BeginCombo("Window resolution", cur))
                 {
-                    removed = RemoveGame(v, withFiles && v.modDir);
-                    ImGui::CloseCurrentPopup();
+                    for (const char* sz : sizes)
+                        if (ImGui::Selectable(sz, std::string(sz) == cur))
+                            std::sscanf(sz, "%dx%d", &gfx.width, &gfx.height), g = true;
+                    ImGui::EndCombo();
                 }
-                ImGui::SameLine();
-                if (ImGui::Button("Cancel", ImVec2(120 * scale, 0)))
-                    ImGui::CloseCurrentPopup();
-                ImGui::EndPopup();
+                int m = 0, a = 0, b = 0;
+                for (int i = 0; i < 2; i++) m = msaa[i] == gfx.msaa ? i : m;
+                for (int i = 0; i < 5; i++) a = aniso[i] == gfx.aniso ? i : a;
+                for (int i = 0; i < kApis; i++) b = gfx.backend == apis[i] ? i : b;
+                if (ImGui::Combo("Anti-aliasing (MSAA)", &m, msaaN, 2)) gfx.msaa = msaa[m], g = true;
+                if (ImGui::Combo("Anisotropic filtering", &a, anisoN, 5)) gfx.aniso = aniso[a], g = true;
+                if (ImGui::Combo("Graphics API", &b, apiN, kApis)) gfx.backend = apis[b], g = true;
+                g |= ImGui::Checkbox("VSync", &gfx.vsync);
+                ImGui::PopItemWidth();
+                if (g)
+                    SaveMixer();
+                ImGui::TextDisabled("In a game: F10 or L3+R3 opens the same settings.");
             }
-            ImGui::PopID();
+                ImGui::EndTabItem();
+            }
+            if (tab("Audio"))
+            {
+                ImGui::Spacing();
+            bool changed = false;
+            ImGui::PushItemWidth(-1);
+            ImGui::TextUnformatted("Master");
+            changed |= ImGui::SliderInt("##master", &mixer.master, 0, 100, "%d%%");
+            ImGui::TextUnformatted("Music");
+            changed |= ImGui::SliderInt("##music", &mixer.music, 0, 100, "%d%%");
+            ImGui::TextUnformatted("Sound effects and voices");
+            changed |= ImGui::SliderInt("##sfx", &mixer.sfx, 0, 100, "%d%%");
+            ImGui::PopItemWidth();
+            if (changed)
+                SaveMixer();
+            ImGui::Spacing();
+            if (ImGui::Button("Reset to 100%"))
+                mixer = Mixer{}, SaveMixer();
+            ImGui::Spacing();
+            ImGui::TextDisabled("Applies the next time a game starts. Works in all three games and online\n(only your own speakers change).");
+                ImGui::EndTabItem();
+            }
+            if (tab("Controls"))
+            {
+                ImGui::Spacing();
+            ImGui::TextWrapped("Rebind buttons, sticks and triggers for players 1-4 (keyboard or any controller). "
+                               "In a game, press F1 at any time. Saved for all three games.");
+            ImGui::BeginDisabled(!canPlay);
+            if (ImGui::Button("Open controls (starts the selected game)"))
+                openControls = true, open = false;
+            ImGui::EndDisabled();
+            if (!canPlay)
+                ImGui::TextDisabled("Set up the selected game first.");
+                ImGui::EndTabItem();
+            }
+            if (tab("Online"))
+            {
+                ImGui::Spacing();
+            const char* modes[] = { "Lockstep (Dolphin-style: waits, never rewinds)", "Rollback (lowest input lag)",
+                                    "Smooth (recommended)" };
+            ImGui::PushItemWidth(320 * scale);
+            if (ImGui::Combo("Netcode", &netMode, modes, 3))
+                SaveMixer();
+            const char* delays[] = { "Auto (from the ping)", "1 frame", "2 frames", "3 frames", "4 frames",
+                                     "5 frames", "6 frames", "7 frames", "8 frames" };
+            int d = netDelay < 0 ? 0 : netDelay;
+            if (ImGui::Combo("Input delay", &d, delays, 9))
+                netDelay = d == 0 ? -1 : d, SaveMixer();
+            ImGui::PopItemWidth();
+            ImGui::TextWrapped("For Steam rooms and for Netplay (join code). When you host, these apply to every player. "
+                               "In a match: F2 shows ping and sync.");
+                ImGui::EndTabItem();
+            }
+            if (tab("Games"))
+            {
+                ImGui::Spacing();
+            ImGui::TextWrapped("Deletes a game's build from this PC (about 1-2 GB). Your saves and settings stay; SET UP builds it again.");
+            static bool withFiles = false;
+            static std::string removed;
+            for (int i = 0; i < kCount; i++)
+            {
+                const Version& v = kVersions[i];
+                const bool built = fs::exists(GameLib(v)) || fs::exists(root / "assets" / (std::string(v.image) + ".elf"));
+                ImGui::PushID(i);
+                ImGui::BeginDisabled(!built || busy);
+                if (ImGui::Button("Remove"))
+                    ImGui::OpenPopup("confirm");
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                ImGui::Text("%s%s", v.name, built ? "" : "  (not set up)");
+                if (ImGui::BeginPopupModal("confirm", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+                {
+                    ImGui::Text("Remove %s?", v.name);
+                    if (v.modDir)
+                        ImGui::Checkbox("Also delete the copied mod files (you will need the download again)", &withFiles);
+                    if (ImGui::Button("Remove", ImVec2(120 * scale, 0)))
+                    {
+                        removed = RemoveGame(v, withFiles && v.modDir);
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Cancel", ImVec2(120 * scale, 0)))
+                        ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
+                ImGui::PopID();
+            }
+            if (!removed.empty())
+                ImGui::TextDisabled("%s", removed.c_str());
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
         }
-        if (!removed.empty())
-            ImGui::TextDisabled("%s", removed.c_str());
+        forceTab.clear();
         ImGui::End();
     }
 
@@ -991,24 +1028,7 @@ namespace
                 }
             }
             if (online.state == S::Ready)
-            {
-                // Netcode (the host's choice is used by both players).
-                {
-                    const char* modes[] = { "Lockstep (Dolphin-style: waits, never rewinds)", "Rollback (lowest input lag)",
-                                            "Smooth (recommended)" };
-                    ImGui::SetNextItemWidth(320 * scale);
-                    if (ImGui::Combo("Netcode", &netMode, modes, 3))
-                        SaveMixer();
-                    const char* delays[] = { "Auto (from the ping)", "1 frame", "2 frames", "3 frames", "4 frames",
-                                             "5 frames", "6 frames", "7 frames", "8 frames" };
-                    int d = netDelay < 0 ? 0 : netDelay;
-                    ImGui::SetNextItemWidth(320 * scale);
-                    if (ImGui::Combo("Input delay", &d, delays, 9))
-                        netDelay = d == 0 ? -1 : d, SaveMixer();
-                    ImGui::TextDisabled("When you host, these apply to both players. In a match: F2 shows ping and sync.");
-                    ImGui::Separator();
-                }
-            }
+                ImGui::TextDisabled("Netcode and input delay: Settings > Online.");
             net::DrawRooms(online, scale);
         }
         if (!online.message.empty())
@@ -1303,6 +1323,15 @@ int main(int argc, char** argv)
     int stickY = 0, stickX = 0;
     bool padConnected = false;
     LoadMixer();
+    // Layout tests: PM_LAUNCHER_OPEN=settings[:<tab>] | online opens that panel at the start.
+    if (const char* e = std::getenv("PM_LAUNCHER_OPEN"))
+    {
+        const std::string o = e;
+        settingsOpen = o.compare(0, 8, "settings") == 0;
+        onlineOpen = o == "online";
+        if (o.size() > 9)
+            forceTab = o.substr(9);
+    }
     while (running)
     {
         const bool panelOpen = settingsOpen || onlineOpen || updatesOpen || setup.step == 4;
@@ -1562,7 +1591,7 @@ int main(int argc, char** argv)
         const float barY = H - 92 * scale;
         if (!status.empty())
         {
-            ImGui::SetCursorScreenPos(ImVec2(px0, barY - 40 * scale));
+            ImGui::SetCursorScreenPos(ImVec2(px0, barY - 58 * scale));
             ImGui::PushTextWrapPos(px1);
             ImGui::PushStyleColor(ImGuiCol_Text, statusError ? ImVec4(1, 0.55f, 0.48f, 1) : ImVec4(0.7f, 0.74f, 0.82f, 1));
             ImGui::TextWrapped("%s", status.c_str());
@@ -1570,12 +1599,33 @@ int main(int argc, char** argv)
             ImGui::PopTextWrapPos();
         }
         ImGui::PushFont(fonts.body);
-        ImGui::SetCursorScreenPos(ImVec2(px0, barY + 16 * scale));
+        ImGui::SetCursorScreenPos(ImVec2(px0, barY - 8 * scale));
         ImGui::Checkbox("Fullscreen", &settings.fullscreen);
         ImGui::SameLine(0, 24 * scale);
         if (ImGui::Button("Online..."))
             onlineOpen = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Steam rooms: public or private rooms, invites, spectators.");
         ImGui::SameLine(0, 16 * scale);
+        // Netplay: straight to direct play (join code or address, no Steam) in the same panel.
+        if (ImGui::Button("Netplay..."))
+        {
+            using S = net::LobbyClient;
+            if (online.state != S::Off && !online.direct && online.state != S::Hosting && online.state != S::Joined)
+                online.Stop(); // signed in to Steam but in no room: switch
+            if (online.state == S::Off)
+            {
+                onlineFor = settings.selected;
+                online.tag = S::MakeTag(kVersions[onlineFor].id, ExePath(kVersions[onlineFor]));
+                online.Start(root / "runtime" / PM_BUILD_DIR / net::kPmNetName, root / "logs" / "pm_net.log", true);
+            }
+            onlineOpen = true;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Play online with a join code or an address. No Steam needed.");
+        ImGui::SameLine(0, 16 * scale);
+        AddToSteamButton(status, statusError);
+        ImGui::SetCursorScreenPos(ImVec2(px0, barY + 30 * scale));
         {
             const bool avail = updater.state == upd::Updater::Available;
             if (avail)

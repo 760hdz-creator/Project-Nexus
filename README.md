@@ -119,7 +119,7 @@ Needs SteamOS 3.6 or newer (glibc 2.38+). It also works on other x86_64 Linux PC
    (or **Continue**). A terminal window downloads the latest version and starts the launcher.
 4. In the launcher, **SET UP** each game (it asks for your Brawl disc image, and for the Project+ / REX download).
    Do this in Desktop Mode: SET UP opens file pickers.
-5. **Settings > Add to Steam**, then go back to Game Mode: Project Nexus is in your library.
+5. Click **Add to Steam** on the launcher, then go back to Game Mode: Project Nexus is in your library.
 
 Instead of step 2 and 3, you can paste this into Konsole:
 `bash <(curl -fsSL https://git.8gramlabs.com/8gramlabs/Project-Nexus/raw/branch/main/installer/linux/install.sh)`
@@ -150,7 +150,7 @@ Updates: the launcher tells you when a new version is out and opens the download
 tarball over the old folder (your builds and saves stay).
 
 What works on Linux: all three games, the launcher (SET UP, PLAY, settings, controls), the in-game Online
-screen and **Settings > Add to Steam** (native or Flatpak Steam; the shortcut starts `ProjectNexus.sh`).
+screen and **Add to Steam** on the launcher (native or Flatpak Steam; the shortcut starts `ProjectNexus.sh`).
 All 12 scripted regression runs pass on Ubuntu 24.04 (WSL2) with the window on screen.
 Not tested yet: online over Steam on a real Linux PC or a Steam Deck. For now Linux players are matched only
 with other Linux players (Windows and Linux builds are not yet proven to stay in sync with each other).
@@ -162,7 +162,9 @@ with other Linux players (Windows and Linux builds are not yet proven to stay in
 - **Game cards:** Brawl, Project+, REX, each with its state (READY, NOT SET UP, SETTING UP). The big button is
   SET UP, PLAY or UPDATE GAME.
 - **Fullscreen:** start the game fullscreen.
-- **Online...:** online play, through Steam rooms or direct play with a join code (see below).
+- **Online...:** online play through Steam rooms (see below).
+- **Netplay...:** online play with a join code or an address, no Steam (direct play, see below).
+- **Add to Steam:** adds Project Nexus to your Steam library.
 - **Updates...:** checks the release page for a newer version and shows the release notes. It turns green
   (**Update available!**) when there is one: click it to download and install the update.
 - **Settings...:** see below.
@@ -190,13 +192,13 @@ the controller).
 
 ### Settings button
 
-| Section | What it does |
+| Tab | What it does |
 |---|---|
-| **Volume** | Master, Music, and Sound effects and voices sliders (0-100%), plus Reset to 100%. Applies the next time a game starts; works in all three games and online (only your own speakers change). |
-| **Graphics** | Window resolution, Anti-aliasing (MSAA: Off or 4x), Anisotropic filtering, Graphics API (Automatic, Direct3D 12, Vulkan, Direct3D 11) and VSync. In a game, F10 or L3+R3 opens the same settings. |
+| **Display** | Window resolution, Anti-aliasing (MSAA: Off or 4x), Anisotropic filtering, Graphics API (Automatic, Direct3D 12, Vulkan, Direct3D 11) and VSync. In a game, F10 or L3+R3 opens the same settings. |
+| **Audio** | Master, Music, and Sound effects and voices sliders (0-100%), plus Reset to 100%. Applies the next time a game starts; works in all three games and online (only your own speakers change). |
 | **Controls** | Rebind buttons, sticks and triggers for players 1-4 (keyboard or any controller, GameCube adapter included). "Open controls" starts the selected game with its controls window open (the game must be set up first). |
-| **Steam** | **Add to Steam** adds Project Nexus to your Steam library (Big Picture, Steam Deck-style controller setup, launching from Steam). Steam closes and reopens if it is running. |
-| **Remove a game** | Deletes a game's build from this PC (about 1-2 GB). Your saves and settings stay; SET UP builds it again. |
+| **Online** | Netcode (Smooth, Rollback or Lockstep) and Input delay (Auto from the ping, or 1-8 frames), for Steam rooms and Netplay. When you host, they apply to every player. |
+| **Games** | Deletes a game's build from this PC (about 1-2 GB). Your saves and settings stay; SET UP builds it again. |
 
 ### Collect logs button (bug reports)
 
@@ -273,8 +275,8 @@ There are two ways to connect. Both run the same online game (shared menus, roll
 
 **How to play online (direct play, no Steam)**
 
-1. In the launcher, select the game and click **Online...**, then **Direct play** (or use the Online tile in the
-   game's main menu and pick **Direct play**).
+1. In the launcher, select the game and click **Netplay...** (or use the Online tile in the game's main menu
+   and pick **Direct play**).
 2. **Host:** click **Host room**. You get a **join code** like `ABCDE-12345`: send it to your friends. The code
    is your internet address and port in another form, so only give it to people you would give your address to.
 3. **Join:** type the host's code and click **Join**. On the same network or a VPN (Tailscale, ZeroTier,
