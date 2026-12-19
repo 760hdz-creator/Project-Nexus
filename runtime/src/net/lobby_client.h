@@ -46,6 +46,10 @@ constexpr LcSocket kLcNoSocket = INVALID_SOCKET;
 inline void LcClose(LcSocket s) { closesocket(s); }
 inline void LcNonBlocking(LcSocket s) { u_long nb = 1; ioctlsocket(s, FIONBIO, &nb); }
 inline bool LcWouldBlock() { return WSAGetLastError() == WSAEWOULDBLOCK; }
+// The control sockets stay out of child processes. Inherited (the launcher starts the game, the game starts its own
+// pm_net, both with handle inheritance for the log file), a copy kept the link open after Stop() or after this
+// process ended, so the pm_net on the other end never saw it close and never exited.
+inline void LcNoInherit(LcSocket s) { SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0); }
 constexpr const char* kPmNetName = "pm_net.exe";
 #else
 using LcSocket = int;
@@ -53,6 +57,7 @@ constexpr LcSocket kLcNoSocket = -1;
 inline void LcClose(LcSocket s) { close(s); }
 inline void LcNonBlocking(LcSocket s) { fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK); }
 inline bool LcWouldBlock() { return errno == EWOULDBLOCK || errno == EAGAIN; }
+inline void LcNoInherit(LcSocket s) { fcntl(s, F_SETFD, fcntl(s, F_GETFD) | FD_CLOEXEC); } // see the Windows one
 constexpr const char* kPmNetName = "pm_net";
 #endif
 
@@ -155,6 +160,7 @@ struct LobbyClient
             getsockname(listener, reinterpret_cast<sockaddr*>(&a), &len) != 0)
             return Fail("Could not open a local port for the online helper.");
         LcNonBlocking(listener);
+        LcNoInherit(listener);
         if (!std::filesystem::exists(pmNet))
             return Fail(std::string(kPmNetName) + " is not built (cmake --build <build dir> --target pm_net).");
         std::error_code ec;
@@ -162,10 +168,11 @@ struct LobbyClient
 #ifndef _WIN32
         const std::string exe = pmNet.string(), port = std::to_string(ntohs(a.sin_port)), logPath = log.string(),
                           dir = pmNet.parent_path().string();
+        const bool big = std::filesystem::file_size(log, ec) > (1u << 20) && !ec; // appended (see Windows below)
         proc = fork();
         if (proc == 0)
         {
-            int fd = open(logPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            int fd = open(logPath.c_str(), O_WRONLY | O_CREAT | (big ? O_TRUNC : O_APPEND), 0644);
             if (fd >= 0)
                 dup2(fd, 1), dup2(fd, 2), close(fd);
             if (chdir(dir.c_str()) == 0)
@@ -176,7 +183,11 @@ struct LobbyClient
             return Fail("Could not start pm_net.");
 #else
         SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
-        HANDLE out = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        // Appended and shared: the launcher's pm_net and a game's pm_net both write this file. Opened for one
+        // writer it failed for the second one, which then ran with no log at all. Starts over past 1 MB.
+        const bool big = std::filesystem::file_size(log, ec) > (1u << 20) && !ec;
+        HANDLE out = CreateFileW(log.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+            big ? CREATE_ALWAYS : OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         STARTUPINFOW si{ sizeof(si) };
         si.dwFlags = STARTF_USESTDHANDLES;
         si.hStdOutput = si.hStdError = out;
@@ -351,6 +362,8 @@ struct LobbyClient
         if (ctl == kLcNoSocket)
         {
             ctl = accept(listener, nullptr, nullptr);
+            if (ctl != kLcNoSocket)
+                LcNoInherit(ctl);
             if (ctl == kLcNoSocket)
             {
 #ifdef _WIN32

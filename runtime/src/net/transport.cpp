@@ -138,6 +138,19 @@ void Reader(std::shared_ptr<Peer> peer, uint8_t from)
     std::fflush(stdout);
 }
 
+// A listening socket's bind option. Windows: exclusive, because it lets a second listener bind a port in use (with
+// SO_REUSEADDR, and by default for 127.0.0.1 next to 0.0.0.0): a pm_net left over from an earlier game held
+// 127.0.0.1:28100 and took the connection meant for this game, which then waited for its peer forever.
+void ListenOption(Socket l)
+{
+    int one = 1;
+#ifdef _WIN32
+    setsockopt(l, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&one), sizeof(one));
+#else
+    setsockopt(l, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
+#endif
+}
+
 void Started(Socket s)
 {
     int one = 1;
@@ -158,8 +171,7 @@ bool Listen(uint16_t port, void (*idle)(), int count)
     Socket l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (l == INVALID_SOCKET)
         return false;
-    int one = 1;
-    setsockopt(l, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
+    ListenOption(l);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
@@ -417,8 +429,7 @@ void SpecServe(uint16_t port)
     Socket l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (l == INVALID_SOCKET)
         return;
-    int one = 1;
-    setsockopt(l, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
+    ListenOption(l);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons(port);

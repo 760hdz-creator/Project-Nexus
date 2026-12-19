@@ -56,6 +56,7 @@ inline int closesocket(int s) { return close(s); }
 #include <cstdlib>
 #include <cctype>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <map>
 #include <memory>
@@ -126,7 +127,14 @@ SOCKET ListenSocket(uint16_t port, int backlog)
     a.sin_port = htons(port);
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     BOOL on = TRUE;
+#ifdef _WIN32
+    // Windows lets a second listener bind a port that is in use (with SO_REUSEADDR, and by default when one side
+    // is 127.0.0.1 and the other 0.0.0.0): a helper left over from an earlier game then took the connection meant
+    // for the new game, which waited for its peer forever. Exclusive: the second bind fails and says so.
+    setsockopt(l, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&on), sizeof(on));
+#else
     setsockopt(l, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&on), sizeof(on));
+#endif
     if (bind(l, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(l, backlog) != 0)
     {
         Log("cannot listen on 127.0.0.1:%u", port);
@@ -920,7 +928,16 @@ int Control(uint16_t port)
         SteamMatchmaking()->LeaveLobby(g_lobby);
     if (g_steamPeer.IsValid())
         for (;;) // a game relay runs: it ends the process when the game closes
+        {
+            {
+                // The game never connected to the relay and its owner is gone: nothing will ever close the game
+                // socket, so end here (this helper stayed forever and held port 28100 otherwise).
+                std::lock_guard l(g_pendingLock);
+                if (g_game == INVALID_SOCKET)
+                    break;
+            }
             std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
     return 0;
 }
 #endif
@@ -1010,6 +1027,13 @@ int main(int argc, char** argv)
         else if (a == "--direct-port") directPort = std::atoi(v), ++i;
         else if (a == "--direct-join") directJoin = v, ++i;
         else if (a == "--tag") directTag = v, ++i;
+    }
+    {
+        // The launcher's helper and a game's helper append to one log: mark each start, with the time.
+        char when[32] = "";
+        const std::time_t t = std::time(nullptr);
+        std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", std::localtime(&t));
+        Log("=== started %s (%s)", when, control ? "Steam rooms" : directControl ? "direct play" : "relay");
     }
     // Direct play (direct.inl): join codes or addresses over UDP, no Steam.
     if (directControl)

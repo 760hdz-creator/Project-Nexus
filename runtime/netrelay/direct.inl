@@ -1368,10 +1368,14 @@ int ControlMain(uint16_t port)
         std::lock_guard l(g_ctlLock);
         g_ctl = INVALID_SOCKET;
     }
-    bool started;
+    bool started = false;
     {
+        // Started and a game is connected. Started with no game yet (it closed before it connected): nothing
+        // would ever end this process, so it leaves like an unstarted one.
         std::lock_guard l(g_lock);
-        started = g_started;
+        if (g_started)
+            for (const PeerPtr& p : g_peers)
+                started = started || p->game != INVALID_SOCKET;
     }
     if (started)
         Forever(); // a session runs: it ends the process when the game closes

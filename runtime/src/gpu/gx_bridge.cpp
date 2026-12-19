@@ -880,7 +880,15 @@ namespace gxbridge
         aurora_end_frame();
         for (const AuroraEvent* e = aurora_update(); e && e->type != AURORA_NONE; ++e)
             if (e->type == AURORA_EXIT)
-                std::exit(0);
+            {
+                // As in Present: std::exit alone ran static destructors with Aurora's pipeline cache writer
+                // thread still joinable -> std::terminate -> abort (closing the window while waiting for a peer).
+                std::printf("[gx] window closed\n");
+                std::fflush(stdout);
+                aurora_shutdown();
+                std::fflush(stdout);
+                std::_Exit(0);
+            }
         aurora_begin_frame();
     }
 
