@@ -18,8 +18,11 @@
 - Natural stage picks (no PM_FORCE_STAGE): 8 REX + 4 P+ pairs, 0 DESYNC, same stage file on both sides. The old REX "1 in 8"
   desync is not proven gone by 8 runs. VS mode always runs scSelStage (sora_scene 82C6159C), so StagePicked always runs.
 - 110 ms ping + 3% loss (PM_DIRECT_LAG=40 PM_DIRECT_LOSS=3): in sync; sound gaps in the whole run 9, old code 44-50.
-- Before a release: bump VERSION (MSG_STAGE is a protocol change; rooms match by version), deploy the meeting point or
-  reword the README paragraph about it.
+- Meeting point DEPLOYED 2026-12-28: meet.8gramlabs.com UDP 28130, systemd nexus-meet on the VM ttt2-server.
+- Internet test 2026-12-28, home internet to a phone hotspot, join code, UPnP off, natural stage: connected through the
+  meeting point, 52 checks in sync, 0 DESYNC, ping 32-144 ms, 1 rollback. Host sound: 13 gaps in 145 s, 4 of them after
+  the first minute. One phone carrier only; not compared with the meeting point off.
+- Before a release: bump VERSION (MSG_STAGE is a protocol change; rooms match by version).
 - Gates: regress 12/13; pplus_vs misses its character pick on an idle PC (0.1.24 too, 3 of 3; passes when the PC is busy): fix the script. The net_*_css scripts had presses
   timed from boot, which made pairs miss the pick; removed. Spectator, 3 players, 2 matches in a row: in sync.
 
