@@ -1,4 +1,4 @@
-# 2026-12-28: RecompLauncher reports + netplay on two PCs (NOT released, nothing posted)
+# 2026-12-28: RecompLauncher reports + netplay on two PCs (released as v0.1.25, replies posted)
 - NETPLAY DESYNC, ROOT CAUSE: the stage. Each side makes its own random stage pick; MatchSetup copied the host's stage
   only as scMelee starts. For stage kinds 19 (Lylat Cruise) and 25 (Castle Siege) scMemoryChange has already created a
   stage-change task (sora_melee 828CB190, checks melee +0x1A for 19/25). Joiner's own pick 19/25 + another host stage:
