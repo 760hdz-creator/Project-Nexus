@@ -6,6 +6,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include "imgui.h"
+#include "../src/gc_adapter.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
 #include "icon_rgba.h"
@@ -1230,9 +1231,7 @@ int main(int argc, char** argv)
                     playIndex = v;
     // GameCube adapter (WUP-028 on WinUSB) drives the launcher too. Only one program can hold it, so Launch()
     // shuts the gamepad subsystem down before starting the game and the main loop brings it back on exit.
-    SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "1");
-    SDL_SetHint("SDL_HIDAPI_LIBUSB_GAMECUBE", "1");
-    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "1");
+    SetGcAdapterHints();
     const bool playOnly = managed && playIndex >= 0;
     if (!playOnly && !SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
         return 1;
@@ -1358,6 +1357,7 @@ int main(int argc, char** argv)
                 statusError = true;
             }
             fadeIn = 0;
+            SetGcAdapterHints(); // it may have been plugged in or out meanwhile
             SDL_InitSubSystem(SDL_INIT_GAMEPAD); // take the GameCube adapter back (released in Launch)
             SDL_ShowWindow(window);
             SDL_RaiseWindow(window);

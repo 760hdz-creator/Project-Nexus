@@ -242,7 +242,7 @@ int64_t PmReadsInScene(const char* scene, uint32_t visit)
     return int64_t(readCount) - int64_t(sceneStart);
 }
 
-namespace session { void MatchSetup(); void OnScene(const std::string& scene); }
+namespace session { void MatchSetup(); void StagePicked(); void OnScene(const std::string& scene); }
 void PmPadScene(const std::string& scene)
 {
     curScene = scene;
@@ -261,6 +261,21 @@ void PmPadScene(const std::string& scene)
     // and apply PM_FORCE_SLOT=<player>=<slot id>[,...] (e.g. pick a CPU's fighter deterministically).
     // PM_FORCE_STAGE=<srStageKind> (e.g. 2 = Final Destination): the match's stage, set as scMelee starts
     // (gmGlobalModeMelee +0x1A), so scripted test matches are reproducible.
+    // PM_PICK_STAGE=<srStageKind> (tests): the stage as if picked on stage select (set as that screen closes, before the
+    // match's heaps are laid out). PM_FORCE_STAGE does the same, and also swaps it as the match scene starts.
+    static std::string lastScene;
+    if (scene == "scMemoryChange" && lastScene == "scSelStage")
+        if (const char* f = std::getenv("PM_PICK_STAGE") ? std::getenv("PM_PICK_STAGE") : std::getenv("PM_FORCE_STAGE"))
+            if (const uint32_t gg = mem::Read32(0x805A00E0), melee = gg ? mem::Read32(gg + 8) : 0; melee)
+            {
+                std::printf("[pad] stage picked %u -> %s\n", mem::Read16(melee + 0x1A), f);
+                mem::Write16(melee + 0x1A, uint16_t(std::strtoul(f, nullptr, 0)));
+                if (const uint32_t sel = mem::Read32(gg + 0x14))
+                    mem::Write32(sel + 0x20, uint32_t(std::strtoul(f, nullptr, 0)));
+            }
+    if (scene == "scMemoryChange" && lastScene == "scSelStage")
+        session::StagePicked(); // netplay: the host's stage, before this scene reads the pick
+    lastScene = scene;
     if (scene == "scMelee")
         if (const char* f = std::getenv("PM_FORCE_STAGE"))
             if (const uint32_t gg = mem::Read32(0x805A00E0), melee = gg ? mem::Read32(gg + 8) : 0; melee)

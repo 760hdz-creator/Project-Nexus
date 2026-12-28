@@ -1,7 +1,9 @@
 // Host audio sink over SDL3 (all platforms; SDL converts 32 kHz s16 stereo to the device format).
 // PM_AUDIO_WAV=<path> also dumps everything submitted to a WAV file (headless verification).
 #include "audio_out.h"
+#include "axdsp.h"
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <SDL3/SDL.h>
@@ -22,6 +24,29 @@ namespace
     // Set on SDL's audio thread (OnPull). underruns: pulls the queue could not fill (SDL played silence there).
     std::atomic<uint64_t> underruns{0}, grown{0};
     std::atomic<uint64_t> lastSubmitMs{0};
+
+    size_t TargetFrames() { return audio_out::CUSHION_FRAMES + size_t(grown.load()); }
+
+    // Keeps the reserve at its target. Without this it only ever shrank: a hitch or an online stall used some of it
+    // up, nothing put it back, and after a minute 10-25 ms were left of the 40-100 ms. Online the sound of a whole
+    // game frame (17 ms) comes at once, so every small hitch then was a run of gaps ("choppy", 2026-12-28).
+    // Play up to 1% slower while the reserve is low and up to 1% faster while it is high (not audible).
+    // PM_AUDIO_NO_RATE=1: off (A/B tests).
+    void SteerReserve(size_t queued)
+    {
+        static const bool off = std::getenv("PM_AUDIO_NO_RATE") != nullptr;
+        if (off || !audio_out::Cushion())
+            return;
+        static double average = -1;
+        static float set = 1.0f;
+        average = average < 0 ? double(queued) : average + 0.01 * (double(queued) - average); // ~0.3 s
+        const double target = double(TargetFrames());
+        double err = (average - target) / target;
+        err = err < -1 ? -1 : err > 1 ? 1 : err;
+        const float ratio = float(1.0 + 0.01 * err);
+        if (ratio - set > 0.0005f || set - ratio > 0.0005f)
+            SDL_SetAudioStreamFrequencyRatio(stream, set = ratio);
+    }
 
     void PutSilence(SDL_AudioStream* s, size_t bytes)
     {
@@ -52,6 +77,11 @@ namespace
             bytes += GROW_FRAMES * 4;
             grown += GROW_FRAMES;
         }
+        // The queue is empty: rebuild half the reserve now (one short gap instead of a run of them); SteerReserve
+        // adds the rest.
+        static const bool steer = std::getenv("PM_AUDIO_NO_RATE") == nullptr;
+        if (steer && bytes < TargetFrames() * 2)
+            bytes = TargetFrames() * 2;
         PutSilence(s, bytes);
     }
 
@@ -121,6 +151,10 @@ namespace audio_out
         if (stream)
             lastSubmitMs = SDL_GetTicks();
         const size_t queued = QueuedFrames();
+        static size_t lowest = SIZE_MAX; // in this 10 s log line: how close the reserve came to running dry
+        lowest = queued < lowest ? queued : lowest;
+        if (stream)
+            SteerReserve(queued);
         if (stream && queued == 0 && Cushion())
             PutSilence(stream, CUSHION_FRAMES * 4); // resuming after a pause: prime the reserve again
         if (stream && queued < MAX_QUEUED_FRAMES)
@@ -129,19 +163,27 @@ namespace audio_out
             dropped += count;
         // Always in the log (Collect logs), one line per 10 s of audio: underruns, drops and the share of non-silent
         // frames. forge #8: a game that made no sound left no trace (only underruns were logged).
+        static uint32_t music0 = 0, other0 = 0;
         static uint64_t loggedAt = 0, loud = 0; // loud: frames in blocks with any sample above +-64
         for (size_t i = 0; i < count * 2; i++)
             if (frames[i] > 64 || frames[i] < -64) { loud += count; break; }
         if (stream && submitted - loggedAt >= RATE * 10) // no device (PM_NO_AUDIO, regress): every frame "dropped"
         {
             std::printf("[audio] at %llu s (wall %llu s): %llu underruns, %llu frames dropped, sound in %llu%% of frames, "
-                "reserve +%llu ms, queued %zu ms\n",
+                "reserve +%llu ms, queued %zu ms (lowest %zu), voices music %.1f other %.1f\n",
                 (unsigned long long)(submitted / RATE), (unsigned long long)((SDL_GetTicks() - startMs) / 1000),
                 (unsigned long long)underruns.load(), (unsigned long long)dropped,
                 (unsigned long long)(loud * 100 / (submitted - loggedAt)), (unsigned long long)(grown.load() * 1000 / RATE),
-                QueuedFrames() * 1000 / RATE);
+                QueuedFrames() * 1000 / RATE, lowest * 1000 / RATE, // average voices playing: "no music" and "no sound at all" look different
+                double(axdsp::musicVoices - music0) * axdsp::FRAME_SAMPLES / double(submitted - loggedAt),
+                double(axdsp::otherVoices - other0) * axdsp::FRAME_SAMPLES / double(submitted - loggedAt));
+            music0 = axdsp::musicVoices, other0 = axdsp::otherVoices;
             std::fflush(stdout);
-            loggedAt = submitted, loud = 0;
+            // Ten seconds that never came near running dry: 20 ms less reserve, so the sound does not lag behind the
+            // picture after one bad moment (loading, match start). The next gap adds it back.
+            if (lowest >= 2 * GROW_FRAMES && grown.load() >= GROW_FRAMES)
+                grown -= GROW_FRAMES;
+            loggedAt = submitted, loud = 0, lowest = SIZE_MAX;
         }
         static const bool log = std::getenv("PM_AUDIO_LOG") != nullptr;
         if (log && submitted % (RATE * 5) < count)

@@ -1,6 +1,7 @@
 // Direct play (docs/design_online.md "Direct play"): the second way to play online, without Steam. Included by
 // relay.cpp inside its anonymous namespace. One player hosts and gets a join code (the public IPv4 address and UDP
-// port, 10 characters, XXXXX-XXXXX); the others join with the code or with an address. No server of ours.
+// port, 10 characters, XXXXX-XXXXX); the others join with the code or with an address. The game's data never passes
+// through a server of ours.
 //
 // The game is unchanged, as with Steam: it talks TCP to this process on 127.0.0.1 (PM_NET=host|join, port 28100).
 // Here every player is one UDP link that carries the game's byte stream in order and without loss (segments with
@@ -11,7 +12,10 @@
 // Getting through routers: the host asks the router to forward its UDP port (UPnP) and reads the public address
 // of its socket from two STUN servers (the code works without UPnP on most routers once both sides send). If a
 // joiner cannot get in, it gives the host its own code and the host uses "Let in": both routers then open (hole
-// punching). A router that picks a new port per destination (symmetric NAT) needs a forwarded port or a VPN.
+// punching). The meeting point (tools/meet_server.py) does that by itself: the host reports there while its room is
+// open, a joiner asks there with the code, and both learn the other's address and send at once. It also gives two
+// PCs behind one router their local addresses (few routers send a packet for their own public address back in).
+// Without an answer from it everything works as before. A router that picks a new port per destination (symmetric NAT) needs a forwarded port or a VPN.
 //
 //   pm_net --direct-control <port>      for the launcher and the in-game Online menu (text lines, as --control):
 //     in:  TAG <tag> | LIST <tag> | DHOST <tag> <udp port> | DJOIN <tag> <code or address[:port]> | LETIN <code or
@@ -23,7 +27,7 @@
 //   pm_net --direct-join <code or address[:port]> [--tag <tag>] [--game-listen <port>]
 //                                       tests, no launcher: the host starts once <players> are in.
 // Test hooks: PM_DIRECT_LAG=<ms> delays every packet sent, PM_DIRECT_LOSS=<percent> drops that share,
-// PM_DIRECT_STUN=0|<host:port>, PM_DIRECT_UPNP=0.
+// PM_DIRECT_STUN=0|<host:port>, PM_DIRECT_UPNP=0, PM_DIRECT_MEET=0|<host:port>.
 // Logs get shared: no address and no code is ever written to the log.
 namespace direct
 {
@@ -92,8 +96,16 @@ SOCKET g_ctl = INVALID_SOCKET;
 std::mutex g_ctlLock;
 sockaddr_in g_stunSrv{};
 bool g_stunOk = false;
-std::vector<sockaddr_in> g_punch;
-uint64_t g_punchUntil = 0;
+struct Punch { sockaddr_in a; uint64_t until; };
+std::vector<Punch> g_punch;
+// Meeting point: its address (port 0: none), the code we report or ask for, and the cookie it gave us.
+constexpr const char* kMeetServer = "meet.8gramlabs.com:28130";
+constexpr int kMeetSize = 40;
+sockaddr_in g_meetSrv{}, g_meetCode{};
+uint8_t g_meetCookie[8] = {};
+uint64_t g_meetNext = 0;
+bool g_meetSeen = false, g_meetMet = false, g_meetNoRoom = false;
+std::vector<sockaddr_in> g_paths; // joiner: every address the host may answer from
 
 // To the launcher (or the log, in a test run). Lines with a code or an address are logged as their first word.
 void Emit(const std::string& line)
@@ -785,6 +797,85 @@ bool UpnpMap(int port, uint32_t& ext)
     return true;
 }
 
+// ---- Meeting point (packets: tools/meet_server.py) ---------------------------------------------------------------
+bool SameAddr(const sockaddr_in& a, const sockaddr_in& b) { return a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_port == b.sin_port; }
+void PutAddr(uint8_t* p, uint32_t ipBe, uint16_t portBe) { std::memcpy(p, &ipBe, 4), std::memcpy(p + 4, &portBe, 2); }
+sockaddr_in GetAddr(const uint8_t* p)
+{
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    std::memcpy(&a.sin_addr.s_addr, p, 4), std::memcpy(&a.sin_port, p + 4, 2);
+    return a;
+}
+
+// Before the network thread starts (the name lookup may take a moment). code: the room's join code as an address.
+void MeetStart(const sockaddr_in& code)
+{
+    g_meetSrv = {}, g_meetCode = code;
+    std::memset(g_meetCookie, 0, sizeof(g_meetCookie));
+    g_meetNext = 0, g_meetSeen = g_meetMet = g_meetNoRoom = false;
+    const char* e = std::getenv("PM_DIRECT_MEET");
+    std::string name = e ? e : kMeetServer;
+    const size_t c = name.rfind(':');
+    if (name == "0" || c == std::string::npos)
+        return;
+    const int port = std::atoi(name.c_str() + c + 1);
+    if (!Resolve4(name.substr(0, c), port, g_meetSrv))
+        g_meetSrv = {}, Log("meeting point not found (codes still work on routers that let the first packet in)");
+}
+
+void MeetSend()
+{
+    uint8_t b[kMeetSize] = { 'N', 'X', 'M', '1', uint8_t(g_host ? 'H' : 'J') };
+    std::memcpy(b + 8, g_meetCookie, 8);
+    PutAddr(b + 16, g_meetCode.sin_addr.s_addr, g_meetCode.sin_port);
+    PutAddr(b + 22, LocalIp(), htons(g_port));
+    RawSend(g_meetSrv, b, sizeof(b));
+}
+
+// The host sends to this address for a while, so our router lets its packets in.
+void PunchTo(const sockaddr_in& a, uint64_t ms)
+{
+    if (!a.sin_addr.s_addr || !a.sin_port)
+        return;
+    const uint64_t until = NowMs() + ms;
+    for (Punch& q : g_punch)
+        if (SameAddr(q.a, a))
+        {
+            q.until = (std::max)(q.until, until);
+            return;
+        }
+    if (g_punch.size() < 16)
+        g_punch.push_back({ a, until });
+}
+
+void MeetHandle(const uint8_t* b, int n)
+{
+    if (n != kMeetSize)
+        return;
+    if (!g_meetSeen)
+        g_meetSeen = true, Log("meeting point answers");
+    const sockaddr_in pub = GetAddr(b + 8), lan = GetAddr(b + 14);
+    if (b[4] == 'C')
+        std::memcpy(g_meetCookie, b + 8, 8), g_meetNext = 0;
+    else if (b[4] == 'P' && g_host && !g_started)
+    {
+        if (!g_meetMet)
+            g_meetMet = true, Log("meeting point: a player is on the way");
+        PunchTo(pub, 20000), PunchTo(lan, 20000);
+    }
+    else if (b[4] == 'R' && !g_host)
+    {
+        if (!g_meetMet)
+            g_meetMet = true, Log("meeting point: the host is there%s", lan.sin_port ? " (same network)" : "");
+        for (const sockaddr_in& a : { pub, lan })
+            if (a.sin_port && g_paths.size() < 4 && std::none_of(g_paths.begin(), g_paths.end(), [&](const sockaddr_in& q) { return SameAddr(q, a); }))
+                g_paths.push_back(a);
+    }
+    else if (b[4] == 'N' && !g_host && !g_meetNoRoom)
+        g_meetNoRoom = true, Log("meeting point: no open room with that code");
+}
+
 // ---- Room ------------------------------------------------------------------------------------------------------
 bool OpenSocket(int port)
 {
@@ -1021,6 +1112,8 @@ void GameWriter(PeerPtr p)
 
 void Handle(const uint8_t* b, int n, const sockaddr_in& from)
 {
+    if (g_meetSrv.sin_port && SameAddr(from, g_meetSrv) && n >= 5 && !std::memcmp(b, "NXM1", 4))
+        return MeetHandle(b, n);
     if (n < 7 || b[0] != 'N' || b[1] != 'X')
         return;
     const uint8_t type = b[2];
@@ -1056,6 +1149,13 @@ void Handle(const uint8_t* b, int n, const sockaddr_in& from)
         return;
     if (g_host)
         p->addr = from; // a router may move the joiner to another port
+    else if (type == D_SYNACK && !p->up)
+    {
+        // The first address that answers is the one we use.
+        if (std::none_of(g_paths.begin(), g_paths.end(), [&](const sockaddr_in& q) { return q.sin_addr.s_addr == from.sin_addr.s_addr; }))
+            return;
+        p->addr = from;
+    }
     else if (from.sin_addr.s_addr != p->addr.sin_addr.s_addr)
         return;
     p->lastSeen = now;
@@ -1087,12 +1187,17 @@ void Timers()
         {
             if (now - g_joinSince > (g_joinHasCode ? 180000u : 45000u))
             {
-                Emit("ERROR No answer from the host. Check the code or address, and that the host's room is open.");
+                Emit(g_meetNoRoom && !g_meetMet ? "ERROR No open room has that code. Check the code, and that the host's room is still open."
+                                                : "ERROR No answer from the host. Check the code or address, and that the host's room is open.");
                 Drop(pp, "no answer");
                 continue;
             }
             if (now - lastSyn >= 250)
-                lastSyn = now, SendSmall(p.addr, D_SYN, p.conn);
+            {
+                lastSyn = now;
+                for (const sockaddr_in& a : g_paths)
+                    SendSmall(a, D_SYN, p.conn);
+            }
             continue;
         }
         if (now - p.lastSeen > kDeadMs)
@@ -1126,15 +1231,19 @@ void Timers()
         if (now - p.lastSent >= 1000)
             SendAck(p); // keeps the link (and the routers' mappings) alive
     }
+    // The host reports every 10 s, a joiner asks every second until the host answers it.
+    if (g_meetSrv.sin_port && !g_started && now >= g_meetNext && (g_host || (!g_peers.empty() && !g_peers[0]->up)))
+        g_meetNext = now + (g_host && g_meetSeen ? 10000 : 1000), MeetSend();
     if (g_host && !g_started)
     {
-        if (!g_punch.empty() && now < g_punchUntil && now - lastPunch >= 200)
+        g_punch.erase(std::remove_if(g_punch.begin(), g_punch.end(), [&](const Punch& q) { return now >= q.until; }), g_punch.end());
+        if (!g_punch.empty() && now - lastPunch >= 200)
         {
             lastPunch = now;
-            for (const sockaddr_in& a : g_punch)
+            for (const Punch& q : g_punch)
             {
                 uint8_t b[8];
-                RawSend(a, b, Head(b, D_PUNCH, 0));
+                RawSend(q.a, b, Head(b, D_PUNCH, 0));
             }
         }
         if (g_stunOk && now - lastKeep >= 15000) // keeps the router's mapping of our port alive while we wait
@@ -1185,6 +1294,8 @@ void NetLoop()
             g_udp = INVALID_SOCKET;
             UpnpUnmap();
             g_punch.clear();
+            g_paths.clear();
+            g_meetSrv = {};
             g_stunOk = false;
             g_code.clear();
             return;
@@ -1246,6 +1357,8 @@ void Host(int port)
         std::lock_guard l(g_lock);
         RoomChanged();
     }
+    if (sockaddr_in code{}; !g_code.empty() && ParseCode(g_code, code))
+        MeetStart(code);
     g_thread = std::thread(NetLoop);
 }
 
@@ -1268,7 +1381,9 @@ void Join(const std::string& target)
         const int nat = StunQuery(me);
         if (nat == 1 && !IsPrivate(me.sin_addr.s_addr))
             Emit("MYCODE " + MakeCode(me.sin_addr.s_addr, ntohs(me.sin_port))), g_joinHasCode = true;
+        MeetStart(to);
     }
+    g_paths.assign(1, to);
     Emit("NOTE Connecting to the host...");
     {
         std::lock_guard l(g_lock);
@@ -1291,8 +1406,7 @@ void LetIn(const std::string& code)
     std::lock_guard l(g_lock);
     if (!g_host || g_udp == INVALID_SOCKET)
         return;
-    g_punch.push_back(a);
-    g_punchUntil = NowMs() + 120000;
+    PunchTo(a, 120000);
     Log("letting a player in");
     Emit("NOTE Letting that player in: they should connect within a few seconds.");
 }

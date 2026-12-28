@@ -220,7 +220,7 @@ Dolphin) work through SDL3.
 
 ## Online multiplayer (BETA)
 
-> **Online is in beta.** It works in our tests on one PC (several game windows talking to each other), but most
+> **Online is in beta.** It works in our tests on one PC and between two PCs on one home network, but most
 > of it has **not been tested over the internet on real Steam accounts yet**. Expect bugs, and please send logs
 > (Collect logs) when something goes wrong.
 
@@ -284,22 +284,33 @@ There are two ways to connect. Both run the same online game (shared menus, roll
 4. The host sees the players come in (P2 to P4) and presses **Start match**. From there it is the same as with
    Steam rooms: all games boot together, shared menus, rollback in matches.
 
-If a friend **cannot get in** with the code: their Online window shows a code of their own. They send it to the
-host, and the host pastes it under **Let a player in**. Both routers then let the other side through.
+Two players behind the same router can use the code too.
+
+If a friend still **cannot get in** with the code: their Online window shows a code of their own. They send it to
+the host, and the host pastes it under **Let a player in**. Both routers then let the other side through.
 
 How direct play connects: the host's game asks the router to open a UDP port (UPnP), and it asks two public
-STUN servers (Google, Cloudflare) which address the internet sees. That becomes the code. No Project Nexus
-server is involved, and nothing is sent to those servers except the question "what is my address?". Some
-networks cannot be reached this way (a router that picks a new port for every destination, or an internet
-provider that shares one address between customers): the room then says so. Forward the UDP port (default
-28120) in the router, or use a VPN. Both players need the same game and the same Project Nexus version, and
-Windows and Linux players cannot be mixed yet (same rule as Steam rooms).
+STUN servers (Google, Cloudflare) which address the internet sees. That becomes the code. Most routers drop a
+packet from an address they never sent to, so both sides also contact a small **meeting point**
+(`tools/meet_server.py`, run by 8gram Labs): it tells the host that a player with the code is coming and gives each side the
+other's address, and both routers open. It keeps the address of an open room in memory for under a minute after the
+room closes, writes no address to disk, and the match itself never passes through it. If it is not reachable,
+codes work as before (UPnP or **Let a player in**). `PM_DIRECT_MEET=0` turns it off. Some networks cannot be
+reached this way (a router that picks a new port for every destination, or an internet provider that shares one
+address between customers): the room then says so. Forward the UDP port (default 28120) in the router, or use a
+VPN. Both players need the same game and the same Project Nexus version, and Windows and Linux players cannot be
+mixed yet (same rule as Steam rooms).
 
-Known issues (beta): direct play (Netplay) is new. It is tested on one PC in all three games (2 and 4 players,
-with simulated lag and packet loss), not yet between two homes. A rare desync with 3-4 players (only sound data differs, the match itself stays the same),
-a rare REX match desync (about 1 in 8 test runs), a menu screen that can briefly go out of step at boot (it
-lines up again on the next screen), and no test yet over the internet between different PCs. Windows and Linux
-players do not see each other's rooms yet.
+Known issues (beta):
+
+- Direct play (Netplay) is tested on one PC in all three games (2 to 4 players), and between two PCs on one home
+  network in Brawl. It is not tested between two homes yet.
+- A rare desync with 3-4 players: only sound data differs, the match itself stays the same.
+- A rare REX match desync (about 1 in 8 test runs up to 0.1.24). The fix for matches where the players' own random
+  stage picks differ probably covers it, but that is not confirmed.
+- A menu screen can briefly go out of step at boot. It lines up again on the next screen.
+- Stages from the stage builder do not work online: the match is played on Final Destination instead.
+- Windows and Linux players do not see each other's rooms yet.
 
 <a id="status-2026-11-16-version-0111"></a>
 
@@ -317,7 +328,7 @@ players do not see each other's rooms yet.
 | **Project+ v3.2.1** | **Playable offline**: VS, Training, Classic, All-Star, Events, Target Smash, Home-Run, Multi-Man, Boss Battles, Special Versus, Subspace Emissary (first levels) |
 | **Super Smash REX 0½** | **Playable offline**: VS with the full roster incl. EX fighters, Training, Classic, All-Star, Events, Stadium, Subspace Emissary (first fight) |
 | Launcher + installer | Done (see above) |
-| Online | **Beta**: 2-4 players + spectators, all 3 games, Steam rooms (public/private codes, invites, kick) or direct play (join code / address, no Steam), boot sync, shared menus, rollback. Tested on one PC only |
+| Online | **Beta**: 2-4 players + spectators, all 3 games, Steam rooms (public/private codes, invites, kick) or direct play (join code / address, no Steam), boot sync, shared menus, rollback. Tested on one PC and between two PCs on one network |
 | Regression gate | `sh tools/regress.sh`: 12 scripted runs; `sh tools/net_test.sh` (online, `PLAYERS=3|4`) |
 | Linux | **Done**, same as Windows (x86_64, glibc 2.38+): all 3 games, launcher, setup, online, Add to Steam, Steam Deck installer; regression 12/12 |
 

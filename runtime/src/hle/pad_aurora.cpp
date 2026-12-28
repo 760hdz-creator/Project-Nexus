@@ -8,6 +8,8 @@
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_joystick.h>
 #include <SDL3/SDL_error.h>
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_timer.h>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -77,7 +79,38 @@ bool PmPadReadAurora(void* status4)
                 aurora::pad::set_port_auto(p);
         init = true;
     }
+    // Test hook: PM_TEST_TAPS=1 (with PM_TEST_VIRTUAL_PADS=1) presses and lets go of A between two event polls, every
+    // 30 reads, and counts how many of those taps the game's pad data shows.
+    static const bool taps = std::getenv("PM_TEST_TAPS") != nullptr;
+    static uint32_t reads = 0, sent = 0, seen = 0;
+    static bool wasDown = false;
+    if (taps && ++reads > 120 && reads % 30 == 0)
+        if (int n = 0; SDL_JoystickID* ids = SDL_GetJoysticks(&n))
+        {
+            for (bool down : { true, false })
+            {
+                SDL_Event e{};
+                e.type = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+                e.gbutton.timestamp = SDL_GetTicksNS();
+                e.gbutton.which = ids[n - 1];
+                e.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;
+                e.gbutton.down = down;
+                SDL_PushEvent(&e);
+            }
+            sent++;
+            SDL_free(ids);
+        }
     PADRead(static_cast<PADStatus*>(status4));
+    if (taps)
+    {
+        bool down = false;
+        for (uint32_t p = 0; p < 4; ++p)
+            down |= (static_cast<PADStatus*>(status4)[p].button & PAD_BUTTON_A) != 0;
+        seen += down && !wasDown;
+        wasDown = down;
+        if (reads % 300 == 299)
+            std::printf("[pad] test taps: %u sent, %u seen by the game\n", sent, seen), std::fflush(stdout);
+    }
     // Log the controller on each port whenever the assignment changes (Collect logs).
     static aurora::input::SourceId last[4] = { 1, 1, 1, 1 };
     bool changed = false;

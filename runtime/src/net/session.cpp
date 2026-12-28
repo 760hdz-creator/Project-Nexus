@@ -74,7 +74,8 @@ namespace
 enum : uint8_t { MSG_HASHES = 1, MSG_STATE = 2, MSG_INPUT = 3, MSG_CHECK = 4, MSG_PICK = 5, MSG_MELEE = 6, MSG_SPEC_INPUT = 7, MSG_SPEC_END = 8, MSG_SPEC_HELLO = 9, MSG_PING = 10, MSG_PONG = 11,
                  MSG_MENU_START = 12, MSG_MENU_INPUT = 13, MSG_MENU_LEAVE = 14, // 12-14: shared character select
                  MSG_BOOT = 15,   // boot sync: the host's save files (PreBoot)
-                 MSG_HELLO = 16 }; // host -> each joiner at the link: its port, the player count
+                 MSG_HELLO = 16,  // host -> each joiner at the link: its port, the player count
+                 MSG_STAGE = 17 }; // host -> each joiner as the stage select closes: the stage (StagePicked)
 // Net modes (settings.ini net_mode / PM_NET_MODE; the host's choice is used by both sides):
 //   0 lockstep: Dolphin-style, wait for every input (no rollback, can pause on a late packet)
 //   1 rollback: low delay, up to 8 predicted frames
@@ -893,6 +894,70 @@ void OnScene(const std::string& scene)
     std::printf("[net] character select: this side's own setup restored for match %u\n", g_matchNo + 1);
 }
 
+// The stage select closed (hle/pad.cpp, before the loading scene reads the pick): everybody takes the host's stage now.
+// With MatchSetup alone (up to 0.1.24) the stage changed only as scMelee started. For stages whose layout changes (19
+// and 25) the loading scene has made a stage-change task by then: a joiner whose own random pick was one of them waited
+// in the match for ever with no fighter created, and it was DESYNC from the first checkpoints on (two PCs, 2026-12-28).
+// The other way round the joiner lacks the task. PM_NET_OLD_STAGE=1: off (A/B tests).
+std::vector<uint8_t> g_specRules; // spectator: the match head, received here and used by MatchSetup
+void SetStage(uint32_t gg, uint32_t melee, uint16_t kind)
+{
+    mem::Write16(melee + 0x1A, kind), mem::MarkDirty(melee + 0x1A, 2);
+    if (const uint32_t stageSel = mem::Read32(gg + 0x14)) // the stage select's own copy
+        mem::Write32(stageSel + 0x20, kind), mem::MarkDirty(stageSel + 0x20, 4);
+}
+void StagePicked()
+{
+    Config();
+    static const bool off = std::getenv("PM_NET_OLD_STAGE") != nullptr;
+    if (off || g_mode == 0 || g_ended || g_running || (g_mode != 3 && !SharedCss()))
+        return;
+    const uint32_t gg = mem::Read32(0x805A00E0), melee = gg ? mem::Read32(gg + 8) : 0;
+    if (!melee || !Link())
+        return;
+    const uint16_t own = mem::Read16(melee + 0x1A);
+    net::Message m;
+    if (g_mode == 1)
+    {
+        uint16_t kind = own;
+        if (kind == 53) // a stage built in the stage builder: the other players do not have its file
+        {
+            std::printf("[net] custom stages do not work online: Final Destination instead\n");
+            SetStage(gg, melee, kind = 2);
+        }
+        net::Send(MSG_STAGE, &kind, sizeof kind);
+        std::printf("[net] stage %u for everybody\n", kind);
+    }
+    else if (g_mode == 2)
+    {
+        if (!WaitType(m, MSG_STAGE, 300000, true) || m.type != MSG_STAGE || m.data.size() != 2)
+        {
+            std::printf("[net] no stage from the host (type %u, connected %d)\n", unsigned(m.type), int(net::Connected()));
+            if (net::Connected())
+                g_stash.push_front(std::move(m)); // not ours: the next wait handles it
+            return;
+        }
+        uint16_t kind;
+        std::memcpy(&kind, m.data.data(), 2);
+        SetStage(gg, melee, kind);
+        std::printf("[net] stage %u from the host (own pick %u)\n", kind, own);
+    }
+    else
+    {
+        // Something must go out first: a host relay opens our game connection on our first message (Steam).
+        const uint8_t hello = 1;
+        net::Send(MSG_SPEC_HELLO, &hello, 1);
+        if (!WaitPresenting(m, 600000) || m.type != MSG_MELEE || m.data.size() < 0x1C)
+            return; // MatchSetup reports it
+        uint16_t kind;
+        std::memcpy(&kind, m.data.data() + 0x1A, 2);
+        SetStage(gg, melee, uint16_t(kind >> 8 | kind << 8)); // guest byte order
+        g_specRules = std::move(m.data);
+        std::printf("[net] stage %u from the host (spectator, own pick %u)\n", mem::Read16(melee + 0x1A), own);
+    }
+    std::fflush(stdout);
+}
+
 void MatchSetup()
 {
     Config();
@@ -924,8 +989,12 @@ void MatchSetup()
     {
         // Something must go out first: a host relay opens our game connection on our first message (Steam).
         const uint8_t hello = 1;
-        net::Send(MSG_SPEC_HELLO, &hello, 1);
-        if (!WaitPresenting(m, 600000) || m.type != MSG_MELEE || m.data.size() != kHead)
+        const bool early = !g_specRules.empty(); // StagePicked got them
+        if (early)
+            m.type = MSG_MELEE, m.data = std::move(g_specRules), g_specRules.clear();
+        else
+            net::Send(MSG_SPEC_HELLO, &hello, 1);
+        if ((!early && !WaitPresenting(m, 600000)) || m.type != MSG_MELEE || m.data.size() != kHead)
         {
             std::printf("[net] match setup: no rules from the host (spectator, offline match)\n");
             g_ended = true;
@@ -1054,8 +1123,19 @@ void MatchSetup()
 bool TryBegin(PPCContext& ctx)
 {
     PumpSpectators();
-    if (g_running || g_ended || !g_meleeVisit || PmReadsInScene("scMelee", g_meleeVisit) < g_startReads)
+    if (g_running || g_ended || !g_meleeVisit)
         return false;
+    const int64_t reads = PmReadsInScene("scMelee", g_meleeVisit);
+    if (reads < g_startReads)
+        return false;
+    std::printf("[net] start barrier: pad read %lld, game frame %u\n", (long long)reads,
+                mem::Read32(mem::Read32(mem::Read32(0x805A00E0u)) + 4));
+    if (const char* dump = std::getenv("PM_NET_DUMP"); dump && std::getenv("PM_NET_DUMP_LITE"))
+    {
+        // Both memories before the start sync: what each side had loaded by now.
+        std::ofstream(std::string(dump) + ".start.mem1", std::ios::binary).write(reinterpret_cast<const char*>(mem::Host(0x80000000u)), 0x1800000);
+        std::ofstream(std::string(dump) + ".start.mem2", std::ios::binary).write(reinterpret_cast<const char*>(mem::Host(0x90000000u)), 0x4000000);
+    }
     g_running = Begin(ctx);
     if (!g_running)
     {
@@ -1264,9 +1344,11 @@ void AtFrameStart(uint32_t frame)
         // PM_NET_DUMP=<prefix>: page hashes at each checkpoint to <prefix>.<frame> (diff both sides' files).
         if (const char* d = std::getenv("PM_NET_DUMP"); d && *d)
         {
+            // PM_NET_DUMP_LITE=1: no hash files (they cost 100 ms a checkpoint, which can hide a timing bug).
+            static const bool lite = std::getenv("PM_NET_DUMP_LITE") != nullptr;
             std::vector<std::pair<uint32_t, uint64_t>> pages;
             rollback::PageHashes(pages, false);
-            if (FILE* f = std::fopen((std::string(d) + "." + std::to_string(frame)).c_str(), "w"))
+            if (FILE* f = lite ? nullptr : std::fopen((std::string(d) + "." + std::to_string(frame)).c_str(), "w"))
             {
                 for (auto& [g, v] : pages)
                     std::fprintf(f, "%08X %016llX\n", g, (unsigned long long)v);

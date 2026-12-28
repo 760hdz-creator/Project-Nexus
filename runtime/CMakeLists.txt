@@ -61,7 +61,7 @@ endif()
 
 # Runtime executable
 file(GLOB PM_HLE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/hle/*.cpp")
-add_executable(projectm src/main.cpp src/game_lib.cpp ${PM_HOST_SOURCES} src/net/rollback.cpp src/net/session.cpp src/net/transport.cpp src/net/online_overlay.cpp src/controls_overlay.cpp src/settings_overlay.cpp src/loader.cpp src/timebase.cpp src/guest_call.cpp src/scheduler.cpp ${PM_HLE_SOURCES}
+add_executable(projectm src/main.cpp src/game_lib.cpp ${PM_HOST_SOURCES} src/net/rollback.cpp src/net/session.cpp src/net/transport.cpp src/net/online_overlay.cpp src/file_warm.cpp src/controls_overlay.cpp src/settings_overlay.cpp src/loader.cpp src/timebase.cpp src/guest_call.cpp src/scheduler.cpp ${PM_HLE_SOURCES}
     src/audio/axdsp.cpp src/audio/audio_out_sdl.cpp src/gpu/gx_bridge.cpp ${PM_APP_ICON})
 target_include_directories(projectm PRIVATE src "${PM_ICON_DIR}" "${GENERATED}" "${RECOMP_ROOT}/thirdparty/simde")
 target_compile_definitions(projectm PRIVATE PM_RUNTIME)

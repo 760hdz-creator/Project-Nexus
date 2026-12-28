@@ -1,3 +1,23 @@
+# 2026-12-28: RecompLauncher reports + netplay on two PCs (NOT released, nothing posted)
+- NETPLAY DESYNC, ROOT CAUSE: the stage. Each side makes its own random stage pick; MatchSetup copied the host's stage
+  only as scMelee starts. For stage kinds 19 (Lylat Cruise) and 25 (Castle Siege) scMemoryChange has already created a
+  stage-change task (sora_melee 828CB190, checks melee +0x1A for 19/25). Joiner's own pick 19/25 + another host stage:
+  the task waits for ever, no fighter is created, DESYNC from frame 120. FIX: session::StagePicked (MSG_STAGE) as
+  scSelStage closes. A/B on one PC, joiner forced to 19: old 4/4 DESYNC, new 0/4. Two PCs: 4 matches, 0 DESYNC.
+  Test env: PM_PICK_STAGE=<n>, PM_NET_OLD_STAGE=1 (without the fix). Custom stages (53) -> Final Destination online.
+- CHOPPY SOUND ONLINE: the sound reserve only shrank (10-25 ms left of 40-100), online sound comes in 17 ms batches.
+  audio_out_sdl.cpp SteerReserve plays up to 1% slower/faster to hold the target; one gap refills half of it; 10 calm
+  seconds give 20 ms back. Two PCs, during the match: old 43 gaps and lowest 0-1 ms, new 4 gaps and lowest 53-87 ms.
+  PM_AUDIO_NO_RATE=1 = off. Not judged by ear yet.
+- NETPLAY OVER THE INTERNET: home routers drop packets from unknown addresses. Meeting point: tools/meet_server.py,
+  client in netrelay/direct.inl, tools/nat_test.sh (6/6). NOT DEPLOYED (needs meet.8gramlabs.com + UDP 28130); the
+  README text about it is only true after that.
+- Reports: shader builds on 2-8 threads (Aurora patch), files read ahead in the background (file_warm), a quick tap is
+  no longer lost, libusb only with a Nintendo adapter plugged in, more log lines. No cause found: 214855 (no music in
+  menus), 219694 (sound errors), GitHub #3 (crash at start; libusb is a guess).
+- Gates: regress 12/13; pplus_vs misses its character pick on an idle PC (0.1.24 too, 3 of 3; passes when the PC is busy): fix the script. The net_*_css scripts had presses
+  timed from boot, which made pairs miss the pick; removed. Spectator, 3 players, 2 matches in a row: in sync.
+
 # 2026-11-20: v0.1.17 controllers 2-4 (reddit report: GC adapter, P2-P4 could not bind)
 - Aurora starts port preferences {auto, none, none, none}: only P1 got a controller, F1 window fell back to keyboard
   targets for P2-P4. hle/pad_aurora.cpp: ports saved "none" -> auto at PAD init; "[pad] ports:" log on change;

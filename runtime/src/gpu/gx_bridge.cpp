@@ -25,6 +25,8 @@
 #include "../memory.h"
 #include "icon_rgba.h"
 #include "gfx_settings.h"
+#include "../gc_adapter.h"
+#include <SDL3/SDL_timer.h>
 
 extern std::filesystem::path g_root;
 
@@ -71,7 +73,7 @@ namespace
     uint32_t tlutLoad0 = 0;
     struct TlutLoad { uint32_t addr = 0; uint16_t entries = 0; } tmemTlut[1024]; // by TMEM line offset
     uint32_t copySrc = 0, copySize = 0, copyDest = 0, peCtrl = 0;
-    uint32_t loggedUnknown = 0;
+    uint32_t loggedUnknown = 0, loggedBig = 0;
     bool traceGx = false; // PM_GX_TRACE=<frame>: dump that frame's commands
     const uint64_t traceFrame = std::getenv("PM_GX_TRACE") ? std::strtoull(std::getenv("PM_GX_TRACE"), nullptr, 10) : ~0ull;
 
@@ -479,7 +481,7 @@ namespace
                 {
                     if (n - i < 3) return i;
                     need = 3 + size_t(be16(i + 1)) * VertexSize(cmd & 7);
-                    if (traceGx || need > 0x10000)
+                    if (traceGx || (need > 0x10000 && loggedBig++ < 10)) // every frame, for some stages: it filled whole logs
                         std::fprintf(stderr, "[gx] draw %02X count %u vtx %u vcd %08X/%08X vat %08X %08X %08X depth %d | gen %06X z %06X cm0 %06X cm1 %06X ac %06X\n",
                             cmd, be16(i + 1), VertexSize(cmd & 7), vcdLo, vcdHi, vat[cmd & 7][0], vat[cmd & 7][1], vat[cmd & 7][2], depth,
                             bpShadow[0x00] & 0xFFFFFF, bpShadow[0x40] & 0xFFFFFF, bpShadow[0x41] & 0xFFFFFF, bpShadow[0x42] & 0xFFFFFF, bpShadow[0xF3] & 0xFFFFFF);
@@ -623,12 +625,19 @@ namespace
             cfg.surface.type = AURORA_SURFACE_HEADLESS;
         // Official GameCube adapter (WUP-028 on the WinUSB driver, as set up for Dolphin): SDL reads it only
         // through its built-in libusb, which these hints turn on. Each plugged controller is then a gamepad.
-        SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "1");
-        SDL_SetHint("SDL_HIDAPI_LIBUSB_GAMECUBE", "1");
-        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "1");
+        // Off when no adapter is plugged in (gc_adapter.h: a USB device that does not answer froze the start).
+        const bool gcAdapter = SetGcAdapterHints();
+        // One flushed line per start-up step: a log that ends here names the step that hung.
+        const uint64_t t0 = SDL_GetTicks();
+        auto step = [&](const char* what) {
+            std::printf("[start] %s (%llu ms)\n", what, (unsigned long long)(SDL_GetTicks() - t0));
+            std::fflush(stdout);
+        };
+        step(gcAdapter ? "graphics device, GameCube adapter found" : "graphics device");
         char arg0[] = "projectm";
         char* argv[] = { arg0, nullptr };
         aurora_initialize(1, argv, &cfg);
+        step("controllers");
         std::printf("[gfx] backend %s, msaa %d, aniso %d, vsync %d, window %dx%d\n", gfx.backend.c_str(), gfx.msaa, gfx.aniso,
                     int(gfx.vsync), gfx.width, gfx.height);
         // Windowed start: centered on the primary display, or on the display PM_DISPLAY names
@@ -678,7 +687,9 @@ namespace
         }
 #endif
         aurora_update();
+        step("first frame");
         aurora_begin_frame();
+        step("ready");
         if (std::getenv("PM_GX_BLOCKING"))
         {
             PutAurora(0x0042); // GX_AURORA_SET_DRAWS_BLOCKING
@@ -831,14 +842,24 @@ namespace gxbridge
         settings_menu::Draw(); // F10 / L3+R3: in-game Settings (settings_overlay.cpp)
         aurora_end_frame();
         frameCount++;
+        // Hitches, for the log: frames that took over 34 ms (two retraces) and the longest since the last line.
+        static uint64_t lastFrameNs = 0, longestNs = 0, slowFrames = 0;
+        const uint64_t nowNs = SDL_GetTicksNS();
+        if (lastFrameNs)
+        {
+            longestNs = std::max(longestNs, nowNs - lastFrameNs);
+            slowFrames += nowNs - lastFrameNs > 34'000'000;
+        }
+        lastFrameNs = nowNs;
         traceGx = frameCount == traceFrame;
         if (frameCount % 600 == 0)
         {
             // pipelines: built so far / still queued (the seeded cache's background warmup included)
             const AuroraStats* st = aurora_get_stats();
-            std::printf("[gx] frame %llu draws rendered %llu no-pipeline %llu pipelines %u queued %u\n", (unsigned long long)frameCount,
+            std::printf("[gx] frame %llu draws rendered %llu no-pipeline %llu pipelines %u queued %u slow frames %llu longest %llu ms\n", (unsigned long long)frameCount,
                         (unsigned long long)pm_aurora_draws(0), (unsigned long long)pm_aurora_draws(1), st ? st->createdPipelines : 0u,
-                        st ? st->queuedPipelines : 0u);
+                        st ? st->queuedPipelines : 0u, (unsigned long long)slowFrames, (unsigned long long)(longestNs / 1'000'000));
+            slowFrames = longestNs = 0;
         }
         if (traceGx)
             std::fprintf(stderr, "[gx] trace frame %llu: linked=%d cpu %08X gp %08X\n", (unsigned long long)frameCount, int(gxfifo::linked), gxfifo::cpuBase, gxfifo::gpObj);

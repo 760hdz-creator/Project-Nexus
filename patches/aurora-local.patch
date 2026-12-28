@@ -1,3 +1,23 @@
+diff --git a/lib/dolphin/pad/pad.cpp b/lib/dolphin/pad/pad.cpp
+index e68226a..e984481 100644
+--- a/lib/dolphin/pad/pad.cpp
++++ b/lib/dolphin/pad/pad.cpp
+@@ -2,6 +2,7 @@
+ #include <aurora/pad.hpp>
+ #include "../../gamepad.hpp"
+ #include "../../device.hpp"
++#include "../../window.hpp"
+ #include "../../internal.hpp"
+ #include "../../io.hpp"
+ #include <aurora/input.hpp>
+@@ -165,6 +166,7 @@ static void EnsureMappingLoaded(aurora::gamepad::GameController* controller) {
+ }
+ 
+ u32 PADRead(PADStatus* status) {
++  aurora::window::note_pad_read();
+   if (!g_initialized) {
+     Log.fatal("PADRead called before PADInit()!");
+   }
 diff --git a/lib/gfx/encoding.cpp b/lib/gfx/encoding.cpp
 index 7f05dc6..8f65bf8 100644
 --- a/lib/gfx/encoding.cpp
@@ -78,10 +98,65 @@ index 82e25ea..944c491 100644
        if (wait_for_staging_buffer(*slot)) {
          return *slot;
 diff --git a/lib/gfx/pipeline_cache.cpp b/lib/gfx/pipeline_cache.cpp
-index 46a9903..eb89bc2 100644
+index 46a9903..9ec4cae 100644
 --- a/lib/gfx/pipeline_cache.cpp
 +++ b/lib/gfx/pipeline_cache.cpp
-@@ -90,6 +90,11 @@ static std::optional<uint64_t> g_pipelineLayoutKey;
+@@ -15,6 +15,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <condition_variable>
++#include <cstdlib>
+ #include <deque>
+ #include <filesystem>
+ #include <functional>
+@@ -24,6 +25,21 @@
+ #include <ranges>
+ #include <variant>
+ #include <thread>
++#include <vector>
++
++#ifdef _WIN32
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#elif defined(__linux__)
++#include <sys/resource.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++#endif
+ 
+ #include <SDL3/SDL_iostream.h>
+ #include <absl/container/flat_hash_map.h>
+@@ -80,7 +96,23 @@ constexpr size_t BuildPipelinesPerFrame = 5;
+ #else
+ constexpr size_t BuildPipelinesPerFrame = 1;
+ #endif
+-static std::thread g_pipelineThread;
++// Project Nexus: several workers. One compiled about 30 pipelines a second, so a scene that needs 60 new ones drew
++// without its fighters or stage parts for two seconds (player reports). Low priority: the game thread goes first.
++static std::vector<std::thread> g_pipelineThreads;
++static unsigned pipeline_thread_count() {
++  if (const char* e = std::getenv("PM_PIPELINE_THREADS")) {
++    return static_cast<unsigned>(std::clamp(std::atoi(e), 1, 32));
++  }
++  const unsigned logical = std::max(1u, std::thread::hardware_concurrency());
++  return std::clamp(logical / 2, 2u, 8u);
++}
++static void lower_thread_priority() {
++#ifdef _WIN32
++  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
++#elif defined(__linux__)
++  setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 5); // this thread only
++#endif
++}
+ static std::atomic_bool g_pipelineThreadEnd = false;
+ static std::condition_variable g_pipelineQueueCv;
+ static std::condition_variable g_pipelineReadyCv;
+@@ -90,6 +122,11 @@ static std::optional<uint64_t> g_pipelineLayoutKey;
  static std::deque<PendingPipeline> g_pipelineQueue;
  static std::deque<PendingPipeline> g_backgroundPipelineQueue;
  static absl::flat_hash_set<PipelineRef> g_pendingPipelines;
@@ -93,7 +168,7 @@ index 46a9903..eb89bc2 100644
  static std::atomic_bool g_gpuCachePrunePending = false;
  
  static sqlite3* g_pipelineCacheDb = nullptr;
-@@ -390,7 +395,7 @@ enum class PipelinePriority {
+@@ -390,7 +427,7 @@ enum class PipelinePriority {
  };
  
  static void promote_pending_pipeline(PipelineRef hash, PipelinePriority priority) {
@@ -102,7 +177,7 @@ index 46a9903..eb89bc2 100644
      return;
    }
  
-@@ -415,7 +420,8 @@ static std::optional<PendingPipeline> take_pending_pipeline(PipelineRef hash) {
+@@ -415,7 +452,8 @@ static std::optional<PendingPipeline> take_pending_pipeline(PipelineRef hash) {
      return pending;
    }
  
@@ -112,7 +187,7 @@ index 46a9903..eb89bc2 100644
    if (backgroundIt != g_backgroundPipelineQueue.end()) {
      PendingPipeline pending = std::move(*backgroundIt);
      g_backgroundPipelineQueue.erase(backgroundIt);
-@@ -496,6 +502,7 @@ static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallbac
+@@ -496,6 +534,7 @@ static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallbac
        switch (priority) {
        case PipelinePriority::Background:
          g_backgroundPipelineQueue.emplace_back(std::move(pending));
@@ -120,7 +195,31 @@ index 46a9903..eb89bc2 100644
          break;
        case PipelinePriority::Normal:
          g_pipelineQueue.emplace_back(std::move(pending));
-@@ -980,6 +987,9 @@ static void pipeline_worker() {
+@@ -960,17 +999,17 @@ static void pipeline_worker() {
+   tracy::SetThreadName("Pipeline compilation thread");
+ #endif
+ 
+-  bool hasMore = false;
++  if (g_hasPipelineThread) {
++    lower_thread_priority();
++  }
+   while (g_hasPipelineThread || g_pipelinesPerFrame < BuildPipelinesPerFrame) {
+     PendingPipeline pending;
+     {
+       std::unique_lock lock{g_pipelineMutex};
+       if (g_hasPipelineThread) {
+-        if (!hasMore) {
+-          g_pipelineQueueCv.wait(lock, [] {
+-            return !g_pipelineQueue.empty() || !g_backgroundPipelineQueue.empty() || g_pipelineThreadEnd;
+-          });
+-        }
++        g_pipelineQueueCv.wait(lock, [] {
++          return !g_pipelineQueue.empty() || !g_backgroundPipelineQueue.empty() || g_pipelineThreadEnd;
++        });
+       } else if (g_pipelineQueue.empty() && g_backgroundPipelineQueue.empty()) {
+         return;
+       }
+@@ -980,6 +1019,9 @@ static void pipeline_worker() {
        auto& source = !g_pipelineQueue.empty() ? g_pipelineQueue : g_backgroundPipelineQueue;
        pending = std::move(source.front());
        source.pop_front();
@@ -130,7 +229,42 @@ index 46a9903..eb89bc2 100644
      }
      auto result = pending.create();
      const auto pipelineCount = result.pipeline_count();
-@@ -1142,7 +1152,10 @@ void initialize_pipeline_cache() {
+@@ -987,7 +1029,6 @@ static void pipeline_worker() {
+       std::lock_guard lock{g_pipelineMutex};
+       g_pipelines.try_emplace(pending.hash, std::move(result));
+       g_pendingPipelines.erase(pending.hash);
+-      hasMore = !g_pipelineQueue.empty() || !g_backgroundPipelineQueue.empty();
+     }
+     if (!g_hasPipelineThread) {
+       g_pipelinesPerFrame += std::max(1u, pipelineCount);
+@@ -1124,15 +1165,17 @@ void rebuild_pipeline_cache() {
+     }
+   }
+   std::ranges::sort(known, {}, &KnownPipeline::firstFrameUsed);
+-  for (const auto& pipeline : known) {
+-    std::visit(
+-        [&](const auto& config) {
+-          resolve_pipeline(pipeline.type, config, scene, PipelinePriority::Background);
+-          if (offscreen.key != scene.key) {
+-            resolve_pipeline(pipeline.type, config, offscreen, PipelinePriority::Background);
+-          }
+-        },
+-        pipeline.config);
++  // Project Nexus: every scene pipeline before the offscreen ones. With MSAA the queue is twice as long, and the
++  // offscreen half (rarely drawn) delayed the half the next match needs.
++  const auto warm = [&](const RenderTargetLayout& layout) {
++    for (const auto& pipeline : known) {
++      std::visit([&](const auto& config) { resolve_pipeline(pipeline.type, config, layout, PipelinePriority::Background); },
++                 pipeline.config);
++    }
++  };
++  warm(scene);
++  if (offscreen.key != scene.key) {
++    warm(offscreen);
+   }
+ }
+ 
+@@ -1142,11 +1185,17 @@ void initialize_pipeline_cache() {
    g_pipelineThreadEnd = false;
    g_gpuCachePrunePending = false;
  
@@ -142,7 +276,34 @@ index 46a9903..eb89bc2 100644
      g_hasPipelineThread = false;
    } else {
      g_hasPipelineThread = true;
-@@ -1179,6 +1192,7 @@ void shutdown_pipeline_cache() {
+-    g_pipelineThread = std::thread(pipeline_worker);
++    g_pipelineThreadEnd = false;
++    for (unsigned i = pipeline_thread_count(); i > 0; --i) {
++      g_pipelineThreads.emplace_back(pipeline_worker);
++    }
+   }
+ 
+   const size_t loadedCount = load_pipeline_cache();
+@@ -1162,10 +1211,16 @@ void initialize_pipeline_cache() {
+ 
+ void shutdown_pipeline_cache() {
+   if (g_hasPipelineThread) {
+-    g_pipelineThreadEnd = true;
++    {
++      std::lock_guard lock{g_pipelineMutex}; // no worker may be between its check and its wait
++      g_pipelineThreadEnd = true;
++    }
+     g_pipelineQueueCv.notify_all();
+     g_pipelineReadyCv.notify_all();
+-    g_pipelineThread.join();
++    for (auto& thread : g_pipelineThreads) {
++      thread.join();
++    }
++    g_pipelineThreads.clear();
+   }
+   g_hasPipelineThread = false;
+ 
+@@ -1179,6 +1234,7 @@ void shutdown_pipeline_cache() {
    g_pipelineLayoutKey.reset();
    g_pipelineQueue.clear();
    g_backgroundPipelineQueue.clear();
@@ -326,3 +487,127 @@ index 33a8c99..30e25f3 100644
      obj.mFormat = resolved_format_for_handle(handle);
      textureBind = gfx::TextureBind{obj, std::move(handle), s_bindGeneration};
    }
+diff --git a/lib/window.cpp b/lib/window.cpp
+index 8ff7027..f0939ee 100644
+--- a/lib/window.cpp
++++ b/lib/window.cpp
+@@ -23,6 +23,7 @@
+ #include <SDL3/SDL_init.h>
+ #include <SDL3/SDL_hints.h>
+ #include <SDL3/SDL_stdinc.h>
++#include <SDL3/SDL_timer.h>
+ #include <SDL3/SDL_pixels.h>
+ #include <tracy/Tracy.hpp>
+ 
+@@ -34,9 +35,11 @@ extern "C" void Android_UnlockActivityMutex(void);
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cstdlib>
+ #include <deque>
+ #include <mutex>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ #ifdef AURORA_ENABLE_RMLUI
+@@ -316,6 +319,64 @@ void process_event(SDL_Event& event) {
+ }
+ } // namespace
+ 
++// Project Nexus: events are read once per drawn frame. A button pressed and let go again within one slow frame
++// (or let go and pressed again) was back in its old state before the game read the pads, so the press was lost.
++// A second change of the same button now waits for the next poll after a pad read, at most 100 ms.
++namespace {
++std::atomic<uint64_t> g_padReads{0};
++struct ButtonChange {
++  uint64_t button;
++  uint64_t reads; // g_padReads when the change was applied
++  uint64_t atNs;
++};
++std::vector<ButtonChange> g_buttonChanges;
++std::vector<SDL_Event> g_heldEvents;
++
++uint64_t button_of(const SDL_Event& e) {
++  switch (e.type) {
++  case SDL_EVENT_KEY_DOWN:
++  case SDL_EVENT_KEY_UP:
++    return e.key.repeat ? 0 : 1ull << 63 | static_cast<uint64_t>(e.key.scancode);
++  case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
++  case SDL_EVENT_GAMEPAD_BUTTON_UP:
++    return 1ull << 62 | static_cast<uint64_t>(e.gbutton.which) << 8 | e.gbutton.button;
++  default:
++    return 0;
++  }
++}
++
++// True: the event waits.
++bool hold_event(const SDL_Event& e) {
++  static const bool off = std::getenv("PM_NO_INPUT_HOLD") != nullptr; // A/B tests
++  if (off) {
++    return false;
++  }
++  const uint64_t button = button_of(e);
++  if (button == 0) {
++    return false;
++  }
++  if (std::ranges::any_of(g_heldEvents, [&](const SDL_Event& h) { return button_of(h) == button; })) {
++    g_heldEvents.push_back(e); // keeps the order
++    return true;
++  }
++  const uint64_t reads = g_padReads.load(std::memory_order_relaxed);
++  const uint64_t now = SDL_GetTicksNS();
++  const auto it = std::ranges::find(g_buttonChanges, button, &ButtonChange::button);
++  if (it == g_buttonChanges.end()) {
++    g_buttonChanges.push_back({button, reads, now});
++    return false;
++  }
++  if (it->reads == reads && now - it->atNs < 100'000'000) {
++    g_heldEvents.push_back(e);
++    return true;
++  }
++  *it = {button, reads, now};
++  return false;
++}
++} // namespace
++
++void note_pad_read() { g_padReads.fetch_add(1, std::memory_order_relaxed); }
++
+ const AuroraEvent* poll_events() {
+   ZoneScoped;
+   {
+@@ -337,6 +398,11 @@ const AuroraEvent* poll_events() {
+       Log.warn("SDL_WaitEvent failed: {}", SDL_GetError());
+     }
+   }
++  for (SDL_Event& held : std::exchange(g_heldEvents, {})) {
++    if (!hold_event(held)) {
++      process_event(held);
++    }
++  }
+   while (eventsInitialized) {
+     bool hasEvent = false;
+     {
+@@ -344,7 +410,9 @@ const AuroraEvent* poll_events() {
+       hasEvent = SDL_PollEvent(&event);
+     }
+     if (hasEvent) {
+-      process_event(event);
++      if (!hold_event(event)) {
++        process_event(event);
++      }
+     } else {
+       break;
+     }
+diff --git a/lib/window.hpp b/lib/window.hpp
+index 518610e..44188d5 100644
+--- a/lib/window.hpp
++++ b/lib/window.hpp
+@@ -51,6 +51,7 @@ AuroraWindowSize get_window_size();
+ AuroraWindowSize refresh_window_size();
+ void queue_size_events(const AuroraWindowSize& oldSize, const AuroraWindowSize& size);
+ const AuroraEvent* poll_events();
++void note_pad_read(); // Project Nexus: the game read the pads (see poll_events)
+ SDL_Window* get_sdl_window();
+ AuroraSurfaceType surface_type() noexcept;
+ void set_surface_type(AuroraSurfaceType type) noexcept;

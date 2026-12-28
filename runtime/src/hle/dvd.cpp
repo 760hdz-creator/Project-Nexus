@@ -6,6 +6,8 @@
 // fake entry for a pf path, DVDFastOpen gives it a fake disc range above the real disc, reads there
 // come from the pf file.
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -16,6 +18,7 @@
 #include <vector>
 #include "ppc_recomp_shared.h"
 #include "brawl_symbols.h"
+#include "../file_warm.h"
 #include "../guest_call.h"
 #include "../memory.h"
 #include "../mod_paths.h"
@@ -23,6 +26,7 @@
 
 namespace fs = std::filesystem;
 extern fs::path g_root;
+int64_t PmReadsInScene(const char* scene, uint32_t visit); // pad.cpp
 
 namespace
 {
@@ -97,19 +101,51 @@ namespace
     }
 #endif
 
+    // A file that is missing, locked or cut short reads as nothing: the game goes on without that sound or model.
+    void ReadFailed(const fs::path& host, uint32_t want, std::streamsize got)
+    {
+        static int lines = 0;
+        if (got < std::streamsize(want) && lines++ < 20)
+            std::fprintf(stderr, "[dvd] short read: %s gave %lld of %u bytes\n", host.filename().string().c_str(), (long long)got, want);
+    }
+
+    // The last files read stay open: the game reads a file in pieces, and each open costs a virus scanner check.
+    std::ifstream& HostFile(const fs::path& host)
+    {
+        struct Open { const fs::path* path = nullptr; std::ifstream f; };
+        static Open open[4]; // one host thread reads
+        static size_t next = 0;
+        for (Open& o : open)
+            if (o.path == &host)
+            {
+                o.f.clear(); // a read past the end left it failed
+                return o.f;
+            }
+        Open& o = open[next++ % 4];
+        o.f = std::ifstream(host, std::ios::binary);
+        o.path = o.f ? &host : nullptr;
+        return o.f;
+    }
+
     // Read `size` bytes at disc byte offset into guest memory. Returns bytes read.
     uint32_t DiscRead(uint64_t offset, uint32_t dst, uint32_t size)
     {
+        // Test hook: PM_DVD_DELAY_MS=<n> makes every read of the first match n ms slower (a slow disk
+        // or virus scanner, on one side of an online match).
+        static const int delay = std::getenv("PM_DVD_DELAY_MS") ? std::atoi(std::getenv("PM_DVD_DELAY_MS")) : 0;
+        if (delay > 0 && PmReadsInScene("scMelee", 1) >= 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay));
 #ifdef PM_PPLUS
         if (const PfFile* p = PfAt(offset))
         {
             if (offset >= p->offset + p->size)
                 return 0;
-            std::ifstream f(p->host, std::ios::binary);
+            std::ifstream& f = HostFile(p->host);
             f.seekg(std::streamoff(offset - p->offset));
             uint32_t n = std::min<uint32_t>(size, uint32_t(p->offset + p->size - offset));
             mem::MarkDirty(dst, uint32_t(n));
             f.read((char*)mem::Host(dst), n);
+            ReadFailed(p->host, n, f.gcount());
             if (logDvd)
                 std::printf("[dvd] pf %s +%llX %X -> %08X\n", p->host.filename().string().c_str(), (unsigned long long)(offset - p->offset), size, dst);
             return uint32_t(f.gcount());
@@ -124,16 +160,34 @@ namespace
             std::fprintf(stderr, "dvd: read at %llX not inside a file\n", (unsigned long long)offset);
             return 0;
         }
-        std::ifstream f(it->host, std::ios::binary);
+        std::ifstream& f = HostFile(it->host);
         f.seekg(std::streamoff(offset - it->offset));
         uint32_t n = std::min<uint32_t>(size, uint32_t(it->offset + it->size - offset));
         mem::MarkDirty(dst, uint32_t(n));
         f.read((char*)mem::Host(dst), n);
+        ReadFailed(it->host, n, f.gcount());
         if (logDvd)
             std::printf("[dvd] %s +%llX %X -> %08X\n", it->host.filename().string().c_str(), (unsigned long long)(offset - it->offset), size, dst);
         return uint32_t(f.gcount());
     }
 
+
+    // What a match and the menus load, the mod's files first. Not: movies, music, trophies, padding.
+    void WarmFiles()
+    {
+        std::vector<fs::path> list;
+#ifdef PM_PPLUS
+        for (const PfFile& p : pf)
+            if (const std::string ext = Lower(p.host.extension().string()); ext != ".brstm" && ext != ".thp")
+                list.push_back(p.host);
+#endif
+        const fs::path root = g_root / "Disc" / "DATA" / "files";
+        for (const char* dir : { "system", "menu", "menu2", "module", "effect", "item", "fighter", "stage" })
+            for (const DiscFile& f : files)
+                if (const fs::path rel = f.host.lexically_relative(root); !rel.empty() && *rel.begin() == dir)
+                    list.push_back(f.host);
+        filewarm::Start(std::move(list));
+    }
 
     // DVDCommandBlock fields
     constexpr uint32_t B_STATE = 0x0C, B_OFFSET = 0x10, B_LENGTH = 0x14, B_ADDR = 0x18, B_TRANSFER_TOTAL = 0x20, B_CALLBACK = 0x28;
@@ -149,6 +203,7 @@ HLE(DVDInit)
 #ifdef PM_PPLUS
         BuildPfMap();
 #endif
+        WarmFiles();
     }
     HLE_ORIG(__DVDFSInit)(ctx, base); // FST pointers from the boot info (pure RAM)
 }
