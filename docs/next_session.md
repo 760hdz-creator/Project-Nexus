@@ -10,11 +10,10 @@
   seconds give 20 ms back. Two PCs, during the match: old 43 gaps and lowest 0-1 ms, new 4 gaps and lowest 53-87 ms.
   PM_AUDIO_NO_RATE=1 = off. Not judged by ear yet.
 - NETPLAY OVER THE INTERNET: home routers drop packets from unknown addresses. Meeting point: tools/meet_server.py,
-  client in netrelay/direct.inl, tools/nat_test.sh (6/6). NOT DEPLOYED (needs meet.8gramlabs.com + UDP 28130); the
-  README text about it is only true after that.
+  client in netrelay/direct.inl, tools/nat_test.sh (6/6). Deployed, see below.
 - Reports: shader builds on 2-8 threads (Aurora patch), files read ahead in the background (file_warm), a quick tap is
-  no longer lost, libusb only with a Nintendo adapter plugged in, more log lines. No cause found: 214855 (no music in
-  menus), 219694 (sound errors), GitHub #3 (crash at start; libusb is a guess).
+  no longer lost, libusb only with a Nintendo adapter plugged in, more log lines. 214855 (no music): see below. No cause found: 219694 (sound
+  errors; its log shows none), GitHub #3 (crash at start; libusb is a guess).
 - Natural stage picks (no PM_FORCE_STAGE): 8 REX + 4 P+ pairs, 0 DESYNC, same stage file on both sides. The old REX "1 in 8"
   desync: 22 more pairs with the fix on 2026-12-28, 0 DESYNC (30 in all; at 1 in 8 that is a 2% chance). 4 old-code pairs: also 0. VS mode always runs scSelStage (sora_scene 82C6159C), so StagePicked always runs.
 - 110 ms ping + 3% loss (PM_DIRECT_LAG=40 PM_DIRECT_LOSS=3): in sync; sound gaps in the whole run 9, old code 44-50.
@@ -31,7 +30,9 @@
 - Checked: vanilla, P+, REX and SSE matches at 21:9, vanilla at 32:9, 2 online pairs with one side wide: 0 DESYNC.
 - 214855 (no music): the log has effects but no music voices, also in matches. Music files missing = matches never
   start; volume 0 = the same pattern as the log. New log line "[audio] volume in the game: music/effects".
-- Gates: regress 12/13; pplus_vs misses its character pick on an idle PC (0.1.24 too, 3 of 3; passes when the PC is busy). CAUSE: a second real controller takes P2, so no CPU; regress.sh now hides controllers. The net_*_css scripts had presses
+- Presented picture measured at 1720x720: fit = 1280x720 at x 220; wide = the same in menus, full window in scMelee.
+  The volume line was only seen at 1.00/1.00 (default), not with a moved slider. Linux: all three build, not run.
+- Gates: regress 13/13 (4 of them with gfx_wide=wide). pplus_vs used to miss its character pick on an idle PC (0.1.24 too, 3 of 3; passes when the PC is busy). CAUSE: a second real controller takes P2, so no CPU; regress.sh now hides controllers. The net_*_css scripts had presses
   timed from boot, which made pairs miss the pick; removed. Spectator, 3 players, 2 matches in a row: in sync.
 
 # 2026-11-20: v0.1.17 controllers 2-4 (reddit report: GC adapter, P2-P4 could not bind)
