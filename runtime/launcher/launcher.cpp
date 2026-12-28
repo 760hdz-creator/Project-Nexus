@@ -330,7 +330,7 @@ namespace
         f << "master=" << mixer.master << "\nmusic=" << mixer.music << "\nsfx=" << mixer.sfx << "\n";
         f << "net_mode=" << kNetModes[netMode] << "\nnet_delay=" << (netDelay < 0 ? std::string("auto") : std::to_string(netDelay)) << "\n";
         f << "gfx_backend=" << gfx.backend << "\ngfx_msaa=" << gfx.msaa << "\ngfx_aniso=" << gfx.aniso << "\ngfx_vsync=" << int(gfx.vsync)
-          << "\nwindow_size=" << gfx.width << "x" << gfx.height << "\n";
+          << "\ngfx_wide=" << gfx.wide << "\nwindow_size=" << gfx.width << "x" << gfx.height << "\n";
     }
 
     // Deletes one game's build output (and optionally its copied mod files); returns a status line.
@@ -433,6 +433,10 @@ namespace
                             std::sscanf(sz, "%dx%d", &gfx.width, &gfx.height), g = true;
                     ImGui::EndCombo();
                 }
+                static const char* const wides[] = { "fit", "wide", "stretch" };
+                static const char* const wideN[] = { "16:9 with bars", "Ultrawide (more of the stage)", "Stretched" };
+                int w = gfx.wide == "wide" ? 1 : gfx.wide == "stretch" ? 2 : 0;
+                if (ImGui::Combo("Wide screens", &w, wideN, 3)) gfx.wide = wides[w], g = true;
                 int m = 0, a = 0, b = 0;
                 for (int i = 0; i < 2; i++) m = msaa[i] == gfx.msaa ? i : m;
                 for (int i = 0; i < 5; i++) a = aniso[i] == gfx.aniso ? i : a;

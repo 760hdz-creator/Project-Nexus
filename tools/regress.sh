@@ -46,7 +46,8 @@ run() # name build seconds expected [env...]
         # Frame-locked pads (PM_MENU_LOCK=1): one pad read per game frame, so script read counts do not drift when
         # frames run slower than the 60 Hz pad alarm (Linux/WSLg GPU: stick holds moved the CSS hand less, wrong pick).
         # Game windows open on the second monitor (PM_DISPLAY=secondary; primary if there is only one).
-        env PM_DISPLAY="${PM_DISPLAY:-secondary}" PM_WATCHDOG="$secs" PM_NO_AUDIO=1 PM_MENU_LOCK=1 PM_NAND_DIR="$nand" PM_INPUT_SCRIPT="$script" "$@" "$exe" > "$log" 2>&1
+        # Real controllers are hidden: a second one took P2 on the character select, and pplus_vs never got its CPU.
+        env SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x0001/0x0001 PM_DISPLAY="${PM_DISPLAY:-secondary}" PM_WATCHDOG="$secs" PM_NO_AUDIO=1 PM_MENU_LOCK=1 PM_NAND_DIR="$nand" PM_INPUT_SCRIPT="$script" "$@" "$exe" > "$log" 2>&1
         rc=$?
         last=$(grep -a '^\[pad\] scene' "$log" | tail -1)
         # "*** " = runtime fatal lines (main.cpp); the game itself prints bare "*****" banners.

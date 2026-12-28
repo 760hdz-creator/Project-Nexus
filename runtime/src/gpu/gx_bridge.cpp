@@ -49,6 +49,8 @@ namespace controls { void Draw(); bool Open(); }
 namespace settings_menu { void Draw(); }
 namespace gxfifo { extern std::vector<uint8_t> gpu; extern bool linked; extern uint32_t cpuBase, gpObj; }
 namespace vi { extern uint32_t renderMode; }
+extern "C" { void AuroraSetMaxAspect(float aspect); void AuroraGetRenderSize(uint32_t* width, uint32_t* height); }
+int64_t PmReadsInScene(const char* scene, uint32_t visit); // hle/pad.cpp
 
 namespace
 {
@@ -71,6 +73,24 @@ namespace
     uint32_t vat[8][3] = {};
     struct TexMap { uint32_t mode0 = 0, mode1 = 0, image0 = 0, image3 = 0, tlut = 0; bool dirty = false; } tex[8];
     uint32_t tlutLoad0 = 0;
+
+    // Ultrawide (gfx_wide=wide), matches only. The game draws a 16:9 view; on a wider picture the projection is
+    // narrowed by wideK, so 3D shows more at the sides and the HUD keeps its shape in the middle. Draw time only:
+    // the game's own state never changes, so online matches are not affected. Left alone: viewports that do not
+    // span the screen (render to texture) and flat quads that cover the screen (fades, screen copies).
+    int wideMode = 0; // 0 bars, 1 ultrawide, 2 stretched
+    float wideK = 1, wideNow = 1;
+    float xfPos[256] = {}, xfView[6] = {}, xfProj[7] = {};
+    uint32_t matIdx = 0;
+    float F32(uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; }
+    uint32_t U32(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
+    void TrackXf(uint32_t addr, uint32_t v)
+    {
+        if (addr < 256) xfPos[addr] = F32(v);
+        else if (addr == 0x1018) matIdx = v;
+        else if (addr >= 0x101A && addr <= 0x101F) xfView[addr - 0x101A] = F32(v);
+        else if (addr >= 0x1020 && addr <= 0x1026) xfProj[addr - 0x1020] = addr == 0x1026 ? float(v) : F32(v);
+    }
     struct TlutLoad { uint32_t addr = 0; uint16_t entries = 0; } tmemTlut[1024]; // by TMEM line offset
     uint32_t copySrc = 0, copySize = 0, copyDest = 0, peCtrl = 0;
     uint32_t loggedUnknown = 0, loggedBig = 0;
@@ -437,6 +457,59 @@ namespace
         }
     }
 
+    // A flat (orthographic) draw of a few vertices that reaches both sides of the screen.
+    bool CoversScreen(uint8_t cmd, const uint8_t* verts, uint32_t count)
+    {
+        if (xfProj[6] != 1 || count < 3 || count > 16)
+            return false;
+        const uint32_t a = vat[cmd & 7][0], mode = Bits(vcdLo, 9, 2), type = Bits(a, 1, 3), n = Bits(a, 0, 1) ? 3 : 2;
+        const uint32_t vsize = VertexSize(cmd & 7), bytes = type <= 1 ? 1 : type <= 3 ? 2 : 4;
+        uint32_t off = 0;
+        for (int i = 0; i < 9; i++)
+            off += Bits(vcdLo, i, 1);
+        if (!mode || !vsize)
+            return false;
+        const float frac = type == 4 ? 1.f : 1.f / float(1u << Bits(a, 4, 5));
+        float lo = 1e9f, hi = -1e9f;
+        for (uint32_t v = 0; v < count; v++)
+        {
+            const uint8_t* p = verts + v * vsize;
+            const uint32_t m = (Bits(vcdLo, 0, 1) ? p[0] : matIdx & 63) * 4;
+            const uint8_t* q = p + off;
+            if (mode > 1)
+            {
+                const uint32_t at = arrays[0].phys + (mode == 2 ? q[0] : (q[0] << 8 | q[1])) * arrays[0].stride;
+                if (RegionLeft(at) < 12)
+                    return false;
+                q = mem::Host(Guest(at));
+            }
+            float c[3] = {};
+            for (uint32_t k = 0; k < n; k++, q += bytes)
+                c[k] = type == 4 ? F32(uint32_t(q[0]) << 24 | q[1] << 16 | q[2] << 8 | q[3])
+                     : frac * (type == 0 ? float(q[0]) : type == 1 ? float(int8_t(q[0])) : type == 2 ? float(q[0] << 8 | q[1])
+                                                                                                    : float(int16_t(q[0] << 8 | q[1])));
+            if (m + 3 >= 256)
+                return false;
+            const float x = (xfPos[m] * c[0] + xfPos[m + 1] * c[1] + xfPos[m + 2] * c[2] + xfPos[m + 3]) * xfProj[0] + xfProj[1];
+            lo = std::min(lo, x), hi = std::max(hi, x);
+        }
+        return lo <= -0.98f && hi >= 0.98f;
+    }
+
+    // Before a draw: the projection this draw needs.
+    void WideProjection(uint8_t cmd, const uint8_t* verts, uint32_t count)
+    {
+        const bool screen = xfView[0] > 300 && xfView[0] < 340; // half the viewport's width
+        const float want = wideK < 1 && screen && !CoversScreen(cmd, verts, count) ? wideK : 1;
+        if (want == wideNow)
+            return;
+        wideNow = want;
+        Put8(0x10), Put32(6u << 16 | 0x1020); // Aurora takes the whole block only
+        for (int i = 0; i < 6; i++)
+            Put32(U32(i < 2 ? xfProj[i] * want : xfProj[i]));
+        Put32(uint32_t(xfProj[6]));
+    }
+
     void HandleCP(uint8_t addr, uint32_t v)
     {
         if (addr >= 0xA0 && addr <= 0xAF)
@@ -450,6 +523,7 @@ namespace
         }
         if (addr >= 0xB0 && addr <= 0xBF)
             arrays[addr & 0xF].stride = v & 0xFF;
+        if (addr == 0x30) matIdx = v;
         if (addr == 0x50) vcdLo = v;
         else if (addr == 0x60) vcdHi = v;
         else if (addr >= 0x70 && addr <= 0x9F) vat[addr & 7][(addr - 0x70) >> 4] = v;
@@ -514,6 +588,16 @@ namespace
             }
             switch (op)
             {
+            case 0x20: case 0x28: case 0x30: case 0x38: // indexed XF load: a matrix from an array
+            {
+                const Array& a = arrays[12 + (op - 0x20) / 8];
+                const uint32_t v = be32(i + 1), at = a.phys + (v >> 16) * a.stride, n = Bits(v, 12, 4) + 1, addr = Bits(v, 0, 12);
+                if (addr < 256 && RegionLeft(at) >= n * 4)
+                    for (uint32_t k = 0; k < n; k++)
+                        TrackXf(addr + k, mem::Read32(Guest(at) + k * 4));
+                out.insert(out.end(), c, c + need);
+                break;
+            }
             case 0x08: HandleCP(c[1], be32(i + 2)); break;
             case 0x60: HandleBP(be32(i + 1)); break;
             case 0x10:
@@ -521,6 +605,10 @@ namespace
                 // Viewport origin: the SDK adds 342 (GXSetViewport), Aurora's xf_load_viewport
                 // subtracts 340. Move ox/oy (XF 0x101D/0x101E) by -2 so the image is not shifted.
                 uint32_t h = be32(i + 1), first = h & 0xFFFF, count = (h >> 16) + 1;
+                for (uint32_t k = 0; k < count; k++)
+                    TrackXf(first + k, be32(i + 5 + k * 4));
+                if (first <= 0x1021 && first + count > 0x1020)
+                    wideNow = 1; // passed on as the game wrote it
                 size_t at = out.size();
                 out.insert(out.end(), c, c + need);
                 for (uint32_t r = 0x101D; r <= 0x101E; r++)
@@ -549,6 +637,8 @@ namespace
                 {
                     FlushTextures();
                     PrepareArrays(cmd, c + 3, be16(i + 1));
+                    if (wideK < 1 || wideNow < 1)
+                        WideProjection(cmd, c + 3, be16(i + 1));
                     if (traceGx && shotDir && ++traceDraws == traceShotDraw)
                     {
                         out.insert(out.end(), c, c + need);
@@ -565,6 +655,8 @@ namespace
         }
         return i;
     }
+
+    void WideFrame();
 
     void Init()
     {
@@ -586,6 +678,9 @@ namespace
                                : s == "null" ? BACKEND_NULL : BACKEND_AUTO;
         }
         cfg.vsync = gfx.vsync;
+        if (const char* w = std::getenv("PM_GFX_WIDE")) // fit|wide|stretch (tests: one side of an online match)
+            gfx.wide = w;
+        wideMode = gfx.wide == "wide" ? 1 : gfx.wide == "stretch" ? 2 : 0;
         cfg.emulateXfb = true;
         cfg.gxProcessingMode = std::getenv("PM_GX_MODE") ? AuroraGxProcessingMode(std::atoi(std::getenv("PM_GX_MODE"))) : GX_PROCESSING_INLINE; // guest memory is read in place: consume before the game moves on
         cfg.iconRGBA8 = const_cast<uint8_t*>(kIconRGBA);
@@ -689,12 +784,24 @@ namespace
         aurora_update();
         step("first frame");
         aurora_begin_frame();
+        WideFrame();
         step("ready");
         if (std::getenv("PM_GX_BLOCKING"))
         {
             PutAurora(0x0042); // GX_AURORA_SET_DRAWS_BLOCKING
             Put8(1);
         }
+    }
+
+    // Picture shape on a window wider than 16:9, once a frame. Menus stay 16:9: they keep parts parked at the sides.
+    void WideFrame()
+    {
+        constexpr float k169 = 16.f / 9;
+        const bool wide = wideMode == 1 && PmReadsInScene("scMelee", 0) >= 0;
+        AuroraSetMaxAspect(wideMode == 2 ? 0.f : wide ? 32.f / 9 : k169);
+        uint32_t w = 0, h = 0;
+        AuroraGetRenderSize(&w, &h);
+        wideK = wide && h && float(w) / float(h) > k169 * 1.01f ? k169 * float(h) / float(w) : 1.f;
     }
 
     void RequestCapture()
@@ -887,6 +994,7 @@ namespace gxbridge
                 std::_Exit(0);
             }
         aurora_begin_frame();
+        WideFrame();
     }
 
     // A frame with no new guest drawing (the online overlay only), for host-side waits on the main thread
@@ -911,8 +1019,10 @@ namespace gxbridge
                 std::_Exit(0);
             }
         aurora_begin_frame();
+        WideFrame();
     }
 
     uint64_t Frames() { return frameCount; }
+    void SetWide(int mode) { wideMode = mode; }
     bool Ready() { return enabled && initialized && !failed; } // Aurora (and its SDL input) is up
 }

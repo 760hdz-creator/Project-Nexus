@@ -204,6 +204,35 @@
       }
     },
     {
+      "id": "wide",
+      "label": "Wide screens",
+      "group": "Display",
+      "help": "For screens wider than 16:9. Ultrawide shows more of the stage at the sides during matches; menus stay 16:9.",
+      "choices": [
+        {
+          "label": "16:9 with bars",
+          "set": {
+            "gfx_wide": "fit"
+          }
+        },
+        {
+          "label": "Ultrawide",
+          "set": {
+            "gfx_wide": "wide"
+          }
+        },
+        {
+          "label": "Stretched",
+          "set": {
+            "gfx_wide": "stretch"
+          }
+        }
+      ],
+      "defaults": {
+        "gfx_wide": "fit"
+      }
+    },
+    {
       "id": "vsync",
       "label": "V-Sync",
       "group": "Display",

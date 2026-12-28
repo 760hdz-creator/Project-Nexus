@@ -2,10 +2,12 @@
 // PM_AUDIO_WAV=<path> also dumps everything submitted to a WAV file (headless verification).
 #include "audio_out.h"
 #include "axdsp.h"
+#include "../memory.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <SDL3/SDL.h>
 
 namespace
@@ -177,6 +179,16 @@ namespace audio_out
                 QueuedFrames() * 1000 / RATE, lowest * 1000 / RATE, // average voices playing: "no music" and "no sound at all" look different
                 double(axdsp::musicVoices - music0) * axdsp::FRAME_SAMPLES / double(submitted - loggedAt),
                 double(axdsp::otherVoices - other0) * axdsp::FRAME_SAMPLES / double(submitted - loggedAt));
+            // The game's own volumes (sndSystem, 805A01D0: setBGMVol +0x700, setEffectVol +0x70C; Options > Sound).
+            if (const uint32_t snd = mem::Read32(0x805A01D0); snd >= 0x80000000 && snd < 0x94000000)
+            {
+                const uint32_t v[2] = { mem::Read32(snd + 0x700), mem::Read32(snd + 0x70C) };
+                float f[2];
+                std::memcpy(f, v, sizeof f);
+                static float last[2] = { -1, -1 };
+                if (f[0] != last[0] || f[1] != last[1])
+                    std::printf("[audio] volume in the game: music %.2f effects %.2f\n", last[0] = f[0], last[1] = f[1]);
+            }
             music0 = axdsp::musicVoices, other0 = axdsp::otherVoices;
             std::fflush(stdout);
             // Ten seconds that never came near running dry: 20 ms less reserve, so the sound does not lag behind the

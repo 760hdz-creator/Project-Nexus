@@ -194,7 +194,7 @@ the controller).
 
 | Tab | What it does |
 |---|---|
-| **Display** | Window resolution, Anti-aliasing (MSAA: Off or 4x), Anisotropic filtering, Graphics API (Automatic, Direct3D 12, Vulkan, Direct3D 11) and VSync. In a game, F10 or L3+R3 opens the same settings. |
+| **Display** | Window resolution, Wide screens (for monitors wider than 16:9: 16:9 with bars, Ultrawide, which shows more of the stage at the sides during matches, or Stretched), Anti-aliasing (MSAA: Off or 4x), Anisotropic filtering, Graphics API (Automatic, Direct3D 12, Vulkan, Direct3D 11) and VSync. In a game, F10 or L3+R3 opens the same settings. |
 | **Audio** | Master, Music, and Sound effects and voices sliders (0-100%), plus Reset to 100%. Applies the next time a game starts; works in all three games and online (only your own speakers change). |
 | **Controls** | Rebind buttons, sticks and triggers for players 1-4 (keyboard or any controller, GameCube adapter included). "Open controls" starts the selected game with its controls window open (the game must be set up first). |
 | **Online** | Netcode (Smooth, Rollback or Lockstep) and Input delay (Auto from the ping, or 1-8 frames), for Steam rooms and Netplay. When you host, they apply to every player. |
@@ -303,11 +303,11 @@ mixed yet (same rule as Steam rooms).
 
 Known issues (beta):
 
-- Direct play (Netplay) is tested on one PC in all three games (2 to 4 players), and between two PCs on one home
-  network in Brawl. It is not tested between two homes yet.
+- Direct play (Netplay) is tested on one PC in all three games (2 to 4 players), and in Brawl between two PCs, on one
+  home network and over the internet (home connection to a phone hotspot, one match).
 - A rare desync with 3-4 players: only sound data differs, the match itself stays the same.
-- A rare REX match desync (about 1 in 8 test runs up to 0.1.24). The fix for matches where the players' own random
-  stage picks differ probably covers it, but that is not confirmed.
+- A rare REX match desync (about 1 in 8 test runs up to 0.1.24) did not come back in 30 test matches after the fix for
+  matches where the players' own random stage picks differ.
 - A menu screen can briefly go out of step at boot. It lines up again on the next screen.
 - Stages from the stage builder do not work online: the match is played on Final Destination instead.
 - Windows and Linux players do not see each other's rooms yet.

@@ -16,14 +16,22 @@
   no longer lost, libusb only with a Nintendo adapter plugged in, more log lines. No cause found: 214855 (no music in
   menus), 219694 (sound errors), GitHub #3 (crash at start; libusb is a guess).
 - Natural stage picks (no PM_FORCE_STAGE): 8 REX + 4 P+ pairs, 0 DESYNC, same stage file on both sides. The old REX "1 in 8"
-  desync is not proven gone by 8 runs. VS mode always runs scSelStage (sora_scene 82C6159C), so StagePicked always runs.
+  desync: 22 more pairs with the fix on 2026-12-28, 0 DESYNC (30 in all; at 1 in 8 that is a 2% chance). 4 old-code pairs: also 0. VS mode always runs scSelStage (sora_scene 82C6159C), so StagePicked always runs.
 - 110 ms ping + 3% loss (PM_DIRECT_LAG=40 PM_DIRECT_LOSS=3): in sync; sound gaps in the whole run 9, old code 44-50.
 - Meeting point DEPLOYED 2026-12-28: meet.8gramlabs.com UDP 28130, systemd nexus-meet on the VM ttt2-server.
 - Internet test 2026-12-28, home internet to a phone hotspot, join code, UPnP off, natural stage: connected through the
   meeting point, 52 checks in sync, 0 DESYNC, ping 32-144 ms, 1 rollback. Host sound: 13 gaps in 145 s, 4 of them after
   the first minute. One phone carrier only; not compared with the meeting point off.
 - Before a release: bump VERSION (MSG_STAGE is a protocol change; rooms match by version).
-- Gates: regress 12/13; pplus_vs misses its character pick on an idle PC (0.1.24 too, 3 of 3; passes when the PC is busy): fix the script. The net_*_css scripts had presses
+- WIDE SCREENS (gfx_wide = fit | wide | stretch, PM_GFX_WIDE for tests): "fit" (default) = 16:9 with side bars, through
+  AuroraSetMaxAspect (our Aurora patch). "wide" = in scMelee only, up to 32:9: gx_bridge.cpp WideProjection narrows
+  the x projection per draw (3D shows more, HUD keeps its shape). Not touched: viewports that do not span the screen,
+  and flat quads that cover the screen (CoversScreen). Aurora drops partial projection writes: send all 7 words.
+  Windows narrower than 16:9 are still stretched, as before.
+- Checked: vanilla, P+, REX and SSE matches at 21:9, vanilla at 32:9, 2 online pairs with one side wide: 0 DESYNC.
+- 214855 (no music): the log has effects but no music voices, also in matches. Music files missing = matches never
+  start; volume 0 = the same pattern as the log. New log line "[audio] volume in the game: music/effects".
+- Gates: regress 12/13; pplus_vs misses its character pick on an idle PC (0.1.24 too, 3 of 3; passes when the PC is busy). CAUSE: a second real controller takes P2, so no CPU; regress.sh now hides controllers. The net_*_css scripts had presses
   timed from boot, which made pairs miss the pick; removed. Spectator, 3 players, 2 matches in a row: in sync.
 
 # 2026-11-20: v0.1.17 controllers 2-4 (reddit report: GC adapter, P2-P4 could not bind)

@@ -20,6 +20,7 @@
 extern std::filesystem::path g_root;
 namespace audio { void GetMixer(int& master, int& music, int& sfx); void SetMixer(int master, int music, int sfx); }
 namespace controls { void Show(); }
+namespace gxbridge { void SetWide(int mode); }
 
 namespace settings_menu
 {
@@ -31,6 +32,8 @@ namespace
     GfxSettings g_gfx, g_gfxStart; // g_gfxStart: what this run started with (restart-only options)
     bool g_gfxLoaded = false;
     const char* const kSizes[] = { "1280x720", "1600x900", "1920x1080", "2560x1440", "3200x1800", "3840x2160" };
+    const char* const kWide[] = { "fit", "wide", "stretch" };
+    const char* const kWideNames[] = { "16:9 with bars", "Ultrawide (more of the stage)", "Stretched" };
     const int kMsaa[] = { 1, 4 }; // Dawn: 1 or 4 only (gfx_settings.h)
     const char* const kMsaaNames[] = { "Off", "4x" };
     const int kAniso[] = { 1, 2, 4, 8, 16 };
@@ -196,6 +199,13 @@ void Draw()
         {
             aurora_enable_vsync(g_gfx.vsync);
             UpdateIni(g_root / "settings.ini", { { "gfx_vsync", g_gfx.vsync ? "1" : "0" } });
+        }
+        int wide = g_gfx.wide == "wide" ? 1 : g_gfx.wide == "stretch" ? 2 : 0;
+        if (ImGui::Combo("Wide screens", &wide, kWideNames, 3))
+        {
+            g_gfx.wide = kWide[wide];
+            gxbridge::SetWide(wide);
+            UpdateIni(g_root / "settings.ini", { { "gfx_wide", g_gfx.wide } });
         }
         int m = IndexOf(kMsaa, g_gfx.msaa);
         if (ImGui::Combo("Anti-aliasing (MSAA)", &m, kMsaaNames, 2))
