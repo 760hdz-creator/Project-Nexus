@@ -15,6 +15,11 @@
 - Reports: shader builds on 2-8 threads (Aurora patch), files read ahead in the background (file_warm), a quick tap is
   no longer lost, libusb only with a Nintendo adapter plugged in, more log lines. No cause found: 214855 (no music in
   menus), 219694 (sound errors), GitHub #3 (crash at start; libusb is a guess).
+- Natural stage picks (no PM_FORCE_STAGE): 8 REX + 4 P+ pairs, 0 DESYNC, same stage file on both sides. The old REX "1 in 8"
+  desync is not proven gone by 8 runs. VS mode always runs scSelStage (sora_scene 82C6159C), so StagePicked always runs.
+- 110 ms ping + 3% loss (PM_DIRECT_LAG=40 PM_DIRECT_LOSS=3): in sync; sound gaps in the whole run 9, old code 44-50.
+- Before a release: bump VERSION (MSG_STAGE is a protocol change; rooms match by version), deploy the meeting point or
+  reword the README paragraph about it.
 - Gates: regress 12/13; pplus_vs misses its character pick on an idle PC (0.1.24 too, 3 of 3; passes when the PC is busy): fix the script. The net_*_css scripts had presses
   timed from boot, which made pairs miss the pick; removed. Spectator, 3 players, 2 matches in a row: in sync.
 
