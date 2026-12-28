@@ -58,7 +58,7 @@ downloads below). The launcher builds each game on your own PC from your own fil
   - [Linux](#linux)
 - [The launcher](#the-launcher)
 - [Online multiplayer (BETA)](#online-multiplayer-beta)
-- [Status (2026-11-16, version 0.1.11)](#status-2026-11-16-version-0111)
+- [Status (2026-12-28, version 0.1.25)](#status-2026-12-28-version-0125)
 - [How Project+ works here](#how-project-works-here)
 - [Layout](#layout)
 - [Building from source (developers, Windows)](#building-from-source-developers-windows)
@@ -312,15 +312,15 @@ Known issues (beta):
 - Stages from the stage builder do not work online: the match is played on Final Destination instead.
 - Windows and Linux players do not see each other's rooms yet.
 
-<a id="status-2026-11-16-version-0111"></a>
+<a id="status-2026-12-28-version-0125"></a>
 
-## Status (2026-11-16, version 0.1.11)
+## Status (2026-12-28, version 0.1.25)
 
 | Area | State |
 |---|---|
 | Recompiler (Broadway: paired singles, `psq_l/st` + GQR quantization, MWCC jump tables, pre-linked RELs) | Done. Acceptance clean: 92.6k vanilla functions, 115k Project+ |
 | Runtime: boot, OS/threads (fibers), IOS/NAND, DVD, VI, REL linking | Done |
-| Graphics: GX FIFO → [Aurora](https://github.com/encounter/aurora) (WebGPU/Dawn) | Menus, CSS, stage select and full matches render at ~60 fps, 1280×720 and up |
+| Graphics: GX FIFO → [Aurora](https://github.com/encounter/aurora) (WebGPU/Dawn) | Menus, CSS, stage select and full matches render at ~60 fps, 1280×720 and up, ultrawide in matches |
 | Audio: AX command list run host-side → SDL3 audio | Done (music, SFX, THP movie audio) |
 | Input: GameCube pads via SDL3 (gamepads, GameCube adapter, keyboard), XInput fallback | Done (Wii Remote/Classic not yet, see `docs/design_wpad.md`) |
 | Movies (THP) | Opening and SSE cutscenes play with picture and sound |
@@ -328,8 +328,8 @@ Known issues (beta):
 | **Project+ v3.2.1** | **Playable offline**: VS, Training, Classic, All-Star, Events, Target Smash, Home-Run, Multi-Man, Boss Battles, Special Versus, Subspace Emissary (first levels) |
 | **Super Smash REX 0½** | **Playable offline**: VS with the full roster incl. EX fighters, Training, Classic, All-Star, Events, Stadium, Subspace Emissary (first fight) |
 | Launcher + installer | Done (see above) |
-| Online | **Beta**: 2-4 players + spectators, all 3 games, Steam rooms (public/private codes, invites, kick) or direct play (join code / address, no Steam), boot sync, shared menus, rollback. Tested on one PC and between two PCs on one network |
-| Regression gate | `sh tools/regress.sh`: 12 scripted runs; `sh tools/net_test.sh` (online, `PLAYERS=3|4`) |
+| Online | **Beta**: 2-4 players + spectators, all 3 games, Steam rooms (public/private codes, invites, kick) or direct play (join code / address, no Steam), boot sync, shared menus, rollback. Tested on one PC, between two PCs on one network, and over the internet (one match) |
+| Regression gate | `sh tools/regress.sh`: 13 scripted runs; `sh tools/net_test.sh` (online, `PLAYERS=3|4`) |
 | Linux | **Done**, same as Windows (x86_64, glibc 2.38+): all 3 games, launcher, setup, online, Add to Steam, Steam Deck installer; regression 12/12 |
 
 ## How Project+ works here
